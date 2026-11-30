@@ -779,7 +779,7 @@ html, body {
 /* Fix: .msg-row needs position:relative for absolute children */
 .msg-row {
     display: flex;
-    align-items: flex-end;
+    align-items: flex-start;   /* 头像与气泡顶部对齐；时间戳在下方额外占位，不会把气泡顶上去 */
     margin: 6px 16px;
     gap: 10px;
     position: relative;
@@ -3220,4 +3220,10 @@ html[data-style="none"][data-theme="dark"] {
     width: 44px; height: 44px; border-radius: 50%;
     object-fit: cover; display: block;
     border: 1px solid rgba(127, 127, 127, .25);
+}
+
+/* 微信主题：头像改方形圆角（其他主题保持圆形） */
+html[data-style="wechat"] .avatar img,
+html[data-style="wechat"] .avatar .avatar-default {
+    border-radius: 5px;
 }
