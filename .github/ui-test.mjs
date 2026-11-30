@@ -659,6 +659,7 @@ ok('识图结束后状态条收起', await page.evaluate(() => document.getEleme
 
 // ---------- 6.8 OpenAI 兼容接口：走原生 function calling ----------
 const nativeReqs = [];
+let nativeDelay = 0;
 await page.route('**/*', async route => {
     if (!/api\.test\.local/.test(route.request().url())) return route.fallback();
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
@@ -675,6 +676,7 @@ await page.route('**/*', async route => {
         await route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'text/event-stream' }, body: sse });
         return;
     }
+    if (nativeDelay) await new Promise(r => setTimeout(r, nativeDelay));
     await route.fulfill({
         status: 200, headers: { ...CORS, 'content-type': 'text/event-stream' },
         body: 'data: ' + JSON.stringify({ choices: [{ delta: { content: '北京今天晴，18 度。' } }] }) + '\n\ndata: [DONE]\n\n',
@@ -761,6 +763,36 @@ await page.fill('#chat-input', '我们随便聊聊吧');
 await page.click('#send-btn');
 await page.waitForTimeout(1500);
 ok('关闭联网时不带 tools', nativeReqs.length > 0 && !(nativeReqs[0] && nativeReqs[0].tools), JSON.stringify(Object.keys(nativeReqs[0] || {})));
+
+// 生成中切走对话：回复必须写回原对话，不能串到新对话
+nativeDelay = 1600;
+const convBefore = await page.evaluate(() => {
+    const d = window.__AICHAT_DEBUG__;
+    const id = d.getActive();
+    return { id, count: d.convs[id] ? d.convs[id].messages.length : 0 };
+});
+await page.fill('#chat-input', '慢接口测试');
+await page.click('#send-btn');
+await page.waitForTimeout(300);
+await page.evaluate(() => document.getElementById('new-chat-btn').click());
+await page.waitForTimeout(4200);
+const afterSwitch = await page.evaluate(() => {
+    const d = window.__AICHAT_DEBUG__;
+    const id = d.getActive();
+    return {
+        newId: id,
+        newCount: d.convs[id] ? d.convs[id].messages.length : 0,
+        oldCount: d.convs[sessionStorage.getItem('__oldConv') || ''] ? 0 : 0,
+        rows: document.querySelectorAll('.msg-row').length,
+    };
+});
+const oldConvNow = await page.evaluate((oldId) => {
+    const d = window.__AICHAT_DEBUG__;
+    return d.convs[oldId] ? d.convs[oldId].messages.length : 0;
+}, convBefore.id);
+ok('切新对话后回复不串到新对话', afterSwitch.newCount === 0 && afterSwitch.rows === 0, JSON.stringify(afterSwitch));
+ok('回复仍然写回原来那个对话', oldConvNow > convBefore.count, `${convBefore.count}->${oldConvNow}`);
+nativeDelay = 0;
 
 // ---------- 6.9 主动消息（Waifu 模式） ----------
 // 切回免费接口（6.8 里换成了测试接口）
@@ -901,6 +933,29 @@ const wechatRad = await page.evaluate(() => {
 });
 ok('微信主题头像为方形圆角', wechatRad === '5px', wechatRad);
 await page.screenshot({ path: path.join(OUT, '21-wechat-avatar.jpg'), type: 'jpeg', quality: 72 });
+
+// ---------- 6.12 PWA 与空对话 ----------
+const pwa = await page.evaluate(async () => {
+    let manifestOk = false, swOk = false, splashHidden = false;
+    try { const r = await fetch('manifest.json'); const j = await r.json(); manifestOk = r.ok && Array.isArray(j.icons) && j.icons.length > 0; } catch (e) { }
+    try { const r = await fetch('sw.js'); swOk = r.ok; } catch (e) { }
+    const sp = document.getElementById('splash');
+    splashHidden = !!sp && sp.classList.contains('hide');
+    return { manifestOk, swOk, splashHidden };
+});
+ok('PWA manifest 可访问且含图标', pwa.manifestOk);
+ok('Service Worker 脚本可访问', pwa.swOk);
+ok('开屏页加载后自动收起', pwa.splashHidden);
+
+// 空对话不主动开口
+await page.evaluate(() => document.getElementById('new-chat-btn').click());
+await page.waitForTimeout(700);
+await page.evaluate(() => { window.__canned = '@@idle@@ send\n随便说点'; });
+const beforeEmpty = await page.evaluate(() => document.querySelectorAll('.msg-row.assistant').length);
+await page.evaluate(() => window.__AICHAT_DEBUG__.tryIdleMessage());
+await page.waitForTimeout(2000);
+const afterEmpty = await page.evaluate(() => document.querySelectorAll('.msg-row.assistant').length);
+ok('空对话不主动开口', afterEmpty === beforeEmpty, `${beforeEmpty}->${afterEmpty}`);
 
 // ---------- 7. 报错汇总 ----------
 const realErrors = errors.filter(e => !/favicon|net::ERR|Failed to load resource/i.test(e));
