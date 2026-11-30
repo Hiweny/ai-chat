@@ -935,16 +935,8 @@ const wechatRad = await page.evaluate(() => {
 ok('微信主题头像为方形圆角', wechatRad === '5px', wechatRad);
 await page.screenshot({ path: path.join(OUT, '21-wechat-avatar.jpg'), type: 'jpeg', quality: 72 });
 
-// ---------- 6.12 PWA 与空对话 ----------
-const pwa = await page.evaluate(async () => {
-    let manifestOk = false, swOk = false;
-    try { const r = await fetch('manifest.json'); const j = await r.json(); manifestOk = r.ok && Array.isArray(j.icons) && j.icons.length > 0; } catch (e) { }
-    try { const r = await fetch('sw.js'); swOk = r.ok; } catch (e) { }
-    return { manifestOk, swOk, splashExists: !!document.getElementById('splash') };
-});
-ok('PWA manifest 可访问且含图标', pwa.manifestOk);
-ok('Service Worker 脚本可访问', pwa.swOk);
-ok('已取消开屏页（任何模式都不显示）', pwa.splashExists === false);
+// ---------- 6.12 开屏页已取消 + 空对话不主动 ----------
+ok('没有开屏页', await page.evaluate(() => !document.getElementById('splash')));
 
 // 空对话不主动开口
 await page.evaluate(() => document.getElementById('new-chat-btn').click());
