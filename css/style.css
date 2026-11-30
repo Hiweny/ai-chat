@@ -158,8 +158,6 @@
 html, body {
     height: 100%;
     overflow: hidden;
-    /* PWA 全屏时顶到状态栏/灵动岛下方：用安全区留出，背景仍是页面底色，不会出现白条或彩条 */
-    padding-top: env(safe-area-inset-top, 0px);
     font-family: var(--font-body);
     font-size: 16px;
     line-height: 1.6;
