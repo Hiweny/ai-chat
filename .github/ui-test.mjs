@@ -766,6 +766,7 @@ ok('关闭联网时不带 tools', nativeReqs.length > 0 && !(nativeReqs[0] && na
 
 // 生成中切走对话：回复必须写回原对话，不能串到新对话
 nativeDelay = 1600;
+await page.waitForTimeout(2500);   // 等上一条（关闭 tools 的那条）彻底结束，别被串行锁拦下
 const convBefore = await page.evaluate(() => {
     const d = window.__AICHAT_DEBUG__;
     const id = d.getActive();
