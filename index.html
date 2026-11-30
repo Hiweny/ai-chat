@@ -6,13 +6,20 @@
     <title>AI Chat - 智能对话</title>
     <meta name="description" content="优雅的AI智能对话体验">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#10022;</text></svg>">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#6c5ce7">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="AI Chat">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=20261130b">
+    <link rel="stylesheet" href="css/style.css?v=20261130c">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
+    <div id="splash" aria-hidden="true"><div class="splash-star">&#10022;</div></div>
     <div id="bg-layer"></div>
     <div id="bg-mask"></div>
     <div id="grain-overlay"></div>
@@ -255,9 +262,10 @@
                     首次使用请点默认接口的「编辑」填入 API Key（只保存在本机浏览器）。
                 </div>
                 <div class="setting-item">
-                    <label>AI 自画像描述 <span class="hint-text">(自拍时用，可留空)</span></label>
-                    <textarea id="set-selfportrait" rows="3" placeholder="例如：a 20-year-old Chinese girl with long black hair, wearing a white hoodie..."></textarea>
-                    <div class="hint-text" id="selfportrait-hint" style="margin-top:4px;"></div>
+                    <label>AI 自画像 <span class="hint-text">(改为按对话设置)</span></label>
+                    <div class="hint-text" style="margin-top:4px;line-height:1.55;">
+                        自画像已经改成「每个对话单独设置」——不同对话可以是不同人格、不同长相。到侧栏对话的「重命名 / 对话设置」里填「本对话 AI 自画像」即可；留空时只用该对话的人格设定，不会套用别的对话。
+                    </div>
                 </div>
             </div>
 
@@ -519,6 +527,8 @@
             <input type="text" id="rename-input" placeholder="输入新名称..." maxlength="50" aria-label="对话名称">
             <label class="field-label">本对话专属提示词 <span class="hint-text">(留空则使用全局)</span></label>
             <textarea id="rename-systemprompt" rows="4" placeholder="只在这个对话里生效，会覆盖全局系统提示词"></textarea>
+            <label class="field-label">本对话 AI 自画像 <span class="hint-text">(生图时用；留空则只用本对话人设)</span></label>
+            <textarea id="rename-selfportrait" rows="3" placeholder="例如：long black hair, white hoodie, 20 years old"></textarea>
             <label class="field-label">本对话 AI 头像 <span class="hint-text">(留空则用全局头像)</span></label>
             <div class="conv-avatar-row">
                 <input type="text" id="rename-aiavatar" placeholder="图片链接，或点右侧上传">
@@ -537,6 +547,21 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261130b"></script>
+    <script src="js/app.js?v=20261130c"></script>
+    <script>
+        (function () {
+            var hide = function () {
+                var el = document.getElementById('splash');
+                if (el) el.classList.add('hide');
+            };
+            window.addEventListener('load', function () { setTimeout(hide, 420); });
+            setTimeout(hide, 3500);   // 兜底：网络慢也别一直挡着
+            if ('serviceWorker' in navigator) {
+                window.addEventListener('load', function () {
+                    navigator.serviceWorker.register('sw.js').catch(function () { });
+                });
+            }
+        })();
+    </script>
 </body>
 </html>
