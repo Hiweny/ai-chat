@@ -72,7 +72,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         settings, conversations, ensureProviders, currentProvider, currentImageProvider,
         setActive: (id) => { activeConvId = id; }, getMessages, MAX_PROMPT_CHARS, waifu, fitPrompt,
         parseSearchCall, stripSearchCall, searchKeyList, PUBLIC_TAVILY_KEYS,
-        stripThinkingText, historyMsgs, withEvidence };
+        stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -279,6 +279,14 @@ const pStruct = T.buildPrompt('你好');
 ok('prompt 有【本轮】段', pStruct.includes('【本轮】\nUser: 你好'), JSON.stringify(pStruct.slice(-80)));
 ok('prompt 不再有旧版格式说明段', !pStruct.includes('【格式说明】'));
 ok('带图本轮提示"刚刚发来"', T.buildPrompt('看图', undefined, { hasImages: true }).includes('刚刚'));
+
+// 主动消息：解析与协议
+ok('主动消息 skip 不发', T.parseIdleReply('@@idle@@ skip') === '');
+ok('主动消息 send 取正文', T.parseIdleReply('@@idle@@ send\n在吗 ||| 干嘛呢') === '在吗 ||| 干嘛呢');
+ok('主动消息 无标记但像一句话就发', T.parseIdleReply('刚看到个好玩的东西') === '刚看到个好玩的东西');
+ok('主动消息 明说不发就不发', T.parseIdleReply('我觉得现在不用发了') === '');
+ok('主动消息 超长内容丢弃', T.parseIdleReply('啊'.repeat(300)) === '');
+ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@'));
 
 console.log('\n============ 结果 ============');
 for (const [st, n, e] of R) console.log(`${st}  ${n}${e ? '  (' + e + ')' : ''}`);
