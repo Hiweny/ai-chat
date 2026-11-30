@@ -72,7 +72,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         settings, conversations, ensureProviders, currentProvider, currentImageProvider,
         setActive: (id) => { activeConvId = id; }, getMessages, MAX_PROMPT_CHARS, waifu, fitPrompt,
         parseSearchCall, stripSearchCall, searchKeyList, PUBLIC_TAVILY_KEYS,
-        stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle, formatTime };
+        stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle, formatTime, scheduleIdle, resetIdleClock, idleActive };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -122,10 +122,19 @@ T.conversations[cid].mode = 'normal';
 
 // 生图协议
 ok('默认注入生图协议', T.buildPrompt('U2').includes('genimg'));
-ok('生图协议含自画像占位说明', T.buildPrompt('U2').includes('系统设定里的人设'));
-T.settings.selfPortrait = 'black hair, white hoodie';
-ok('自画像写进协议', T.buildPrompt('U2').includes('black hair, white hoodie'));
-T.settings.selfPortrait = '';
+ok('生图协议含自画像占位说明', T.buildPrompt('U2').includes('这个对话的人设'));
+// 自画像只认对话级，不再用全局
+{
+    const cidSP = 'csp';
+    T.conversations[cidSP] = { id: cidSP, title: 's', summary: '', messages: [], mode: 'normal', createdAt: 1, updatedAt: 1, selfPortrait: 'black hair, white hoodie' };
+    T.setActive(cidSP);
+    ok('对话自画像写进协议', T.buildPrompt('U2').includes('black hair, white hoodie'));
+    T.settings.selfPortrait = 'GLOBAL-PORTRAIT-X';
+    ok('不再使用全局自画像', !T.buildPrompt('U2').includes('GLOBAL-PORTRAIT-X'));
+    T.settings.selfPortrait = '';
+    delete T.conversations[cidSP];
+    T.setActive(cid);
+}
 
 // 保留轮数只影响压缩，不影响每次发送的历史
 const cid2 = 'c2';
@@ -296,6 +305,47 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('昨天时间戳带"昨天"', T.formatTime(y).startsWith('昨天 '), T.formatTime(y));
     const old = new Date(); old.setFullYear(old.getFullYear() - 1); old.setMonth(2); old.setDate(7); old.setHours(8, 9, 0, 0);
     ok('更早时间戳带日期', /月7日 08:09$/.test(T.formatTime(old)), T.formatTime(old));
+}
+
+// 主动消息状态机：短期窗口 → 中期 → 停止
+{
+    // 构造一个 waifu 且有消息的对话
+    const cidI = 'idlecase';
+    T.conversations[cidI] = { id: cidI, title: 'i', summary: '', mode: 'waifu', messages: [
+        { role: 'user', content: '嗨', timestamp: Date.now() }, { role: 'assistant', content: '在', timestamp: Date.now() },
+    ], createdAt: 1, updatedAt: 1 };
+    T.setActive(cidI);
+    T.settings.idleEnabled = true;
+    ok('有内容的 waifu 对话会启用主动消息', T.idleActive() === true);
+
+    T.idle.phase = 'short'; T.idle.anchorAt = Date.now() - 178000; T.idle.attempts = 0; T.idle.midCount = 0;
+    T.scheduleIdle();
+    ok('短期窗口用尽后升级为中期', T.idle.phase === 'mid', T.idle.phase);
+    clearTimeout(T.idle.timer);
+
+    T.idle.phase = 'mid'; T.idle.midCount = 3;
+    T.scheduleIdle();
+    ok('中期三轮后彻底停止', T.idle.phase === 'done', T.idle.phase);
+    clearTimeout(T.idle.timer);
+
+    T.resetIdleClock(true);
+    ok('用户发消息后回到短期且配额清零', T.idle.phase === 'short' && T.idle.midCount === 0, T.idle.phase + '/' + T.idle.midCount);
+    clearTimeout(T.idle.timer);
+
+    // 空对话不主动
+    const cidE = 'emptycase';
+    T.conversations[cidE] = { id: cidE, title: 'e', summary: '', mode: 'waifu', messages: [], createdAt: 1, updatedAt: 1 };
+    T.setActive(cidE);
+    ok('空对话不触发主动消息', T.idleActive() === false);
+
+    T.settings.idleEnabled = false;
+    T.setActive(cidI);
+    ok('关闭开关后不触发', T.idleActive() === false);
+    T.settings.idleEnabled = true;
+
+    delete T.conversations[cidI]; delete T.conversations[cidE];
+    T.idle.phase = 'off';
+    T.setActive(cid);
 }
 
 console.log('\n============ 结果 ============');
