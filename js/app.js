@@ -633,9 +633,11 @@ Example structure:
         if (!settings.imageGenEnabled) return '';
         if (!hasImageKey()) return '';
         const base = getPrompt('image');
-        const portrait = (settings.selfPortrait || '').trim();
-        if (portrait) return base + `\n\n【你的固定外貌】${portrait}（画面里出现"你"时必须符合）`;
-        return base + `\n\n画面里出现"你"时，外貌参考系统设定里的人设，保持前后一致。`;
+        // 只认当前对话的自画像，不再用全局（不同对话可能是不同人格）
+        const conv = currentConv();
+        const portrait = String((conv && conv.selfPortrait) || '').trim();
+        if (portrait) return base + `\n\n【你在这个对话里的固定外貌】${portrait}（画面里出现"你"时必须符合）`;
+        return base + `\n\n画面里出现"你"时，外貌参考这个对话的人设，保持前后一致；没有设定就别硬编。`;
     }
 
     function interruptBlock() {
@@ -1098,6 +1100,14 @@ Example structure:
     let visionBusy = false;
     // 发送锁：从「上屏」到「识图 + 回复」全程占住，避免两轮识图交叉导致图片串台
     let sendBusy = false;
+    // 当前这一轮生成归属的对话（防止生成中切走对话后，回复串到新对话里）
+    let turnConvId = null;
+
+    function pushToTurnConv(m) {
+        const c = conversations[turnConvId || activeConvId];
+        if (c) { c.messages.push(m); return c; }
+        return null;
+    }
 
     // 输入框上方的处理状态（识图 / 联网检索）
     function setBusyHint(text) {
@@ -1512,6 +1522,7 @@ Example structure:
 
     async function sendForRegenerate(userMsg) {
         if (isGenerating) return;
+        turnConvId = activeConvId;
         const tailMsg = getMessages().slice(-1)[0];
         const regenOpts = (tailMsg && tailMsg.role === 'user' && Array.isArray(tailMsg.images) && tailMsg.images.length)
             ? { noImage: true, hasImages: true } : undefined;
@@ -1642,7 +1653,7 @@ Example structure:
             if (final) {
                 aiContent.innerHTML = renderMarkdown(final);
                 highlightCode(aiContent);
-                getMessages().push({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
+                pushToTurnConv({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
             } else {
                 aiRow.remove();
             }
@@ -1654,7 +1665,7 @@ Example structure:
                 const partial = aiContent.textContent;
                 if (partial && partial !== '思考中...') {
                     aiContent.innerHTML += ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
-                    getMessages().push({ role: 'assistant', content: filterAd(partial), timestamp: Date.now(), id: uid() });
+                    pushToTurnConv({ role: 'assistant', content: filterAd(partial), timestamp: Date.now(), id: uid() });
                 } else {
                     aiContent.innerHTML = '\u23f1 请求超时或已停止';
                 }
@@ -1812,13 +1823,14 @@ Example structure:
         } finally {
             sendBusy = false;
             updateInputState();
-            resetIdleClock();
+            resetIdleClock(true);   // 用户说话了：短期窗口从头算，中期配额清零
         }
     }
 
     // ---------- 普通模式：一问一答，流式 ----------
     async function runNormalTurn(userMsg, opts) {
         if (isGenerating) return;
+        turnConvId = activeConvId;
         const noImage = !!(opts && opts.noImage);
 
         let prompt = buildPrompt(userMsg, undefined, opts);
@@ -1956,7 +1968,7 @@ Example structure:
             if (final) {
                 aiContent.innerHTML = renderMarkdown(final);
                 highlightCode(aiContent);
-                getMessages().push({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
+                pushToTurnConv({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
             } else {
                 aiRow.remove();
             }
@@ -1968,7 +1980,7 @@ Example structure:
                 const partial = aiContent.textContent;
                 if (partial && partial !== '思考中...') {
                     aiContent.innerHTML += ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
-                    getMessages().push({ role: 'assistant', content: filterAd(partial), timestamp: Date.now(), id: uid() });
+                    pushToTurnConv({ role: 'assistant', content: filterAd(partial), timestamp: Date.now(), id: uid() });
                 } else {
                     aiContent.innerHTML = '\u23f1 请求超时或已停止';
                 }
@@ -2036,7 +2048,7 @@ Example structure:
             img.dataset.imgId = imageId;
             img.addEventListener('click', () => openImageViewer(src));
             wrap.appendChild(img);
-            getMessages().push({
+            pushToTurnConv({
                 role: 'assistant', type: 'image', imageId, prompt: promptText,
                 imageInline: stored ? '' : src,
                 timestamp: Date.now(), id: uid(),
@@ -2133,7 +2145,7 @@ Example structure:
                 void row.offsetWidth;
                 row.classList.add('pop-in');
                 const tsNow = Date.now();
-                getMessages().push({ role: 'assistant', content: finalText, timestamp: tsNow, id: uid() });
+                pushToTurnConv({ role: 'assistant', content: finalText, timestamp: tsNow, id: uid() });
                 appendMsgMeta(col, tsNow);   // 主动消息/waifu 多条也补上时间戳
                 emitted++;
             } else {
@@ -2162,41 +2174,80 @@ Example structure:
         if (emitted > 0) waifu.remainder = '';
     }
 
-    // ========== 短期主动消息（仅 Waifu 模式 + 当前对话） ==========
-    // 节奏：空闲 25s 起，每次 AI 选择"不发"就 ×1.7 退避，最长 180s；发了消息就回到最短。
-    const idle = { timer: null, lastActivity: Date.now(), attempts: 0, running: false, base: 25000 };
+    // ========== 主动消息（仅 Waifu 模式 + 当前有内容的对话） ==========
+    // 短期：用户最后一条消息后 3 分钟窗口内，按 25s 起退避尝试（AI 发消息也不重置窗口）
+    // 中期：短期用完后，每 10 分钟判断一次，最多 3 次；用户回话则回到短期
+    const idle = {
+        timer: null, phase: 'off',      // off | short | mid | done
+        anchorAt: 0,                    // 短期窗口起点
+        attempts: 0, midCount: 0,
+        running: false,
+        base: 25000, shortWindow: 180000, midGap: 600000, midMax: 3,
+    };
 
     function idleActive() {
-        return !!settings.idleEnabled && isWaifuMode()
-            && !!activeConvId && !!conversations[activeConvId];
+        if (!settings.idleEnabled || !isWaifuMode()) return false;
+        const c = activeConvId ? conversations[activeConvId] : null;
+        if (!c) return false;
+        return Array.isArray(c.messages) && c.messages.length > 0;   // 空对话不主动
     }
 
     function stopIdle() { clearTimeout(idle.timer); idle.timer = null; }
 
+    function enterMid() {
+        if (idle.midCount >= idle.midMax) { idle.phase = 'done'; stopIdle(); return; }
+        idle.phase = 'mid';
+        scheduleIdle();
+    }
+
     function scheduleIdle(delay) {
         stopIdle();
         if (!idleActive()) return;
-        if (idle.attempts >= 8) return;   // 连着 8 次都选择不发：这轮空窗结束，等对方说话再重启
-        const wait = delay != null ? delay : Math.min(180000, Math.round(idle.base * Math.pow(1.7, idle.attempts)));
-        idle.timer = setTimeout(() => { idle.timer = null; tryIdleMessage(); }, wait);
+        if (idle.phase === 'done' || idle.phase === 'off') return;
+
+        if (idle.phase === 'short') {
+            const next = delay != null ? delay : Math.min(180000, Math.round(idle.base * Math.pow(1.7, idle.attempts)));
+            const left = idle.shortWindow - (Date.now() - idle.anchorAt);
+            if (left <= 3000) { enterMid(); return; }          // 窗口用完了，升级到中期
+            idle.timer = setTimeout(() => { idle.timer = null; tryIdleMessage(); }, Math.min(next, left));
+            return;
+        }
+
+        if (idle.phase === 'mid') {
+            if (idle.midCount >= idle.midMax) { idle.phase = 'done'; return; }
+            idle.timer = setTimeout(() => { idle.timer = null; tryIdleMessage(); }, delay != null ? delay : idle.midGap);
+        }
     }
 
-    // 任何"有事发生"都调用它：发消息、收到回复、切对话、切模式
-    function resetIdleClock() {
-        idle.lastActivity = Date.now();
+    // 用户发消息 / 切回对话 / 切模式时调用
+    function resetIdleClock(fromUser) {
+        idle.phase = 'short';
+        idle.anchorAt = Date.now();
         idle.attempts = 0;
+        if (fromUser) idle.midCount = 0;   // 用户回来了，中期配额重置
         scheduleIdle();
     }
 
     async function tryIdleMessage() {
         if (!idleActive() || idle.running) return;
-        if (isGenerating || sendBusy || visionBusy) { scheduleIdle(); return; }
-        if (Date.now() - idle.lastActivity < 15000) { scheduleIdle(); return; }
+        if (isGenerating || sendBusy || visionBusy) { scheduleIdle(15000); return; }
 
+        if (idle.phase === 'mid') idle.midCount++;
         idle.running = true;
         try { await runIdleTurn(); }
-        catch (e) { console.warn('主动消息失败', e); }
-        finally { idle.running = false; idle.lastActivity = Date.now(); scheduleIdle(); }
+        catch (e) {
+            // 主动消息撞上 503/限流：当成这次不发，静默退避，不打扰用户
+            idle.attempts = Math.min(6, idle.attempts + 1);
+        } finally { idle.running = false; }
+
+        if (idle.phase === 'short') {
+            idle.attempts = Math.min(6, idle.attempts + 1);
+            if (Date.now() - idle.anchorAt >= idle.shortWindow - 2000) enterMid();
+            else scheduleIdle();
+        } else if (idle.phase === 'mid') {
+            if (idle.midCount >= idle.midMax) { idle.phase = 'done'; stopIdle(); }
+            else scheduleIdle();
+        }
     }
 
     function buildIdleSystem() {
@@ -2217,7 +2268,6 @@ Example structure:
         let body = m ? m[1] : '';
         body = body.replace(/@@end@@/g, ' ').trim();
         if (!body) {
-            // 模型没照格式来：只要没有明显"不发"的意思、内容也不长，就当消息用
             if (/不发|不用发|不必|不需要发|跳过|保持沉默|先不|算了|skip/i.test(t)) return '';
             body = t.replace(/@@[\s\S]*?@@/g, ' ').replace(/@@idle@@.*/g, ' ').trim();
             if (!body || body.length > 200) return '';
@@ -2227,8 +2277,10 @@ Example structure:
 
     async function runIdleTurn() {
         const conv = currentConv();
-        if (!conv) return;
-        const gapMs = Date.now() - idle.lastActivity;
+        if (!conv) return false;
+        // 时间尺度按"用户最后一条消息"算，而不是按 AI 自己的消息
+        const lastUser = [...(conv.messages || [])].reverse().find(m => m.role === 'user');
+        const gapMs = lastUser ? Math.max(0, Date.now() - (lastUser.timestamp || Date.now())) : 0;
         const gapTxt = gapMs < 60000 ? Math.round(gapMs / 1000) + ' 秒' : Math.round(gapMs / 60000) + ' 分钟';
         const hist = (conv.messages || [])
             .map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + msgText(m)).join('\n');
@@ -2255,15 +2307,16 @@ Example structure:
         }
 
         const body = parseIdleReply(text);
-        if (!body) { idle.attempts = Math.min(6, idle.attempts + 1); return; }   // 选择不发 → 退避
-        idle.attempts = 0;
+        if (!body) return false;
         await playIdleMessages(body);
+        return true;
     }
 
     async function playIdleMessages(text) {
         if (isGenerating) return;
+        turnConvId = activeConvId;
         isGenerating = true;
-        abortController = null;   // 没有在跑的请求，用户发消息打断时不会 abort 到空
+        abortController = null;
         updateInputState();
         try {
             await playWaifuBubbles(text, true);
@@ -2277,17 +2330,17 @@ Example structure:
 
     function notifyIdle(text) {
         try {
-            if (document.visibilityState === 'visible') return;   // 正在看这个页面就不用弹通知
+            if (document.visibilityState === 'visible') return;
             if (!('Notification' in window) || Notification.permission !== 'granted') return;
             const body = String(text).replace(/\|\|\|/g, ' ').slice(0, 80);
             const conv = currentConv();
             const icon = (conv && conv.aiAvatar) || (aiProfile && aiProfile.avatar) || undefined;
             const n = new Notification('AI 发来消息', { body, tag: 'aichat-idle', icon });
             n.onclick = () => { try { window.focus(); } catch (e) { } n.close(); };
-        } catch (e) { /* 通知失败不影响使用 */ }
+        } catch (e) { }
     }
 
-    window.__AICHAT_DEBUG__ = { idle, tryIdleMessage, scheduleIdle, resetIdleClock, runIdleTurn, parseIdleReply };
+    window.__AICHAT_DEBUG__ = { idle, tryIdleMessage, scheduleIdle, resetIdleClock, runIdleTurn, parseIdleReply, convs: conversations, getActive: () => activeConvId };
 
     async function requestNotifyPermission() {
         try {
@@ -2301,6 +2354,7 @@ Example structure:
 
     async function runWaifuTurn() {
         if (!isWaifuMode()) return;
+        turnConvId = activeConvId;
         if (isGenerating) {
             // 上一轮还在收尾，稍后重试，避免"打断后就不再回复"
             scheduleWaifuReply();
@@ -2425,7 +2479,7 @@ Example structure:
             updateInputState();
             saveAll();
             updateContextUsage();
-            resetIdleClock();
+            scheduleIdle();   // AI 自己说完不算用户活跃，窗口不重置
             updateStats();
         }
     }
@@ -2815,7 +2869,7 @@ ${chunkText}
     function createConversation(title, focusInput = true) {
         const id = uid();
         conversations[id] = {
-            id, title: title || '新对话', titleLocked: false, aiAvatar: '',
+            id, title: title || '新对话', titleLocked: false, aiAvatar: '', selfPortrait: '',
             mode: settings.defaultMode || 'normal',
             messages: [], summary: '',
             createdAt: Date.now(), updatedAt: Date.now(),
@@ -2836,6 +2890,7 @@ ${chunkText}
         if (isGenerating) {
             clearTimeout(waifu.timer);
             waifu.timer = null;
+            waifu.interrupted = true;   // 让正在逐条播放的回复停下来，别串到新对话
             if (abortController) abortController.abort();
         }
         if (activeConvId === id) { closeSidebar(); return; }
@@ -3543,8 +3598,10 @@ ${chunkText}
         $('#set-searchsource').value = settings.searchSource || 'public';
         $('#set-searchkey').value = settings.tavilyKey || '';
         refreshSearchToggle();
-        $('#set-selfportrait').value = settings.selfPortrait || '';
-        $('#set-selfportrait').addEventListener('input', updateSelfPortraitHint);
+        if ($('#set-selfportrait')) {
+            $('#set-selfportrait').value = settings.selfPortrait || '';
+            $('#set-selfportrait').addEventListener('input', updateSelfPortraitHint);
+        }
         $('#set-systemprompt').value = (settings.systemPrompt || '').trim() || DEFAULT_SYSTEM_PROMPT;
         $('#prompt-time').value = getPrompt('time');
         $('#prompt-waifu').value = getPrompt('waifu');
@@ -3602,8 +3659,8 @@ ${chunkText}
         settings.idleEnabled = $('#set-idle') ? $('#set-idle').checked : settings.idleEnabled;
         if (settings.idleEnabled && !idleWas) requestNotifyPermission();   // 开启时顺手申请通知权限
         applyWaifuFlag($('#set-waifu').checked);
-        resetIdleClock();
-        settings.selfPortrait = ($('#set-selfportrait').value || '').trim();
+        resetIdleClock(false);
+        if ($('#set-selfportrait')) settings.selfPortrait = ($('#set-selfportrait').value || '').trim();
         settings.systemPrompt = ($('#set-systemprompt').value || '').trim();
         userProfile.avatar = $('#set-useravatar').value.trim();
         aiProfile.avatar = $('#set-aiavatar').value.trim();
@@ -3626,6 +3683,8 @@ ${chunkText}
         renameInput.value = conv.title;
         const sp = $('#rename-systemprompt');
         if (sp) sp.value = conv.systemPrompt || '';
+        const spEl = $('#rename-selfportrait');
+        if (spEl) spEl.value = conv.selfPortrait || '';
         const av = $('#rename-aiavatar');
         if (av) {
             av.value = conv.aiAvatar || '';
@@ -3668,6 +3727,8 @@ ${chunkText}
             conv.systemPrompt = (($('#rename-systemprompt') || {}).value || '').trim();
             const avEl = $('#rename-aiavatar');
             if (avEl) conv.aiAvatar = (avEl.value || '').trim();
+            const spSave = $('#rename-selfportrait');
+            if (spSave) conv.selfPortrait = (spSave.value || '').trim();
             saveAll();
             rebuildMessagesUI();   // 头像可能变了，立刻刷新
             renderChatList();
@@ -3717,7 +3778,7 @@ ${chunkText}
         const hint = $('#input-hint');
         if (hint) hint.textContent = wf ? 'Waifu 模式：可以连着发几句，AI 会等你说完再回' : 'Enter 发送 / Shift+Enter 换行';
         updateInputState();
-        resetIdleClock();   // 切对话 / 切模式后重新计时
+        resetIdleClock(false);   // 切对话 / 切模式：重开短期窗口
     }
 
     // 把模式写进当前对话（同时记住作为下一个新对话的默认）
@@ -4030,7 +4091,7 @@ ${chunkText}
                 settings.idleEnabled = $('#set-idle').checked;
                 if (settings.idleEnabled) requestNotifyPermission();
                 refreshIdleHint();
-                resetIdleClock();
+                resetIdleClock(false);
                 saveAll();
             });
         }
@@ -4120,7 +4181,7 @@ ${chunkText}
         $('#ipe-save').addEventListener('click', saveImageProviderEditor);
         $('#ipe-cancel').addEventListener('click', () => { $('#imageprovider-editor').hidden = true; editingImageProviderId = null; });
         $('#set-selfportrait').addEventListener('change', () => {
-            settings.selfPortrait = ($('#set-selfportrait').value || '').trim();
+            if ($('#set-selfportrait')) settings.selfPortrait = ($('#set-selfportrait').value || '').trim();
             saveAll();
         });
 
