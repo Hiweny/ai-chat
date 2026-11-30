@@ -72,7 +72,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         settings, conversations, ensureProviders, currentProvider, currentImageProvider,
         setActive: (id) => { activeConvId = id; }, getMessages, MAX_PROMPT_CHARS, waifu, fitPrompt,
         parseSearchCall, stripSearchCall, searchKeyList, PUBLIC_TAVILY_KEYS,
-        stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle };
+        stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle, formatTime };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -287,6 +287,16 @@ ok('主动消息 无标记但像一句话就发', T.parseIdleReply('刚看到个
 ok('主动消息 明说不发就不发', T.parseIdleReply('我觉得现在不用发了') === '');
 ok('主动消息 超长内容丢弃', T.parseIdleReply('啊'.repeat(300)) === '');
 ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@'));
+
+// 时间戳格式
+{
+    const d = new Date(); d.setHours(9, 5, 0, 0);
+    ok('当天时间戳只显示时间', T.formatTime(d) === '09:05', T.formatTime(d));
+    const y = new Date(Date.now() - 86400000); y.setHours(21, 30, 0, 0);
+    ok('昨天时间戳带"昨天"', T.formatTime(y).startsWith('昨天 '), T.formatTime(y));
+    const old = new Date(); old.setFullYear(old.getFullYear() - 1); old.setMonth(2); old.setDate(7); old.setHours(8, 9, 0, 0);
+    ok('更早时间戳带日期', /月7日 08:09$/.test(T.formatTime(old)), T.formatTime(old));
+}
 
 console.log('\n============ 结果 ============');
 for (const [st, n, e] of R) console.log(`${st}  ${n}${e ? '  (' + e + ')' : ''}`);
