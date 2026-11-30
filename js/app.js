@@ -4180,10 +4180,12 @@ ${chunkText}
         }
         $('#ipe-save').addEventListener('click', saveImageProviderEditor);
         $('#ipe-cancel').addEventListener('click', () => { $('#imageprovider-editor').hidden = true; editingImageProviderId = null; });
-        $('#set-selfportrait').addEventListener('change', () => {
-            if ($('#set-selfportrait')) settings.selfPortrait = ($('#set-selfportrait').value || '').trim();
-            saveAll();
-        });
+        if ($('#set-selfportrait')) {
+            $('#set-selfportrait').addEventListener('change', () => {
+                settings.selfPortrait = ($('#set-selfportrait').value || '').trim();
+                saveAll();
+            });
+        }
 
         // 生图开关
         $('#set-imagegen').addEventListener('change', () => {
