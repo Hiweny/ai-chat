@@ -854,6 +854,54 @@ await page.screenshot({ path: path.join(OUT, '18-ctx-meter.jpg'), type: 'jpeg', 
 await page.click('#close-settings');
 await page.waitForTimeout(300);
 
+// ---------- 6.11 时间戳与微信头像 ----------
+await page.click('#settings-top-btn');
+await page.waitForTimeout(400);
+await gotoTab('外观');
+await page.evaluate(() => {
+    const el = document.getElementById('set-timestamp');
+    if (el && !el.checked) { el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); }
+});
+await page.waitForTimeout(300);
+await page.click('#close-settings');
+await page.waitForTimeout(800);
+const tsInfo = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.msg-row.assistant')];
+    const last = rows[rows.length - 1];
+    const meta = last && last.querySelector('.msg-meta');
+    return {
+        hasMeta: !!meta,
+        text: meta && meta.querySelector('.msg-timestamp') ? meta.querySelector('.msg-timestamp').textContent.trim() : '',
+        tokenCount: document.querySelectorAll('.msg-token-count').length,
+        // 气泡顶部应与头像顶部对齐（时间戳不把气泡顶上去）
+        alignDelta: (() => {
+            if (!last) return null;
+            const av = last.querySelector('.avatar img');
+            const bb = last.querySelector('.bubble');
+            if (!av || !bb) return null;
+            return Math.abs(av.getBoundingClientRect().top - bb.getBoundingClientRect().top);
+        })(),
+    };
+});
+ok('AI 消息下方有时间戳', tsInfo.hasMeta);
+ok('当天时间戳只有 24 小时制时间', /^\d{2}:\d{2}$/.test(tsInfo.text), tsInfo.text);
+ok('AI 消息不再显示 token 估算', tsInfo.tokenCount === 0, String(tsInfo.tokenCount));
+ok('时间戳不把气泡顶偏（与头像顶部对齐）', tsInfo.alignDelta != null && tsInfo.alignDelta <= 2, String(tsInfo.alignDelta));
+
+await page.click('#settings-top-btn');
+await page.waitForTimeout(400);
+await gotoTab('外观');
+await page.selectOption('#set-bubble', 'wechat');
+await page.waitForTimeout(300);
+await page.click('#close-settings');
+await page.waitForTimeout(700);
+const wechatRad = await page.evaluate(() => {
+    const im = document.querySelector('.msg-row.assistant .avatar img');
+    return im ? getComputedStyle(im).borderRadius : '';
+});
+ok('微信主题头像为方形圆角', wechatRad === '5px', wechatRad);
+await page.screenshot({ path: path.join(OUT, '21-wechat-avatar.jpg'), type: 'jpeg', quality: 72 });
+
 // ---------- 7. 报错汇总 ----------
 const realErrors = errors.filter(e => !/favicon|net::ERR|Failed to load resource/i.test(e));
 ok('无 JS 运行时错误', realErrors.length === 0, realErrors.slice(0, 3).join(' | '));
