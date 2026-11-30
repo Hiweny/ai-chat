@@ -808,8 +808,12 @@ await page.screenshot({ path: path.join(OUT, '20-idle.jpg'), type: 'jpeg', quali
 // ---------- 6.10 按对话 AI 头像 ----------
 await page.click('#menu-btn');
 await page.waitForTimeout(500);
-await page.click('.chat-item.active [data-action="rename"]');
-await page.waitForTimeout(500);
+await page.evaluate(() => {
+    const btn = document.querySelector('.chat-list-item.active [data-action="rename"]')
+        || document.querySelector('[data-action="rename"]');
+    if (btn) btn.click();
+});
+await page.waitForTimeout(600);
 const hasAvatarField = await page.evaluate(() => !!document.getElementById('rename-aiavatar'));
 ok('对话设置里有 AI 头像输入', hasAvatarField);
 await page.fill('#rename-aiavatar', 'https://example.com/conv-ai.png');
