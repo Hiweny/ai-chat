@@ -3227,3 +3227,31 @@ html[data-style="wechat"] .avatar img,
 html[data-style="wechat"] .avatar .avatar-default {
     border-radius: 5px;
 }
+
+/* ========== PWA 开屏页 ========== */
+#splash {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 44%, #1c1b33 0%, #0f1220 72%);
+    transition: opacity .5s ease, visibility .5s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+#splash.hide { opacity: 0; visibility: hidden; pointer-events: none; }
+#splash .splash-star {
+    font-size: 62px;
+    line-height: 1;
+    color: #fff;
+    text-shadow: 0 0 26px rgba(140, 120, 255, .6);
+    animation: splashPulse 1.7s ease-in-out infinite;
+}
+@keyframes splashPulse {
+    0%, 100% { transform: scale(.86); opacity: .5; }
+    50% { transform: scale(1.08); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+    #splash .splash-star { animation: none; opacity: .9; }
+}
