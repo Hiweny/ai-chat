@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=20261128k">
+    <link rel="stylesheet" href="css/style.css?v=20261130a">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
@@ -353,6 +353,10 @@
                     <label>聊天节奏（Waifu 模式） <button class="btn-small" data-reset="waifu">恢复默认</button></label>
                     <textarea id="prompt-waifu" rows="7"></textarea>
                 </div>
+                <div class="setting-item">
+                    <label>主动消息 <span class="hint-text">(决定要不要自己开口)</span> <button class="btn-small" data-reset="idle">恢复默认</button></label>
+                    <textarea id="prompt-idle" rows="7"></textarea>
+                </div>
 
                 <div class="pw-group-title">能力</div>
                 <div class="setting-item">
@@ -391,6 +395,13 @@
                         <input type="checkbox" id="set-waifu">
                         <span>当前对话使用 Waifu 模式（多条消息 / 可连发）</span>
                     </label>
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-idle">
+                        <span>主动消息 <span class="hint-text">(仅 Waifu 模式 · 当前对话)</span></span>
+                    </label>
+                    <div class="hint-text" id="idle-hint" style="margin-top:5px;line-height:1.55;"></div>
                 </div>
                 <div class="setting-item">
                     <label>保留最近轮数 <span class="hint-text">(压缩时保留原文，只总结更早的)</span></label>
@@ -508,6 +519,13 @@
             <input type="text" id="rename-input" placeholder="输入新名称..." maxlength="50" aria-label="对话名称">
             <label class="field-label">本对话专属提示词 <span class="hint-text">(留空则使用全局)</span></label>
             <textarea id="rename-systemprompt" rows="4" placeholder="只在这个对话里生效，会覆盖全局系统提示词"></textarea>
+            <label class="field-label">本对话 AI 头像 <span class="hint-text">(留空则用全局头像)</span></label>
+            <div class="conv-avatar-row">
+                <input type="text" id="rename-aiavatar" placeholder="图片链接，或点右侧上传">
+                <button id="rename-aiavatar-upload" class="btn-small" type="button">上传</button>
+                <button id="rename-aiavatar-clear" class="btn-small" type="button">清除</button>
+            </div>
+            <div class="conv-avatar-preview" id="rename-aiavatar-preview"></div>
             <div class="rename-actions">
                 <button id="rename-cancel" class="btn-action btn-secondary">取消</button>
                 <button id="rename-confirm" class="btn-action btn-primary">保存</button>
@@ -519,6 +537,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261128k"></script>
+    <script src="js/app.js?v=20261130a"></script>
 </body>
 </html>
