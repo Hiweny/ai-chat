@@ -3211,3 +3211,13 @@ html[data-style="none"][data-theme="dark"] {
 }
 .msg-images img:active { transform: scale(.96); }
 .bubble.bubble-empty { display: none !important; }
+
+/* 对话设置里的按对话 AI 头像 */
+.conv-avatar-row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+.conv-avatar-row input { flex: 1; min-width: 0; }
+.conv-avatar-preview { margin: -2px 0 10px; }
+.conv-avatar-preview img {
+    width: 44px; height: 44px; border-radius: 50%;
+    object-fit: cover; display: block;
+    border: 1px solid rgba(127, 127, 127, .25);
+}
