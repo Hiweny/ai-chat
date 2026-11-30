@@ -3230,16 +3230,19 @@ html[data-style="wechat"] .avatar .avatar-default {
 
 /* ========== PWA 开屏页 ========== */
 #splash {
+    display: none;          /* 普通网页不显示，只有 PWA 独立窗口才显示 */
     position: fixed;
     inset: 0;
     z-index: 99999;
-    display: flex;
+    align-items: center;
+    justify-content: center;
     align-items: center;
     justify-content: center;
     background: radial-gradient(circle at 50% 44%, #1c1b33 0%, #0f1220 72%);
     transition: opacity .5s ease, visibility .5s ease;
     -webkit-tap-highlight-color: transparent;
 }
+html.is-pwa #splash { display: flex; }
 #splash.hide { opacity: 0; visibility: hidden; pointer-events: none; }
 #splash .splash-star {
     font-size: 62px;
