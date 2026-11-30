@@ -5,32 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>AI Chat - 智能对话</title>
     <meta name="description" content="优雅的AI智能对话体验">
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#10022;</text></svg>">
+    <link rel="icon" type="image/png" href="icons/favicon-32.png">
     <link rel="manifest" href="manifest.json">
-    <meta name="theme-color" content="#6c5ce7">
+    <meta name="theme-color" content="#2ec84e">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="AI Chat">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-    <script>
-        // 只有以 PWA（独立窗口 / 加到主屏）方式打开时才显示开屏页，普通网页不显示
-        (function () {
-            try {
-                var standalone = window.matchMedia('(display-mode: standalone)').matches
-                    || window.matchMedia('(display-mode: fullscreen)').matches
-                    || window.navigator.standalone === true;
-                if (standalone) document.documentElement.classList.add('is-pwa');
-            } catch (e) { }
-        })();
-    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/style.css?v=20261130e">
+    <link rel="stylesheet" href="css/style.css?v=20261130f">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
-    <div id="splash" aria-hidden="true"><div class="splash-star">&#10022;</div></div>
     <div id="bg-layer"></div>
     <div id="bg-mask"></div>
     <div id="grain-overlay"></div>
@@ -273,10 +262,9 @@
                     首次使用请点默认接口的「编辑」填入 API Key（只保存在本机浏览器）。
                 </div>
                 <div class="setting-item">
-                    <label>AI 自画像 <span class="hint-text">(改为按对话设置)</span></label>
-                    <div class="hint-text" style="margin-top:4px;line-height:1.55;">
-                        自画像已经改成「每个对话单独设置」——不同对话可以是不同人格、不同长相。到侧栏对话的「重命名 / 对话设置」里填「本对话 AI 自画像」即可；留空时只用该对话的人格设定，不会套用别的对话。
-                    </div>
+                    <label>AI 自画像 <span class="hint-text">(全局默认；单对话没填时用它)</span></label>
+                    <textarea id="set-selfportrait" rows="3" placeholder="英文外貌描述，例如：soft round face, big dark doe eyes..."></textarea>
+                    <div class="hint-text" id="selfportrait-hint" style="margin-top:4px;"></div>
                 </div>
             </div>
 
@@ -558,21 +546,13 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261130e"></script>
+    <script src="js/app.js?v=20261130f"></script>
     <script>
-        (function () {
-            var hide = function () {
-                var el = document.getElementById('splash');
-                if (el) el.classList.add('hide');
-            };
-            window.addEventListener('load', function () { setTimeout(hide, 420); });
-            setTimeout(hide, 3500);   // 兜底：网络慢也别一直挡着
-            if ('serviceWorker' in navigator) {
-                window.addEventListener('load', function () {
-                    navigator.serviceWorker.register('sw.js').catch(function () { });
-                });
-            }
-        })();
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', function () {
+                navigator.serviceWorker.register('sw.js').catch(function () { });
+            });
+        }
     </script>
 </body>
 </html>
