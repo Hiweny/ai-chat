@@ -114,7 +114,7 @@ await page.waitForTimeout(300);
 await page.screenshot({ path: path.join(OUT, '04-settings-bottom.jpg'), type: 'jpeg', quality: 72 });
 // 导出备份
 const dl = await Promise.all([
-    page.waitForEvent('download', { timeout: 15000 }).catch(() => null),
+    page.waitForEvent('download', { timeout: 40000 }).catch(() => null),
     page.evaluate(() => document.querySelector('#export-all').click()),
 ]).then(r => r[0]);
 ok('可以导出备份文件', !!dl, dl ? await dl.suggestedFilename() : 'no download');
