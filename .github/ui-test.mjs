@@ -876,10 +876,10 @@ const tsInfo = await page.evaluate(() => {
         // 气泡顶部应与头像顶部对齐（时间戳不把气泡顶上去）
         alignDelta: (() => {
             if (!last) return null;
-            const av = last.querySelector('.avatar img');
             const bb = last.querySelector('.bubble');
-            if (!av || !bb) return null;
-            return Math.abs(av.getBoundingClientRect().top - bb.getBoundingClientRect().top);
+            if (!bb) return null;
+            // 头像可能因图片 404 被隐藏，改用「行顶部 vs 气泡顶部」判断气泡没有被顶下去
+            return Math.abs(last.getBoundingClientRect().top - bb.getBoundingClientRect().top);
         })(),
     };
 });
