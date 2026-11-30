@@ -2340,7 +2340,7 @@ Example structure:
         } catch (e) { }
     }
 
-    window.__AICHAT_DEBUG__ = { idle, tryIdleMessage, scheduleIdle, resetIdleClock, runIdleTurn, parseIdleReply, convs: conversations, getActive: () => activeConvId };
+    window.__AICHAT_DEBUG__ = { idle, tryIdleMessage, scheduleIdle, resetIdleClock, runIdleTurn, parseIdleReply, get convs() { return conversations; }, getActive: () => activeConvId };
 
     async function requestNotifyPermission() {
         try {
