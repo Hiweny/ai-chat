@@ -71,7 +71,7 @@
         providers: [],
         imageProviderId: 'gitee',
         imageProviders: [],
-        selfPortrait: '',
+        selfPortrait: 'soft round face, big dark doe eyes, light brown hair in two thick braids, cute strawberry hair clips, small pink lips, fair skin, sweet youthful expression, delicate facial features',
         imageGenEnabled: false,
         // 识图（多模态）：默认关闭，Key 留空
         visionEnabled: false,
@@ -633,9 +633,10 @@ Example structure:
         if (!settings.imageGenEnabled) return '';
         if (!hasImageKey()) return '';
         const base = getPrompt('image');
-        // 只认当前对话的自画像，不再用全局（不同对话可能是不同人格）
+        // 对话级优先；没填就用全局（全局有默认值）
         const conv = currentConv();
-        const portrait = String((conv && conv.selfPortrait) || '').trim();
+        const own = String((conv && conv.selfPortrait) || '').trim();
+        const portrait = own || String(settings.selfPortrait || '').trim();
         if (portrait) return base + `\n\n【你在这个对话里的固定外貌】${portrait}（画面里出现"你"时必须符合）`;
         return base + `\n\n画面里出现"你"时，外貌参考这个对话的人设，保持前后一致；没有设定就别硬编。`;
     }
