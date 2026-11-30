@@ -762,6 +762,73 @@ await page.click('#send-btn');
 await page.waitForTimeout(1500);
 ok('关闭联网时不带 tools', nativeReqs.length > 0 && !(nativeReqs[0] && nativeReqs[0].tools), JSON.stringify(Object.keys(nativeReqs[0] || {})));
 
+// ---------- 6.9 主动消息（Waifu 模式） ----------
+// 切回免费接口（6.8 里换成了测试接口）
+await page.click('#settings-top-btn');
+await page.waitForTimeout(400);
+await gotoTab('服务');
+await page.selectOption('#set-provider', 'free');
+await page.waitForTimeout(300);
+await gotoTab('对话');
+const idleOn = await page.evaluate(() => {
+    const el = document.getElementById('set-idle');
+    return !!(el && el.checked);
+});
+ok('主动消息默认开启', idleOn === true);
+await page.click('#close-settings');
+await page.waitForTimeout(400);
+
+// 切到 waifu 模式
+for (let i = 0; i < 4; i++) {
+    const label = String(await page.textContent('#mode-label') || '').trim();
+    if (label === 'WA') break;
+    await page.click('#mode-btn');
+    await page.waitForTimeout(400);
+}
+ok('已切到 Waifu 模式', String(await page.textContent('#mode-label') || '').trim() === 'WA');
+
+// 直接触发一次"要不要主动开口"，让 AI 回 @@idle@@ send
+await page.evaluate(() => { window.__canned = '@@idle@@ send\n喂 ||| 在干嘛呢'; });
+const beforeAI = await page.evaluate(() => document.querySelectorAll('.msg-row.assistant').length);
+await page.evaluate(() => window.__AICHAT_DEBUG__.runIdleTurn());
+await page.waitForTimeout(5000);
+const afterAI = await page.evaluate(() => document.querySelectorAll('.msg-row.assistant').length);
+ok('主动消息能自己开口', afterAI > beforeAI, `${beforeAI}->${afterAI}`);
+ok('主动消息按 waifu 节奏拆成多条', afterAI - beforeAI >= 2, String(afterAI - beforeAI));
+
+// AI 选择不发时，不许冒消息
+await page.evaluate(() => { window.__canned = '@@idle@@ skip'; });
+const beforeSkip = await page.evaluate(() => document.querySelectorAll('.msg-row.assistant').length);
+await page.evaluate(() => window.__AICHAT_DEBUG__.runIdleTurn());
+await page.waitForTimeout(2000);
+const afterSkip = await page.evaluate(() => document.querySelectorAll('.msg-row.assistant').length);
+ok('AI 选择不发时不会冒消息', afterSkip === beforeSkip, `${beforeSkip}->${afterSkip}`);
+await page.screenshot({ path: path.join(OUT, '20-idle.jpg'), type: 'jpeg', quality: 72 });
+
+// ---------- 6.10 按对话 AI 头像 ----------
+await page.click('#menu-btn');
+await page.waitForTimeout(500);
+await page.click('.chat-item.active [data-action="rename"]');
+await page.waitForTimeout(500);
+const hasAvatarField = await page.evaluate(() => !!document.getElementById('rename-aiavatar'));
+ok('对话设置里有 AI 头像输入', hasAvatarField);
+await page.fill('#rename-aiavatar', 'https://example.com/conv-ai.png');
+await page.waitForTimeout(200);
+const previewShown = await page.evaluate(() => !!document.querySelector('#rename-aiavatar-preview img'));
+ok('头像有预览', previewShown);
+await page.click('#rename-confirm');
+await page.waitForTimeout(800);
+const convAvatarSrc = await page.evaluate(() => {
+    const im = document.querySelector('.msg-row.assistant .avatar img');
+    return im ? im.src : '';
+});
+ok('对话级 AI 头像覆盖全局', /conv-ai\.png/.test(convAvatarSrc), convAvatarSrc);
+const userAvatarSrc = await page.evaluate(() => {
+    const im = document.querySelector('.msg-row.user .avatar img');
+    return im ? im.src : '';
+});
+ok('用户头像不受影响', !/conv-ai\.png/.test(userAvatarSrc), userAvatarSrc);
+
 // ---------- 6.7 上下文进度条 ----------
 await page.click('#settings-top-btn');
 await page.waitForTimeout(500);
