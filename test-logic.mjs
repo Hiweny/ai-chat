@@ -122,16 +122,15 @@ T.conversations[cid].mode = 'normal';
 
 // 生图协议
 ok('默认注入生图协议', T.buildPrompt('U2').includes('genimg'));
-ok('生图协议含自画像占位说明', T.buildPrompt('U2').includes('这个对话的人设'));
-// 自画像只认对话级，不再用全局
+// 自画像：对话级优先，没填回退全局（全局有默认值）
 {
+    ok('默认全局自画像写进协议', T.buildPrompt('U2').includes('soft round face'));
     const cidSP = 'csp';
-    T.conversations[cidSP] = { id: cidSP, title: 's', summary: '', messages: [], mode: 'normal', createdAt: 1, updatedAt: 1, selfPortrait: 'black hair, white hoodie' };
+    T.conversations[cidSP] = { id: cidSP, title: 's', summary: '', messages: [], mode: 'normal', createdAt: 1, updatedAt: 1, selfPortrait: 'CONV-ONLY-FACE' };
     T.setActive(cidSP);
-    ok('对话自画像写进协议', T.buildPrompt('U2').includes('black hair, white hoodie'));
-    T.settings.selfPortrait = 'GLOBAL-PORTRAIT-X';
-    ok('不再使用全局自画像', !T.buildPrompt('U2').includes('GLOBAL-PORTRAIT-X'));
-    T.settings.selfPortrait = '';
+    ok('对话自画像覆盖全局', T.buildPrompt('U2').includes('CONV-ONLY-FACE') && !T.buildPrompt('U2').includes('soft round face'));
+    T.conversations[cidSP].selfPortrait = '';
+    ok('对话没填自画像时回退全局', T.buildPrompt('U2').includes('soft round face'));
     delete T.conversations[cidSP];
     T.setActive(cid);
 }
