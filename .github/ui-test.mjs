@@ -937,18 +937,14 @@ await page.screenshot({ path: path.join(OUT, '21-wechat-avatar.jpg'), type: 'jpe
 
 // ---------- 6.12 PWA 与空对话 ----------
 const pwa = await page.evaluate(async () => {
-    let manifestOk = false, swOk = false, splashHidden = false;
+    let manifestOk = false, swOk = false;
     try { const r = await fetch('manifest.json'); const j = await r.json(); manifestOk = r.ok && Array.isArray(j.icons) && j.icons.length > 0; } catch (e) { }
     try { const r = await fetch('sw.js'); swOk = r.ok; } catch (e) { }
-    const sp = document.getElementById('splash');
-    splashHidden = !!sp && sp.classList.contains('hide');
-    const splashDisplay = sp ? getComputedStyle(sp).display : '';
-    const isPwa = document.documentElement.classList.contains('is-pwa');
-    return { manifestOk, swOk, splashHidden, splashDisplay, isPwa };
+    return { manifestOk, swOk, splashExists: !!document.getElementById('splash') };
 });
 ok('PWA manifest 可访问且含图标', pwa.manifestOk);
 ok('Service Worker 脚本可访问', pwa.swOk);
-ok('普通网页不显示开屏页', !pwa.isPwa && pwa.splashDisplay === 'none', JSON.stringify({ p: pwa.isPwa, d: pwa.splashDisplay }));
+ok('已取消开屏页（任何模式都不显示）', pwa.splashExists === false);
 
 // 空对话不主动开口
 await page.evaluate(() => document.getElementById('new-chat-btn').click());
