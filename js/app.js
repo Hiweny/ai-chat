@@ -517,8 +517,45 @@
     }
 
     // 隐性时间：让模型心里有数，但不挂在嘴边
-    function timeBlock() {
-        return getPrompt('time').replace(/\{time\}/g, nowString());
+    function formatGap(ms) {
+        const m = Math.round(ms / 60000);
+        if (m < 60) return m + ' 分钟';
+        const h = Math.round(ms / 3600000);
+        if (h < 24) return h + ' 小时';
+        const d = Math.round(ms / 86400000);
+        if (d < 30) return d + ' 天';
+        return Math.round(d / 30) + ' 个月';
+    }
+
+    // 距上一轮对话隔了多久：只在间隔够长时才写进去，避免把"接着聊"写得很奇怪
+    function gapBlock(ms) {
+        if (!(ms > 120000)) return '';
+        const h = ms / 3600000;
+        const txt = formatGap(ms);
+        let lead, advice;
+        if (h < 2) {
+            lead = `刚才那一轮结束到现在大约过了 ${txt}。`;
+            advice = '对方可能是临时走开了一下，接着聊就行，别夸张。';
+        } else if (h < 12) {
+            lead = `上一轮对话结束到现在已经过去 ${txt}。`;
+            advice = '对方大概去忙了一阵。可以顺着上次的话头，也可以自然换个话题，不要当成刚刚还在说话。';
+        } else if (h < 36) {
+            lead = `上一轮对话结束到现在已经过去 ${txt}，跨了半天以上。`;
+            advice = '这已经算另一段聊天了。别理所当然地接着上次的情绪和细节往下说，必要时轻轻问一句近况。';
+        } else {
+            lead = `上一轮对话结束到现在已经过去 ${txt}，隔了很久。`;
+            advice = '这是隔了很久重新开始的一次对话。先自然接住对方这次说的，别假装上次还在继续；上次若有没聊完的事，可以顺带问一句，但别一上来就翻旧账。';
+        }
+        return `【时间间隔】${lead}\n${advice}\n不要说"刚刚""刚才"这种把很久以前当成几分钟前的话，也不要主动报时。`;
+    }
+
+    function timeBlock(gapMs) {
+        const gap = (gapMs == null) ? '' : gapBlock(gapMs);
+        let s = getPrompt('time').replace(/\{time\}/g, nowString());
+        // 自定义提示词里没有 {gap} 时，也把间隔说明补在后面
+        if (s.includes('{gap}')) s = s.replace(/\{gap\}/g, gap);
+        else if (gap) s += '\n\n' + gap;
+        return s.replace(/\n{3,}/g, '\n\n').trim();
     }
 
     // ---------- 提示词工程（可在设置里改，留空即用默认） ----------
@@ -553,7 +590,8 @@
 不要在正文里提这个标签，它会自动变成图片。`,
 
         time: `【当前时间】现在大约是 {time}。
-你知道今天几号、星期几、大概几点。需要时自然用上（对方说"好困"你知道是深夜），但不要主动报时间，也不要说"根据系统时间"。`,
+你知道今天几号、星期几、大概几点。需要时自然用上（对方说"好困"你知道是深夜），但不要主动报时间，也不要说"根据系统时间"。
+{gap}`,
 
         get summary() { return SUMMARY_INSTRUCTION; },
 
@@ -680,7 +718,7 @@ Example structure:
         const parts = [];
         const sys = activeSystemPrompt();
         if (sys) parts.push(`【系统设定】\n${sys}\n【系统设定结束】`);
-        parts.push(timeBlock());
+        parts.push(timeBlock(o.gapMs));
         const summary = getSummary();
         if (summary.trim()) parts.push(`【历史摘要】\n${summary.trim()}\n【历史摘要结束】`);
 
@@ -713,8 +751,10 @@ Example structure:
 
     function buildPrompt(userMsg, extra, opts) {
         const o = opts || {};
-        const parts = [headBlocks(opts)];
         const hist = historyMsgs(userMsg);
+        const lastTs = hist.length ? hist[hist.length - 1].timestamp : null;
+        const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
+        const parts = [headBlocks({ ...o, gapMs })];
         if (hist.length) {
             parts.push('【对话历史】下面每一行：User 是对方说的话，Assistant 是你自己之前说的话。\n'
                 + hist.map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + msgText(m)).join('\n'));
@@ -732,8 +772,11 @@ Example structure:
 
     // OpenAI 兼容接口用 messages 结构
     function buildMessages(userMsg, extra, opts) {
-        const arr = [{ role: 'system', content: headBlocks(opts) }];
-        for (const m of historyMsgs(userMsg)) {
+        const hist = historyMsgs(userMsg);
+        const lastTs = hist.length ? hist[hist.length - 1].timestamp : null;
+        const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
+        const arr = [{ role: 'system', content: headBlocks({ ...(opts || {}), gapMs }) }];
+        for (const m of hist) {
             arr.push({ role: m.role === 'user' ? 'user' : 'assistant', content: msgText(m) });
         }
         if (userMsg) arr.push({ role: 'user', content: extra ? userMsg + '\n\n' + extra : userMsg });
@@ -2251,11 +2294,11 @@ Example structure:
         }
     }
 
-    function buildIdleSystem() {
+    function buildIdleSystem(gapMs) {
         const parts = [];
         const sys = activeSystemPrompt();
         if (sys) parts.push(`【系统设定】\n${sys}\n【系统设定结束】`);
-        parts.push(timeBlock());
+        parts.push(timeBlock(gapMs));
         if (isWaifuMode()) parts.push(getPrompt('waifu'));
         parts.push(getPrompt('idle'));
         return parts.join('\n\n');
@@ -2286,7 +2329,7 @@ Example structure:
         const hist = (conv.messages || [])
             .map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + msgText(m)).join('\n');
 
-        const system = buildIdleSystem();
+        const system = buildIdleSystem(gapMs);
         const tail = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。\n`
             + (hist ? '【对话历史】\n' + hist + '\n\n' : '')
             + '【现在轮到你开口】';
