@@ -347,6 +347,31 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     T.setActive(cid);
 }
 
+// 时间间隔感知
+{
+    const cidG = 'gapc';
+    const t3 = Date.now() - 3 * 86400000;
+    T.conversations[cidG] = { id: cidG, title: 'g', summary: '', mode: 'normal', messages: [
+        { role: 'user', content: '三天前的话', timestamp: t3 },
+        { role: 'assistant', content: '三天前的回复', timestamp: t3 + 1000 },
+    ], createdAt: 1, updatedAt: 1 };
+    T.setActive(cidG);
+    const pg = T.buildPrompt('我回来了');
+    ok('隔了数天会写清时间间隔', pg.includes('【时间间隔】') && /3 天/.test(pg), pg.slice(-380));
+
+    // 紧接着聊（1 分钟前）不写间隔
+    T.conversations[cidG].messages.push({ role: 'user', content: '刚发的', timestamp: Date.now() - 60000 });
+    ok('刚聊完不写时间间隔', !T.buildPrompt('再说一句').includes('【时间间隔】'));
+
+    // 几个小时
+    T.conversations[cidG].messages.push({ role: 'user', content: '五小时前', timestamp: Date.now() - 5 * 3600000 });
+    const p5 = T.buildPrompt('在吗');
+    ok('隔几小时会写时间间隔', /5 小时/.test(p5), p5.slice(-300));
+
+    delete T.conversations[cidG];
+    T.setActive(cid);
+}
+
 console.log('\n============ 结果 ============');
 for (const [st, n, e] of R) console.log(`${st}  ${n}${e ? '  (' + e + ')' : ''}`);
 const fails = R.filter(r => r[0] === 'FAIL').length;
