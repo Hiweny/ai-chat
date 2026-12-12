@@ -185,6 +185,23 @@ public class ShellActivity extends Activity {
                 if (w != null) w.evaluateJavascript("(function(){try{window.__aichatNewChat&&window.__aichatNewChat()}catch(e){}})()", null);
             }, 1600);
         }
+        if (i.getBooleanExtra("open_settings", false)) {
+            i.removeExtra("open_settings");
+            handler.postDelayed(() -> {
+                WebView w = ChatHost.get();
+                if (w != null) w.evaluateJavascript("(function(){try{window.__aichatOpenSettings&&window.__aichatOpenSettings()}catch(e){}})()", null);
+            }, 1800);
+        }
+        if (i.getBooleanExtra("focus_input", false)) {
+            i.removeExtra("focus_input");
+            handler.postDelayed(() -> {
+                WebView w = ChatHost.get();
+                if (w != null) {
+                    w.requestFocus();
+                    w.evaluateJavascript("(function(){try{var e=document.getElementById('chat-input');if(e){e.focus();e.click();}}catch(x){}})()", null);
+                }
+            }, 2200);
+        }
     }
 
     @Override

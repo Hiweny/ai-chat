@@ -37,10 +37,16 @@ sleep 2
 adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez new_chat true
 sleep 7
 adb shell screencap -p /sdcard/s5.png && adb pull /sdcard/s5.png out/s5.png
-# 点输入框：看键盘弹起时输入区是否顺畅上浮
-adb shell input tap 540 $((H-170))
-sleep 5
+# 聚焦输入框：看键盘弹起时输入区是否顺畅上浮
+adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez focus_input true
+sleep 6
+adb shell dumpsys input_method | grep -E "mInputShown|mIsInputViewShown" > out/ime.txt || true
 adb shell screencap -p /sdcard/s6.png && adb pull /sdcard/s6.png out/s6.png
 adb shell input keyevent 4
+sleep 2
+# 打开设置面板（验证全屏布局）
+adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez open_settings true
+sleep 5
+adb shell screencap -p /sdcard/s7.png && adb pull /sdcard/s7.png out/s7.png
 adb logcat -d -s DSWebAPI:V AndroidRuntime:E chromium:E > out/log.txt || true
 adb shell am force-stop com.hiweny.aichat || true

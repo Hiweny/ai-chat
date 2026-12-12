@@ -4515,6 +4515,7 @@ ${chunkText}
         if (document.body) document.body.classList.toggle('dark', !!dark);
     };
 
+        window.__aichatOpenSettings = function () { try { openSettings(); } catch (e) { } };
         window.__aichatNewChat = function () {
             createConversation(null, true);
             hideListPage();
