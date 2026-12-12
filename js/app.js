@@ -1520,7 +1520,7 @@ Example structure:
 
     function pushNotify(conv, msg) {
         if (IS_APP) {
-            try { window.AIChatNative.notify(notifyTitle(conv), notifyBody(msg), notifyIcon(conv)); return; } catch (e) { }
+            try { window.AIChatNative.notify(notifyTitle(conv), notifyBody(msg), notifyIcon(conv), (conv && conv.id) || ''); return; } catch (e) { }
         }
         try {
             if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -4516,6 +4516,18 @@ ${chunkText}
     };
 
         window.__aichatOpenSettings = function () { try { openSettings(); } catch (e) { } };
+        window.__aichatOpenConv = function (id) {
+            try {
+                if (!id) return;
+                if (!conversations[id]) {
+                    // 会话可能还没从 IndexedDB 加载完，稍后重试一次
+                    setTimeout(() => { if (conversations[id]) { switchConversation(id); hideListPage(); } }, 500);
+                    return;
+                }
+                switchConversation(id);
+                hideListPage();
+            } catch (e) { }
+        };
         window.__aichatNewChat = function () {
             createConversation(null, true);
             hideListPage();

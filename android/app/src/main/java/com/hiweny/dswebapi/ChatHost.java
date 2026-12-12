@@ -229,14 +229,17 @@ public final class ChatHost {
         public boolean isForeground() { return ShellActivity.sForeground; }
 
         @android.webkit.JavascriptInterface
-        public void notify(String title, String body) { notify(title, body, null); }
+        public void notify(String title, String body) { notify(title, body, null, null); }
 
         @android.webkit.JavascriptInterface
-        public void notify(String title, String body, String iconUrl) {
+        public void notify(String title, String body, String iconUrl) { notify(title, body, iconUrl, null); }
+
+        @android.webkit.JavascriptInterface
+        public void notify(String title, String body, String iconUrl, String convId) {
             Context c = sActivity;
             if (c == null) return;
             if (ShellActivity.sForeground) return;   // 在前台就不弹通知
-            Notifier.show(c, title, body, iconUrl);
+            Notifier.show(c, title, body, iconUrl, convId);
         }
 
         /** 只有选中「本机网页 API」时才保持 DeepSeek 引擎，其余情况释放。 */

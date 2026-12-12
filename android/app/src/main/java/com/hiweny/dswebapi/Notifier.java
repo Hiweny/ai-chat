@@ -68,27 +68,31 @@ final class Notifier {
         }
     }
 
-    static void show(Context ctx, String title, String body) { show(ctx, title, body, null); }
+    static void show(Context ctx, String title, String body) { show(ctx, title, body, null, null); }
 
-    static void show(Context ctx, String title, String body, String iconUrl) {
+    static void show(Context ctx, String title, String body, String iconUrl) { show(ctx, title, body, iconUrl, null); }
+
+    static void show(Context ctx, String title, String body, String iconUrl, String convId) {
         if (iconUrl != null && !iconUrl.isEmpty()) {
             final Context c = ctx.getApplicationContext();
-            new Thread(() -> doShow(c, title, body, loadIcon(iconUrl), iconUrl)).start();
+            new Thread(() -> doShow(c, title, body, loadIcon(iconUrl), convId)).start();
             return;
         }
-        doShow(ctx, title, body, null, null);
+        doShow(ctx, title, body, null, convId);
     }
 
-    private static void doShow(Context ctx, String title, String body, Bitmap icon, String iconUrl) {
+    private static void doShow(Context ctx, String title, String body, Bitmap icon, String convId) {
         try {
             ensureChannel(ctx);
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
             Intent i = new Intent(ctx, ShellActivity.class);
             i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (convId != null && !convId.isEmpty()) i.putExtra("conv_id", convId);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-            PendingIntent pi = PendingIntent.getActivity(ctx, 0, i, flags);
+            int reqCode = (convId == null || convId.isEmpty()) ? 0 : (convId.hashCode() & 0x7fffffff);
+            PendingIntent pi = PendingIntent.getActivity(ctx, reqCode, i, flags);
 
             String t = (title == null || title.trim().isEmpty()) ? "AI Chat" : title.trim();
             String b = body == null ? "" : body.trim();

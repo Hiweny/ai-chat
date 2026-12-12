@@ -479,7 +479,7 @@ public class ApiService extends Service {
             in.close();
             data = bo.toByteArray();
         }
-        res.sendBytes(200, mimeOf(rel), data, !rel.endsWith(".html"));
+        res.sendBytes(200, mimeOf(rel), data, false);
     }
 
     private static String mimeOf(String p) {

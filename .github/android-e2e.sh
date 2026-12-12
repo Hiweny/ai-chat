@@ -39,8 +39,15 @@ sleep 7
 adb shell screencap -p /sdcard/s5.png && adb pull /sdcard/s5.png out/s5.png
 # 聚焦输入框：看键盘弹起时输入区是否顺畅上浮
 adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez focus_input true
-sleep 6
-adb shell dumpsys input_method | grep -E "mInputShown|mIsInputViewShown" > out/ime.txt || true
+sleep 3
+for YY in $((H-250)) $((H-300)) $((H-350)) $((H-400)) $((H-450)); do
+  adb shell input tap 540 $YY
+  sleep 2
+  SHOWN=$(adb shell dumpsys input_method | grep -o 'mInputShown=[a-z]*' | head -1)
+  echo "tap $YY -> $SHOWN" >> out/ime.txt
+  case "$SHOWN" in *true*) break;; esac
+done
+adb shell dumpsys input_method | grep -E "mInputShown|mIsInputViewShown" >> out/ime.txt || true
 adb shell screencap -p /sdcard/s6.png && adb pull /sdcard/s6.png out/s6.png
 adb shell input keyevent 4
 sleep 2
