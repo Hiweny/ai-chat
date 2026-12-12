@@ -104,10 +104,15 @@ public class ApiService extends Service {
         Util.prefs(s).edit().putBoolean("api_active", on).apply();
         if (on) {
             Util.log("按需启用网页 API 引擎");
+            try {
+                s.startForegroundCompat();
+                s.updateNotification();
+            } catch (Throwable ignored) {}
             try { WebHost.ensure(s, WebHost.loadBridgeJs(s)); } catch (Throwable t) { Util.log("启用失败: " + t.getMessage()); }
         } else {
             Util.log("释放网页 API 引擎（当前不用本机接口）");
             try { WebHost.persistCookies(); WebHost.destroy(); } catch (Throwable ignored) {}
+            try { s.stopForeground(true); } catch (Throwable ignored) {}
         }
         try { s.updateNotification(); } catch (Throwable ignored) {}
     }
@@ -146,6 +151,12 @@ public class ApiService extends Service {
         KeepAliveJobService.schedule(this);
         maybeShowFloatingBall();
         updateNotification();
+        // 不用本机 API 时把常驻通知收掉（服务仍靠心跳/JobScheduler 保活）
+        tickHandler.postDelayed(() -> {
+            try {
+                if (!Util.prefs(this).getBoolean("api_active", true)) stopForeground(true);
+            } catch (Throwable ignored) {}
+        }, 900L);
         Util.log("ApiService 已启动");
     }
 

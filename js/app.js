@@ -1566,6 +1566,42 @@ Example structure:
         } catch (e) { }
     }
 
+    // ===== 自定义下拉选择器（替代 WebView 里不可靠的原生 select 弹窗） =====
+    function openSelectPicker(sel) {
+        const old = document.getElementById('sel-picker');
+        if (old) old.remove();
+        const mask = document.createElement('div');
+        mask.id = 'sel-picker';
+        mask.className = 'sel-picker-mask';
+        const sheet = document.createElement('div');
+        sheet.className = 'sel-picker-sheet';
+        [...sel.options].forEach((o) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'sel-picker-item' + (o.value === sel.value ? ' active' : '');
+            b.textContent = o.textContent;
+            b.addEventListener('click', () => {
+                sel.value = o.value;
+                try { sel.dispatchEvent(new Event('change', { bubbles: true })); } catch (e) { }
+                mask.remove();
+            });
+            sheet.appendChild(b);
+        });
+        mask.appendChild(sheet);
+        mask.addEventListener('click', (ev) => { if (ev.target === mask) mask.remove(); });
+        document.body.appendChild(mask);
+    }
+
+    function setupSelectPicker() {
+        document.addEventListener('click', (e) => {
+            const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+            if (!sel) return;
+            e.preventDefault();
+            e.stopPropagation();
+            openSelectPicker(sel);
+        }, true);
+    }
+
     function applyEnterHint() {
         const el = document.getElementById('chat-input');
         if (!el) return;
@@ -2480,7 +2516,15 @@ Example structure:
                 let fg = true;
                 try { fg = !!window.AIChatNative.isForeground(); } catch (e) { fg = true; }
                 if (fg) return;
-                try { window.AIChatNative.notify('AI 发来消息', body0); return; } catch (e) { }
+                const c = currentConv();
+                try {
+                    window.AIChatNative.notify(
+                        (c && c.title) || 'AI Chat',
+                        body0,
+                        (c && c.aiAvatar) || '',
+                        (c && c.id) || '');
+                    return;
+                } catch (e) { }
             }
             if (document.visibilityState === 'visible') return;
             if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -4478,8 +4522,18 @@ ${chunkText}
                 mb.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); showListPage(); }, true);
             }
             restoreLongIdle();
+            setupSelectPicker();
             applyEnterHint();
             syncApiEngine();
+            // 深色守护：原生系统色是权威，定时校正（解决首帧/初始化时机问题）
+            if (IS_APP) {
+                setInterval(() => {
+                    try {
+                        const e = JSON.parse((window.AIChatNative.env && window.AIChatNative.env()) || '{}');
+                        if (typeof e.dark === 'boolean') window.__aichatTheme(e.dark);
+                    } catch (x) { }
+                }, 5000);
+            }
             // 跟随系统深浅色（设置里选「跟随系统」时）
             try {
                 const mq = window.matchMedia('(prefers-color-scheme: dark)');

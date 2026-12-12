@@ -3435,14 +3435,15 @@ body.is-app #edit-panel {
 body.is-app .settings-body { padding: 6px 18px 28px; }
 body.is-app .settings-header { padding: 14px 18px 2px; }
 
-/* APK 下顶栏返回按钮 */
+/* APK 下顶栏返回按钮 + 屏蔽全屏按钮 */
 body.is-app #menu-btn { color: var(--text-primary, #1a1b1f); }
+body.is-app #fullscreen-btn { display: none !important; }
 
 /* 深色下列表页/面板的背景兜底 */
 html[data-theme="dark"] body.is-app #list-page { color: var(--text-primary, #f0f0f5); }
 
 /* 新消息红点（回到底部按钮上） */
-.scroll-bottom-btn { position: relative; }
+.scroll-bottom-btn { position: absolute; }
 .new-msg-dot {
     position: absolute;
     top: 2px; right: 2px;
@@ -3476,3 +3477,44 @@ body.is-app #edit-panel.active {
     display: flex !important;
     flex-direction: column !important;
 }
+
+/* ===== 自定义下拉选择器（WebView 里原生 select 弹窗不可靠） ===== */
+.sel-picker-mask {
+    position: fixed;
+    top: 0; right: 0; bottom: 0; left: 0;
+    z-index: 10050;
+    background: rgba(0, 0, 0, .38);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    animation: selFade .16s ease;
+}
+@keyframes selFade { from { opacity: 0 } to { opacity: 1 } }
+.sel-picker-sheet {
+    width: 100%;
+    max-width: 520px;
+    max-height: 70vh;
+    overflow-y: auto;
+    background: var(--bg-secondary, #fff);
+    border-radius: 18px 18px 0 0;
+    padding: 8px 8px calc(10px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, .28);
+    animation: selUp .18s ease;
+    box-sizing: border-box;
+}
+@keyframes selUp { from { transform: translateY(24px) } to { transform: translateY(0) } }
+.sel-picker-item {
+    display: block;
+    width: 100%;
+    padding: 13px 16px;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    font-size: 15px;
+    color: var(--text-primary, #2c2c2e);
+    border-radius: 12px;
+    font-family: inherit;
+}
+.sel-picker-item:active { background: rgba(127, 127, 127, .12); }
+.sel-picker-item.active { color: var(--accent, #2d78dc); font-weight: 600; }
+.sel-picker-item.active::after { content: ' ✓'; }

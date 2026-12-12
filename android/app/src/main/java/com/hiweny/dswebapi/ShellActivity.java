@@ -56,7 +56,8 @@ public class ShellActivity extends Activity {
     private static final int REQ_NOTIF = 1002;
 
     private Theme theme;
-    private FrameLayout rootView, pageHost, msgPanel;
+    private LinearLayout rootView;
+    private FrameLayout pageHost, msgPanel;
     private View bottomNav;
     private WebView msgWeb;
     private ScrollView controlScroll;
@@ -281,7 +282,8 @@ public class ShellActivity extends Activity {
     }
 
     private void buildUi() {
-        rootView = new FrameLayout(this);
+        rootView = new LinearLayout(this);
+        rootView.setOrientation(LinearLayout.VERTICAL);
         rootView.setBackgroundColor(theme.bg());
 
         pageHost = new FrameLayout(this);
@@ -309,11 +311,10 @@ public class ShellActivity extends Activity {
         webPanel.addView(webContainer, new LinearLayout.LayoutParams(-1, -1));
         pageHost.addView(webPanel, new FrameLayout.LayoutParams(-1, -1));
 
-        rootView.addView(pageHost, new FrameLayout.LayoutParams(-1, -1));
+        rootView.addView(pageHost, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         bottomNav = buildBottomNav();
-        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        rootView.addView(bottomNav, nlp);
+        rootView.addView(bottomNav, new LinearLayout.LayoutParams(-1, -2));
 
         setContentView(rootView);
         applyWindowInsets();
@@ -336,10 +337,11 @@ public class ShellActivity extends Activity {
                 bottom = insets.getSystemWindowInsetBottom();
             }
             safeTop = top; safeBottom = bottom;
-            // 键盘：整窗上抬，WebView 高度真正缩小，页面里的输入框才会跟着被"撑起来"
-            if (rootView != null) rootView.setPadding(0, 0, 0, Math.max(0, ime));
+            // 键盘：只在消息页让窗口上抬（DeepSeek 页 resize 会闪，交给页面自己滚）
+            int imePad = (currentTab == TAB_MSG) ? Math.max(0, ime) : 0;
+            if (rootView != null && rootView.getPaddingBottom() != imePad) rootView.setPadding(0, 0, 0, imePad);
             if (controlScroll != null) {
-                controlScroll.setPadding(dp(14), top + dp(12), dp(14), dp(12) + (navHidden ? 0 : dp(78)));
+                controlScroll.setPadding(dp(14), top + dp(12), dp(14), dp(16));
                 controlScroll.setClipToPadding(false);
             }
             if (bottomNav != null) bottomNav.setPadding(dp(8), 0, dp(8), bottom);
@@ -347,10 +349,9 @@ public class ShellActivity extends Activity {
             if (msgPanel != null) msgPanel.setPadding(0, 0, 0, 0);
             handler.post(() -> {
                 if (bottomNav != null) navBarH = bottomNav.getHeight();
-                if (webPanel != null) webPanel.setPadding(0, safeTop, 0, navHidden ? 0 : (navBarH > 0 ? navBarH : dp(84)));
+                if (webPanel != null) webPanel.setPadding(0, safeTop, 0, 0);
                 if (controlScroll != null) {
-                    int pad = dp(12) + (navHidden ? 0 : (navBarH > 0 ? navBarH : dp(84)));
-                    controlScroll.setPadding(dp(14), safeTop + dp(12), dp(14), pad);
+                    controlScroll.setPadding(dp(14), safeTop + dp(12), dp(14), dp(16));
                 }
                 pushMetricsToWeb();
             });
@@ -368,17 +369,17 @@ public class ShellActivity extends Activity {
     }
 
     private View buildBottomNav() {
-        FrameLayout wrap = new FrameLayout(this);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(theme.headerBg());
+        View divider = new View(this);
+        divider.setBackgroundColor(theme.divider());
+        wrap.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
+
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(10), dp(7), dp(10), dp(7));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(theme.headerBg());
-        bg.setCornerRadii(new float[]{dp(20), dp(20), dp(20), dp(20), dp(20), dp(20), dp(20), dp(20)});
-        bg.setStroke(Math.max(1, dp(1)), theme.divider());
-        bar.setBackground(bg);
-        bar.setElevation(dp(12));
+        bar.setPadding(dp(8), dp(6), dp(8), dp(8));
 
         String[] labels = new String[]{"消息", "面板", "网页"};
         for (int i = 0; i < 3; i++) {
@@ -390,13 +391,12 @@ public class ShellActivity extends Activity {
             it.pill = new LinearLayout(this);
             it.pill.setOrientation(LinearLayout.HORIZONTAL);
             it.pill.setGravity(Gravity.CENTER);
-            it.pill.setPadding(dp(18), dp(4), dp(18), dp(4));
+            it.pill.setPadding(dp(20), dp(3), dp(20), dp(3));
             GradientDrawable pg = roundedBg(theme.accent(), 14);
             pg.setAlpha(0);
             it.pill.setBackground(pg);
             it.glyph = new NavGlyph(this, i);
-            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(22), dp(22));
-            it.pill.addView(it.glyph, glp);
+            it.pill.addView(it.glyph, new LinearLayout.LayoutParams(dp(22), dp(22)));
             it.label = new TextView(this);
             it.label.setText(labels[i]);
             it.label.setTextSize(10.5f);
@@ -408,7 +408,6 @@ public class ShellActivity extends Activity {
                 animateNavPill(it.pill);
                 if (tab != currentTab) switchTab(tab);
                 else if (tab == TAB_MSG) {
-                    // 同一页再点一次：回到消息列表顶部
                     WebView w = ChatHost.get();
                     if (w != null) w.evaluateJavascript("(function(){try{window.__aichatHome&&window.__aichatHome()}catch(e){}})()", null);
                 }
@@ -416,10 +415,7 @@ public class ShellActivity extends Activity {
             navs[i] = it;
             bar.addView(it.col, new LinearLayout.LayoutParams(0, -2, 1f));
         }
-        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-1, -2);
-        blp.setMargins(dp(10), 0, dp(10), dp(8));
-        wrap.addView(bar, blp);
-        wrap.setPadding(0, 0, 0, 0);
+        wrap.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         return wrap;
     }
 
@@ -552,10 +548,19 @@ public class ShellActivity extends Activity {
             if (navHidden == hide) { ChatHost.pushMetrics(); return; }
             navHidden = hide;
             if (bottomNav != null) {
-                float ty = hide ? (float) (bottomNav.getHeight() + dp(30)) : 0f;
-                bottomNav.animate().translationY(ty).setDuration(210).start();
+                bottomNav.animate().cancel();
+                if (hide) {
+                    final View nav = bottomNav;
+                    nav.animate().alpha(0f).translationY(nav.getHeight()).setDuration(150)
+                        .withEndAction(() -> { nav.setVisibility(View.GONE); nav.setAlpha(1f); nav.setTranslationY(0f); })
+                        .start();
+                } else {
+                    bottomNav.setVisibility(View.VISIBLE);
+                    bottomNav.setAlpha(1f);
+                    bottomNav.setTranslationY(0f);
+                }
             }
-            if (webPanel != null) webPanel.setPadding(0, safeTop, 0, hide ? 0 : (navBarH > 0 ? navBarH : dp(84)));
+            if (webPanel != null) webPanel.setPadding(0, safeTop, 0, 0);
             ChatHost.pushMetrics();
         });
     }
@@ -564,12 +569,9 @@ public class ShellActivity extends Activity {
     public int[] webMetrics() {
         float dens = getResources().getDisplayMetrics().density;
         if (dens <= 0) dens = 1f;
-        int navH = navHidden ? 0 : navBarH;
-        return new int[]{
-                Math.round(safeTop / dens),
-                Math.round(safeBottom / dens),
-                Math.round(navH / dens)
-        };
+        // 底部导航现在占真实布局空间：列表页不用再留白；对话页（导航隐藏）才需要避开系统栏
+        int sbDp = navHidden ? Math.round(safeBottom / dens) : 0;
+        return new int[]{Math.round(safeTop / dens), sbDp, 0};
     }
 
     public void toastPublic(String s) { toast(s); }
