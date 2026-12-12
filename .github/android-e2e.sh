@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AIChat APK 真机（模拟器）冒烟：启动 → 截图 → 控件树 → 日志
+# AIChat APK 真机（模拟器）冒烟：启动 → 三页截图 → 控件树 → 日志
 set -x
 mkdir -p out
 adb wait-for-device
@@ -8,11 +8,28 @@ APK=$(ls AIChat-*.apk 2>/dev/null | head -1)
 echo "APK=$APK"
 adb install -r "$APK" || adb install -r --user 0 "$APK"
 adb shell pm grant com.hiweny.aichat android.permission.POST_NOTIFICATIONS || true
-adb shell settings put secure show_ime_with_hard_keyboard 1 || true
+adb shell dumpsys window displays | grep -E "init=|cur=" > out/screen.txt || true
 adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity
-sleep 30
+sleep 35
 adb shell screencap -p /sdcard/s1.png && adb pull /sdcard/s1.png out/s1.png
-adb shell dumpsys activity activities | grep -E "ResumedActivity|topResumedActivity" > out/activity.txt || true
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml out/ui.xml || true
+adb shell uiautomator dump /sdcard/u1.xml >/dev/null 2>&1 && adb pull /sdcard/u1.xml out/u1.xml || true
+adb shell dumpsys activity activities | grep -E "ResumedActivity" > out/activity.txt || true
+# 底部导航：面板（中）
+W=$(adb shell wm size | sed -E 's/.* ([0-9]+)x([0-9]+).*/\1/')
+H=$(adb shell wm size | sed -E 's/.* ([0-9]+)x([0-9]+).*/\2/')
+echo "SIZE=$W x $H" >> out/screen.txt
+Y=$((H-90)); X1=$((W/6)); X2=$((W/2)); X3=$((W*5/6))
+adb shell input tap $X2 $Y
+sleep 4
+adb shell screencap -p /sdcard/s2.png && adb pull /sdcard/s2.png out/s2.png
+adb shell uiautomator dump /sdcard/u2.xml >/dev/null 2>&1 && adb pull /sdcard/u2.xml out/u2.xml || true
+# 网页对话页（右）
+adb shell input tap $X3 $Y
+sleep 12
+adb shell screencap -p /sdcard/s3.png && adb pull /sdcard/s3.png out/s3.png
+# 回到消息页（左）
+adb shell input tap $X1 $Y
+sleep 3
+adb shell screencap -p /sdcard/s4.png && adb pull /sdcard/s4.png out/s4.png
 adb logcat -d -s DSWebAPI:V AndroidRuntime:E chromium:E > out/log.txt || true
 adb shell am force-stop com.hiweny.aichat || true

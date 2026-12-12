@@ -99,15 +99,18 @@ public class ShellActivity extends Activity {
         WebHost.setFileChooser(this::onShowFileChooser);
         ApiService.start(this);
         requestNotifPermission();
-        requestBatteryWhitelist();
         if (Util.prefs(this).getBoolean("keep_screen", true)) {
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
         handler.post(attachWebRunnable);
         handler.postDelayed(statsTask, 1500L);
         WebHost.ensure(this, WebHost.loadBridgeJs(this));
-        ChatHost.setActivity(this);
-        ChatHost.ensure(this);
+        // 等服务把 HTTP 起起来再加载前端（同源），避免一上来就连不上
+        handler.postDelayed(() -> {
+            ChatHost.setActivity(this);
+            ChatHost.ensure(this);
+            handler.post(attachWebRunnable);
+        }, 500);
     }
 
     private final Runnable attachWebRunnable = new Runnable() {
@@ -237,7 +240,6 @@ public class ShellActivity extends Activity {
         msgPanel = new FrameLayout(this);
         msgPanel.setBackgroundColor(theme.bg());
         ChatHost.setActivity(this);
-        ChatHost.ensure(this);
         msgWeb = ChatHost.get();
         if (msgWeb != null) ChatHost.attachTo(msgPanel);
         else handler.post(attachWebRunnable);

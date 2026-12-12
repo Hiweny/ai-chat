@@ -103,6 +103,7 @@ jobs:
           api-level: 30
           target: google_apis
           arch: x86_64
+          profile: pixel_5
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 3072
           script: bash .github/android-e2e.sh

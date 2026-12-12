@@ -26,6 +26,7 @@ public final class ChatHost {
     private static volatile Activity sActivity;
     private static volatile boolean sLoaded = false;
     private static volatile boolean sAssetsFallback = false;
+    private static volatile int sRetry = 0;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private ChatHost() {}
@@ -105,9 +106,14 @@ public final class ChatHost {
         });
     }
 
-    private static void fallback(Context ctx) {
+    private static void fallback(final Context ctx) {
         final WebView w = sWeb;
         if (w == null || sAssetsFallback) return;
+        if (sRetry++ < 3) {
+            // 多半是本地服务还没起来：稍等再试，别急着退化成 file://
+            MAIN.postDelayed(() -> { try { w.loadUrl(localUrl(ctx)); } catch (Throwable ignored) {} }, 1600);
+            return;
+        }
         sAssetsFallback = true;
         runOnMain(() -> { try { w.loadUrl("file:///android_asset/web/index.html"); } catch (Throwable ignored) {} });
     }
