@@ -41,9 +41,12 @@ public class KeepAliveJobService extends JobService {
     @Override
     public boolean onStartJob(JobParameters params) {
         try {
-            if (Util.prefs(this).getBoolean("service_enabled", false) && !ApiService.serviceRunning) {
-                Util.log("JobScheduler 拉活：重新启动服务");
-                ApiService.start(this);
+            if (Util.prefs(this).getBoolean("service_enabled", false)) {
+                if (!ApiService.serviceRunning) {
+                    Util.log("JobScheduler 拉活：重新启动服务");
+                    ApiService.start(this);
+                }
+                ChatHost.tick();   // 拉活后立刻补一次前端心跳（长期主动消息靠它判时机）
             }
         } catch (Exception ignored) {}
         return false;   // 无异步工作

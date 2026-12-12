@@ -3800,6 +3800,16 @@ ${chunkText}
                 : (p === 'granted' ? ' 后台会弹系统通知。' : '（授权通知后，切到后台也能收到提醒）'));
     }
 
+    function refreshLongIdleHint() {
+        const el = document.getElementById('longidle-hint');
+        if (!el) return;
+        if (!IS_APP) { el.textContent = ''; return; }
+        if (settings.longIdleEnabled === false) { el.textContent = '关闭中：AI 不会隔久了主动找你。'; return; }
+        const n = longIdle.slots && longIdle.slots.length ? longIdle.slots.length : 4;
+        el.textContent = '已开启：每天最多 ' + n + ' 次机会，在 9-12 / 14-18 / 18-21 / 21-24 点之间随机挑时间，由 AI 判断要不要开口；'
+            + '0-9 点与 12-14 点不打扰；你不回，它会越来越克制。';
+    }
+
     function refreshImageToggle() {
         const el = $('#set-imagegen');
         const hint = $('#imagegen-hint');
@@ -3845,6 +3855,8 @@ ${chunkText}
         $('#set-autocompact').checked = !!settings.autoCompact;
         $('#set-waifu').checked = isWaifuMode();
         if ($('#set-idle')) $('#set-idle').checked = !!settings.idleEnabled;
+        if ($('#set-longidle')) $('#set-longidle').checked = settings.longIdleEnabled !== false;
+        { const li = document.getElementById('longidle-item'); if (li) li.hidden = !IS_APP; refreshLongIdleHint(); }
         if ($('#prompt-idle')) $('#prompt-idle').value = getPrompt('idle');
         if ($('#prompt-longIdle')) $('#prompt-longIdle').value = getPrompt('longIdle');
         { const li = document.getElementById('prompt-longidle-item'); if (li && !IS_APP) li.hidden = true; }
@@ -3916,6 +3928,11 @@ ${chunkText}
         settings.autoCompact = $('#set-autocompact').checked;
         const idleWas = !!settings.idleEnabled;
         settings.idleEnabled = $('#set-idle') ? $('#set-idle').checked : settings.idleEnabled;
+        if ($('#set-longidle')) {
+            const was = settings.longIdleEnabled;
+            settings.longIdleEnabled = $('#set-longidle').checked;
+            if (settings.longIdleEnabled && !was) { try { window.AIChatNative && window.AIChatNative.requestNotifyPermission && window.AIChatNative.requestNotifyPermission(); } catch (e) { } }
+        }
         if (settings.idleEnabled && !idleWas) requestNotifyPermission();   // 开启时顺手申请通知权限
         applyWaifuFlag($('#set-waifu').checked);
         resetIdleClock(false);
@@ -4400,6 +4417,16 @@ ${chunkText}
 
         // 模式切换
         $('#mode-btn').addEventListener('click', toggleMode);
+        if ($('#set-longidle')) {
+            $('#set-longidle').addEventListener('change', () => {
+                settings.longIdleEnabled = $('#set-longidle').checked;
+                if (settings.longIdleEnabled) {
+                    try { window.AIChatNative && window.AIChatNative.requestNotifyPermission && window.AIChatNative.requestNotifyPermission(); } catch (e) { }
+                }
+                refreshLongIdleHint();
+                saveAll();
+            });
+        }
         if ($('#set-idle')) {
             $('#set-idle').addEventListener('change', () => {
                 settings.idleEnabled = $('#set-idle').checked;

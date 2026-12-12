@@ -198,7 +198,7 @@ public class ApiService extends Service {
     private void startWatchdog() { watchdog.removeCallbacks(watchdogTask); watchdog.postDelayed(watchdogTask, 60000L); }
 
     @Override public void onTaskRemoved(Intent rootIntent) {
-        KeepAlive.scheduleServiceRestart(this, 1000L);
+        if (Util.prefs(this).getBoolean("service_enabled", false)) KeepAlive.scheduleServiceRestart(this, 1000L);
         super.onTaskRemoved(rootIntent);
     }
 
