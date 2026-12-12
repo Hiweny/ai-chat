@@ -61,6 +61,7 @@
         recentRounds: 10,         // 压缩时保留最近 N 轮原文，更早的压成摘要
         autoCompact: true,
         idleEnabled: true,          // 短期主动消息（仅 Waifu 模式 + 当前对话）
+        longIdleEnabled: true,      // APK：长期主动消息（每天最多 4 次）
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
         bubbleStyle: 'modern',
         backgroundImage: '',
@@ -295,6 +296,7 @@
     }
 
     function saveAll() {
+        try { if (typeof saveLongIdle === 'function' && IS_APP) saveLongIdle(); } catch (e) { }
         saveMeta();
         _convDirty = true;
         clearTimeout(_convSaveTimer);
@@ -606,6 +608,15 @@
 我看到后会去检索，然后把结果发给你，你再基于资料正常回答。
 一次对话最多查一次；能直接答的就不用查，也不要向对方解释这个机制。`,
 
+        longIdle: `【长期主动消息】
+距离上一次和对方聊天已经过去了一段时间，这次是你隔了很久之后主动找对方。
+- 不要假装刚才还在聊，也不要一上来就报时间或解释"我多久没说话了"
+- 先读懂当下的时间点（现在是几点、是早上还是深夜），再决定要不要开口
+- 内容自然、简短（一到两句），像真的忽然想起对方一样，可以分享一点此刻的状态，或轻轻问一句
+- 如果这个时间点确实不适合打扰（比如对方可能刚睡下），就选择不说
+输出格式：
+不发送：@@idle@@ skip
+发送：@@idle@@ send: 要说的话`,
         idle: `【主动开口】
 对方上一条说完之后，隔了一小会儿没再说话，现在由你决定要不要主动开一次口。
 
@@ -2297,12 +2308,13 @@ Example structure:
         }
     }
 
-    function buildIdleSystem(gapMs) {
+    function buildIdleSystem(gapMs, reason) {
         const parts = [];
         const sys = activeSystemPrompt();
         if (sys) parts.push(`【系统设定】\n${sys}\n【系统设定结束】`);
         parts.push(timeBlock(gapMs));
         if (isWaifuMode()) parts.push(getPrompt('waifu'));
+        if (reason === 'long') parts.push(getPrompt('longIdle'));
         parts.push(getPrompt('idle'));
         return parts.join('\n\n');
     }
@@ -2322,7 +2334,7 @@ Example structure:
         return body;
     }
 
-    async function runIdleTurn() {
+    async function runIdleTurn(reason) {
         const conv = currentConv();
         if (!conv) return false;
         // 时间尺度按"用户最后一条消息"算，而不是按 AI 自己的消息
@@ -2332,8 +2344,9 @@ Example structure:
         const hist = (conv.messages || [])
             .map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + msgText(m)).join('\n');
 
-        const system = buildIdleSystem(gapMs);
-        const tail = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。\n`
+        const system = buildIdleSystem(gapMs, reason);
+        const tail = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。`
+            + (reason === 'long' ? '\n（这是一次跨了很久的主动联系，不是刚才的对话在继续）' : '') + '\n'
             + (hist ? '【对话历史】\n' + hist + '\n\n' : '')
             + '【现在轮到你开口】';
 
@@ -2377,6 +2390,13 @@ Example structure:
 
     function notifyIdle(text) {
         try {
+            const body0 = String(text).replace(/\|\|\|/g, ' ').slice(0, 90);
+            if (IS_APP) {
+                let fg = true;
+                try { fg = !!window.AIChatNative.isForeground(); } catch (e) { fg = true; }
+                if (fg) return;
+                try { window.AIChatNative.notify('AI 发来消息', body0); return; } catch (e) { }
+            }
             if (document.visibilityState === 'visible') return;
             if (!('Notification' in window) || Notification.permission !== 'granted') return;
             const body = String(text).replace(/\|\|\|/g, ' ').slice(0, 80);
@@ -2387,7 +2407,106 @@ Example structure:
         } catch (e) { }
     }
 
-    window.__AICHAT_DEBUG__ = { idle, tryIdleMessage, scheduleIdle, resetIdleClock, runIdleTurn, parseIdleReply, get convs() { return conversations; }, getActive: () => activeConvId };
+    // ========== APK：长期主动消息（每天最多 4 次机会，静默时段不打扰） ==========
+    const longIdle = {
+        enabled: false,
+        planDate: '',
+        slots: [],
+        idx: 0,
+        penalty: 1,
+        lastSentAt: 0,
+        running: false,
+    };
+
+    function longIdleSilent(d) {
+        const h = d.getHours();
+        return h < 9 || (h >= 12 && h < 14);   // 00:00-09:00 / 12:00-14:00 静默
+    }
+
+    function longIdlePlan() {
+        const day = new Date();
+        day.setHours(0, 0, 0, 0);
+        const segs = [[9, 12], [14, 18], [18, 21], [21, 24]];
+        longIdle.slots = segs.map(([a, b]) =>
+            day.getTime() + (a + Math.random() * (b - a)) * 3600000
+        ).sort((x, y) => x - y);
+        longIdle.planDate = new Date().toDateString();
+        longIdle.idx = 0;
+    }
+
+    function longIdleActiveConv() {
+        const c = activeConvId ? conversations[activeConvId] : null;
+        if (!c || !isWaifuMode()) return null;
+        const ms = Array.isArray(c.messages) ? c.messages : [];
+        if (!ms.some(m => m.role === 'user')) return null;   // 用户从没说过话的对话不主动
+        return c;
+    }
+
+    async function longIdleTick() {
+        if (!IS_APP || !longIdle.enabled || longIdle.running) return;
+        if (!settings.longIdleEnabled) return;
+        if (!longIdleActiveConv()) return;
+        const now = Date.now();
+        if (longIdle.planDate !== new Date().toDateString()) longIdlePlan();
+        if (longIdle.idx >= longIdle.slots.length) return;
+        if (now < longIdle.slots[longIdle.idx]) return;
+        if (longIdleSilent(new Date())) return;
+        longIdle.idx++;
+        // 刚聊过就别打扰（90 分钟以内）
+        const conv = longIdleActiveConv();
+        const lastUser = [...conv.messages].reverse().find(m => m.role === 'user');
+        const gap = now - (lastUser.timestamp || 0);
+        if (gap < 90 * 60000) return;
+        if (isGenerating || sendBusy || idle.running) return;
+
+        // 概率衰减：上次主动后用户没回，就越发克制
+        const lastAiAfterUser = (() => {
+            const arr = conv.messages;
+            for (let i = arr.length - 1; i >= 0; i--) if (arr[i].role === 'user') return false;
+            return arr.length > 0;
+        })();
+        if (lastAiAfterUser) longIdle.penalty = Math.max(0.15, longIdle.penalty * 0.6);
+        else longIdle.penalty = 1;
+        const p = Math.max(0.12, 0.8 * longIdle.penalty);
+        if (Math.random() > p) return;
+
+        longIdle.running = true;
+        let sent = false;
+        try { sent = await runIdleTurn('long'); }
+        catch (e) { /* 接口繁忙就静默跳过 */ }
+        finally { longIdle.running = false; }
+        if (sent) {
+            longIdle.lastSentAt = Date.now();
+            resetIdleClock(false);   // 触发短期主动消息节奏
+        } else {
+            longIdle.penalty = Math.max(0.15, longIdle.penalty * 0.75);
+        }
+    }
+
+    function restoreLongIdle() {
+        longIdle.enabled = IS_APP;
+        const st = settings.longIdleState;
+        if (st && st.planDate === new Date().toDateString()) {
+            longIdle.planDate = st.planDate;
+            longIdle.slots = st.slots || [];
+            longIdle.idx = st.idx || 0;
+            longIdle.penalty = st.penalty || 1;
+        }
+        if (!longIdle.slots.length) longIdlePlan();
+    }
+
+    function saveLongIdle() {
+        settings.longIdleState = {
+            planDate: longIdle.planDate, slots: longIdle.slots,
+            idx: longIdle.idx, penalty: longIdle.penalty,
+        };
+    }
+
+    window.__aichatTick = function () {
+        try { longIdleTick(); } catch (e) { }
+    };
+
+    window.__AICHAT_DEBUG__ = { idle, longIdle, longIdleTick, longIdlePlan, tryIdleMessage, scheduleIdle, resetIdleClock, runIdleTurn, parseIdleReply, get convs() { return conversations; }, getActive: () => activeConvId };
 
     async function requestNotifyPermission() {
         try {
@@ -3677,7 +3796,8 @@ ${chunkText}
         if (!isWaifuMode()) { el.textContent = '已开启，但当前对话不是 Waifu 模式，暂不生效。'; return; }
         const p = ('Notification' in window) ? Notification.permission : 'unsupported';
         el.textContent = '已开启：你沉默一会儿 AI 会自己开口（1 分钟起，5 分钟内最多两三次；连着不发会自动越等越久）。'
-            + (p === 'granted' ? ' 后台会弹系统通知。' : '（授权通知后，切到后台也能收到提醒）');
+            + (IS_APP ? ' 不在应用内时会弹系统通知。'
+                : (p === 'granted' ? ' 后台会弹系统通知。' : '（授权通知后，切到后台也能收到提醒）'));
     }
 
     function refreshImageToggle() {
@@ -3726,6 +3846,8 @@ ${chunkText}
         $('#set-waifu').checked = isWaifuMode();
         if ($('#set-idle')) $('#set-idle').checked = !!settings.idleEnabled;
         if ($('#prompt-idle')) $('#prompt-idle').value = getPrompt('idle');
+        if ($('#prompt-longIdle')) $('#prompt-longIdle').value = getPrompt('longIdle');
+        { const li = document.getElementById('prompt-longidle-item'); if (li && !IS_APP) li.hidden = true; }
         refreshIdleHint();
         refreshImageToggle();
         renderVisionProviderSelects();
@@ -3763,7 +3885,7 @@ ${chunkText}
     // 把界面上的提示词写回 settings（和默认值相同就存空，跟随默认演进）
     function savePromptsFromUI() {
         settings.prompts = settings.prompts || {};
-        ['waifu', 'image', 'summary', 'time', 'vision', 'search', 'idle'].forEach(k => {
+        ['waifu', 'image', 'summary', 'time', 'vision', 'search', 'idle', 'longIdle'].forEach(k => {
             const el = $('#prompt-' + k);
             if (!el) return;
             const v = el.value.trim();
@@ -4237,6 +4359,30 @@ ${chunkText}
                 mb.setAttribute('aria-label', '返回消息列表');
                 mb.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); showListPage(); }, true);
             }
+            restoreLongIdle();
+            // APK：内置「本机网页 API」提供商（DeepSeek Web API，OpenAI 兼容）
+            try {
+                const cfg = JSON.parse((window.AIChatNative.apiConfig && window.AIChatNative.apiConfig()) || '{}');
+                if (cfg.base) {
+                    settings.providers = settings.providers || [];
+                    let lp = settings.providers.find(p => p.id === 'local');
+                    if (!lp) {
+                        settings.providers.push({
+                            id: 'local', name: '本机网页 API', type: 'openai',
+                            baseUrl: cfg.base, apiKey: cfg.key || '',
+                            model: 'deepseek', maxChars: 38000, warnPercent: 70,
+                        });
+                    } else {
+                        lp.baseUrl = cfg.base;
+                        if (cfg.key) lp.apiKey = cfg.key;
+                        if (!lp.model) lp.model = 'deepseek';
+                    }
+                    saveAll();
+                    try { renderProviderSelects(); } catch (e) { }
+                }
+            } catch (e) { }
+            const li = document.getElementById('prompt-longidle-item');
+            if (li) li.hidden = false;
             document.body.classList.add('list-mode');
             setTimeout(renderListPage, 80);
         }
