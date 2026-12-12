@@ -92,24 +92,32 @@ public final class WebHost {
      * 官网下发的多是会话 Cookie（没有 Max-Age），WebView 进程一被回收就整份丢掉，
      * 表现为「杀掉后台再进来又要重新登录」。这里逐条重写为一年有效期并 flush。
      */
+    private static volatile String sLastCookieWritten = "";
+    private static volatile long sLastPersistAt = 0;
+
     public static void persistCookies() {
         final WebView wv = sWebView;
         if (wv == null) return;
+        // 写 Cookie 会让页面重新请求，重写太频繁会造成页面反复刷新/闪烁，这里做去重 + 限频
+        long now = System.currentTimeMillis();
+        if (now - sLastPersistAt < 60000L) return;
+        sLastPersistAt = now;
         try {
             final CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             String all = cm.getCookie(DS_URL);
-            if (all != null && !all.isEmpty()) {
-                int n = 0;
-                for (String part : all.split(";")) {
-                    String p = part.trim();
-                    if (p.isEmpty() || p.indexOf('=') <= 0) continue;
-                    cm.setCookie(DS_URL, p + "; Max-Age=31536000; Path=/; Secure");
-                    n++;
-                }
-                if (n > 0) Util.log("Cookie 持久化 " + n + " 条");
+            if (all == null || all.isEmpty()) { cm.flush(); return; }
+            if (all.equals(sLastCookieWritten)) { cm.flush(); return; }
+            sLastCookieWritten = all;
+            int n = 0;
+            for (String part : all.split(";")) {
+                String p = part.trim();
+                if (p.isEmpty() || p.indexOf('=') <= 0) continue;
+                cm.setCookie(DS_URL, p + "; Max-Age=31536000; Path=/; Secure");
+                n++;
             }
             cm.flush();
+            if (n > 0) Util.log("Cookie 持久化 " + n + " 条");
         } catch (Throwable t) {
             Util.log("Cookie 持久化失败: " + t.getMessage());
         }
