@@ -3931,6 +3931,7 @@ ${chunkText}
     }
 
     function openSettings() {
+        nativeSetNav(false);   // 设置面板全屏，先把原生底部导航收起
         ensureProviders();
         buildSettingsTabs();
         settingsOverlay.classList.add('active');
@@ -4004,6 +4005,7 @@ ${chunkText}
     }
 
     function closeSettings() {
+        if (document.body.classList.contains('list-mode')) nativeSetNav(true);
         settings.colorScheme = $('#set-theme').value;
         settings.bubbleStyle = $('#set-bubble').value;
         settings.showTimestamp = $('#set-timestamp').checked;
