@@ -99,57 +99,52 @@ public final class WebHost {
     public static void persistCookies() { persistCookies(false); }
 
     /**
-     * 把登录 Cookie 复制成带一年有效期的持久 Cookie。
-     * force=true 时忽略限频（切后台/停服务前必须走这条，否则会话 Cookie 不落盘，杀进程就掉登录）。
+     * 只负责「把 Cookie 落盘 + 备份」，绝不重写 Cookie。
+     *
+     * 旧实现会把 getCookie 拿到的每条 cookie 用 setCookie 再写回去加长有效期，这是掉登录的元凶：
+     * getCookie 只返回 name=value、不带 Domain，写回去就变成 chat.deepseek.com 的 host-only cookie，
+     * 会把服务端新下发的 .deepseek.com 域 token 遮蔽掉 —— 表现就是"上一秒还能用，下一秒就掉登录"。
      */
     public static void persistCookies(boolean force) {
         final WebView wv = sWebView;
         if (wv == null) return;
-        // 写 Cookie 会让页面重新请求，重写太频繁会造成页面反复刷新/闪烁，这里做去重 + 限频
         long now = System.currentTimeMillis();
         if (!force && now - sLastPersistAt < 60000L) return;
         sLastPersistAt = now;
         try {
             final CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
+            cm.flush();                       // 只落盘
             String all = cm.getCookie(DS_URL);
-            if (all == null || all.isEmpty()) { cm.flush(); return; }
-            if (all.equals(sLastCookieWritten)) { cm.flush(); return; }
-            sLastCookieWritten = all;
-            int n = 0;
-            for (String part : all.split(";")) {
-                String p = part.trim();
-                if (p.isEmpty() || p.indexOf('=') <= 0) continue;
-                cm.setCookie(DS_URL, p + "; Max-Age=31536000; Path=/; Secure");
-                n++;
-            }
-            cm.flush();
-            if (n > 0) {
-                Util.log("Cookie 持久化 " + n + " 条" + (force ? "（强制）" : ""));
-                // 本地再备份一份：即使系统 Cookie 库丢了也能恢复登录态
-                try { Util.prefs(wv.getContext()).edit().putString("ds_cookie_backup", all).apply(); } catch (Throwable ignored) {}
+            if (all != null && !all.isEmpty() && !all.equals(sLastCookieWritten)) {
+                sLastCookieWritten = all;
+                try { Util.prefs(wv.getContext()).edit().putString("ds_cookie_backup", all).apply(); }
+                catch (Throwable ignored) {}
+                Util.log("Cookie 已备份（" + all.length() + " 字符）");
             }
         } catch (Throwable t) {
             Util.log("Cookie 持久化失败: " + t.getMessage());
         }
     }
 
-    /** WebView 建好、加载页面前，把上次备份的登录 Cookie 先写回去。 */
+    /** 仅当 Cookie 库完全是空的时候才从备份恢复（带上父域，避免变成 host-only）。 */
     private static void restoreCookies(android.content.Context ctx) {
         try {
-            String all = Util.prefs(ctx).getString("ds_cookie_backup", "");
-            if (all == null || all.isEmpty()) return;
             final CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
+            String cur = cm.getCookie(DS_URL);
+            if (cur != null && !cur.isEmpty()) return;        // 已有登录态，绝不插手
+            String all = Util.prefs(ctx).getString("ds_cookie_backup", "");
+            if (all == null || all.isEmpty()) return;
             int n = 0;
             for (String part : all.split(";")) {
                 String p = part.trim();
                 if (p.isEmpty() || p.indexOf('=') <= 0) continue;
-                cm.setCookie(DS_URL, p + "; Max-Age=31536000; Path=/; Secure");
+                cm.setCookie(DS_URL, p + "; Domain=.deepseek.com; Path=/; Secure; Max-Age=31536000");
                 n++;
             }
             cm.flush();
-            if (n > 0) Util.log("已恢复登录 Cookie " + n + " 条");
+            if (n > 0) Util.log("已从备份恢复登录 Cookie " + n + " 条");
         } catch (Throwable t) {
             Util.log("恢复 Cookie 失败: " + t.getMessage());
         }
@@ -289,6 +284,8 @@ public final class WebHost {
                 DeepSeekController.get().injectBridge();
                 MAIN.postDelayed(() -> DeepSeekController.get().probe(), 350L);
                 MAIN.postDelayed(WebHost::persistCookies, 2500L);
+                MAIN.postDelayed(WebHost::backupLoginStorage, 3500L);
+                if (!sLoginChecked) { sLoginChecked = true; MAIN.postDelayed(WebHost::tryRestoreLogin, 4000L); }
                 MAIN.postDelayed(WebHost::applyTheme, 600L);
                 MAIN.postDelayed(WebHost::applyTheme, 1800L);   // React 渲染完可能覆盖 class，补一次
             }

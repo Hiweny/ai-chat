@@ -619,15 +619,23 @@ public class ShellActivity extends Activity {
             navHidden = hide;
             if (bottomNav != null) {
                 bottomNav.animate().cancel();
+                final View nav = bottomNav;
+                final int hgt = Math.max(nav.getHeight(), dp(56));
                 if (hide) {
-                    final View nav = bottomNav;
-                    nav.animate().alpha(0f).translationY(nav.getHeight()).setDuration(150)
+                    nav.animate().alpha(0f).translationY(hgt)
+                        .setDuration(200)
+                        .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f))
                         .withEndAction(() -> { nav.setVisibility(View.GONE); nav.setAlpha(1f); nav.setTranslationY(0f); })
                         .start();
                 } else {
-                    bottomNav.setVisibility(View.VISIBLE);
-                    bottomNav.setAlpha(1f);
-                    bottomNav.setTranslationY(0f);
+                    // 与收起对称：从下往上滑入 + 淡入，进场不会"啪"地跳出来
+                    nav.setVisibility(View.VISIBLE);
+                    nav.setAlpha(0f);
+                    nav.setTranslationY(hgt);
+                    nav.animate().alpha(1f).translationY(0f)
+                        .setDuration(220)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                        .start();
                 }
             }
             if (webPanel != null) webPanel.setPadding(0, safeTop, 0, 0);
@@ -750,7 +758,7 @@ public class ShellActivity extends Activity {
         set.addView(makeRow("超时（秒）", "timeout"));
         set.addView(makeRowCycle("思考策略", "thinking_mode", new String[]{"auto", "on", "off"}, "跟随/强制开/强制关"));
         set.addView(makeRowCycle("搜索策略", "search_mode", new String[]{"auto", "on", "off"}, "跟随/强制开/强制关"));
-        set.addView(makeSwitch("无状态模式", "每次发送完整对话（不依赖官网会话记忆）", "stateless"));
+        set.addView(makeSwitch("无状态模式", "每次发送完整对话（默认关闭：用官网会话记忆，更省更稳；开启后每轮全量重发）", "stateless"));
         set.addView(makeSwitch("自动新开对话", "上下文达阈值时自动新建对话，并尽力删除旧会话", "auto_newchat"));
         set.addView(makeRow("上下文上限（tokens）", "context_tokens"));
         set.addView(makeRow("单次输入上限（字符）", "max_prompt_chars"));
@@ -870,7 +878,8 @@ public class ShellActivity extends Activity {
         col.addView(h);
         row.addView(col);
         Switch sw = new Switch(this);
-        boolean defOn = "keep_screen".equals(key) || "stateless".equals(key)
+        // 「无状态模式」默认关闭：走官网会话记忆（链式投喂），请求体更小、更像真人，掉登录/被风控的概率更低
+        boolean defOn = "keep_screen".equals(key)
                 || "auto_newchat".equals(key) || "pre_switch".equals(key);
         sw.setChecked(Util.prefs(this).getBoolean(key, defOn));
         sw.setOnCheckedChangeListener((b, checked) -> {

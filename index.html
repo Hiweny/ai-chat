@@ -14,6 +14,8 @@
     // 首帧就定好深浅色，避免深色模式下先闪一下白屏
     (function () {
         try {
+            // APK 里首帧直接显示消息列表，避免先闪一下上次的对话页
+            try { if (window.AIChatNative) document.documentElement.classList.add('boot-list'); } catch (e) { }
             var raw = localStorage.getItem('aichat_meta_v3');
             var scheme = 'auto';
             if (raw) { try { scheme = ((JSON.parse(raw) || {}).settings || {}).colorScheme || 'auto'; } catch (e) { } }

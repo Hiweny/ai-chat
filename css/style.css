@@ -3249,6 +3249,9 @@ body.is-app #list-page {
 }
 body.is-app.list-mode #app { display: none; }
 body.is-app:not(.list-mode) #list-page { display: none; }
+/* APK 冷启动首帧就落在消息列表：html.boot-list 由 head 里的内联脚本加上，进对话页时移除 */
+html.boot-list #list-page { display: flex; }
+html.boot-list #app { display: none; }
 
 /* 列表页头部 */
 .lp-header {

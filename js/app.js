@@ -1846,7 +1846,7 @@ Example structure:
                         const secondPrompt = prompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制，必要时标注来源编号：\n'
-                            + evidence + '\n\nAssistant:';
+                            + evidence + '\n\n[AI]：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -2168,7 +2168,7 @@ Example structure:
                         const secondPrompt = prompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制，必要时标注来源编号：\n'
-                            + evidence + '\n\nAssistant:';
+                            + evidence + '\n\n[AI]：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -2512,7 +2512,7 @@ Example structure:
         const gapMs = lastUser ? Math.max(0, Date.now() - (lastUser.timestamp || Date.now())) : 0;
         const gapTxt = gapMs < 60000 ? Math.round(gapMs / 1000) + ' 秒' : Math.round(gapMs / 60000) + ' 分钟';
         const hist = (conv.messages || [])
-            .map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + msgText(m)).join('\n');
+            .map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
 
         const system = buildIdleSystem(gapMs, reason);
         const tail = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。`
@@ -2530,7 +2530,7 @@ Example structure:
             text = (r && r.text) || '';
         } else {
             await callChat({
-                promptText: system + '\n\n' + tail + '\n\nAssistant:',
+                promptText: system + '\n\n' + tail + '\n\n[AI]：',
                 onDelta: (d) => { text += d; },
                 signal: null,
             });
@@ -2834,7 +2834,7 @@ Example structure:
                         const secondPrompt = basePrompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n'
-                            + evidence + '\n\nAssistant:';
+                            + evidence + '\n\n[AI]：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -3601,6 +3601,7 @@ ${chunkText}
     }
 
     function hideListPage() {
+        try { document.documentElement.classList.remove('boot-list'); } catch (e) { }
         document.body.classList.remove('list-mode');
         nativeSetNav(false);
     }
