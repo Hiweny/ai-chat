@@ -317,10 +317,14 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     T.settings.idleEnabled = true;
     ok('有内容的 waifu 对话会启用主动消息', T.idleActive() === true);
 
-    T.idle.phase = 'short'; T.idle.anchorAt = Date.now() - 178000; T.idle.attempts = 0; T.idle.midCount = 0;
+    T.idle.phase = 'short'; T.idle.anchorAt = Date.now() - 298000; T.idle.attempts = 0; T.idle.midCount = 0;
     T.scheduleIdle();
     ok('短期窗口用尽后升级为中期', T.idle.phase === 'mid', T.idle.phase);
     clearTimeout(T.idle.timer);
+
+    // 短期节奏：首发至少 1 分钟，5 分钟窗口内不超过 3 次
+    ok('短期主动消息首发间隔不低于 1 分钟', T.idle.base >= 60000, String(T.idle.base));
+    ok('短期窗口为 5 分钟', T.idle.shortWindow === 300000, String(T.idle.shortWindow));
 
     T.idle.phase = 'mid'; T.idle.midCount = 3;
     T.scheduleIdle();
