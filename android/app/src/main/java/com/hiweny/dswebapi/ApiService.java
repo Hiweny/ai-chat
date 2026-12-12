@@ -115,12 +115,28 @@ public class ApiService extends Service {
         WebHost.ensure(this, bridgeJs);
 
         startHttp();
+        // AIChat 前端宿主（后台常驻）：长期/短期主动消息都靠它定时驱动
+        try {
+            ChatHost.ensure(this);
+            tickHandler.removeCallbacks(tickTask);
+            tickHandler.postDelayed(tickTask, 30000L);
+        } catch (Throwable t) {
+            Util.log("前端宿主启动失败: " + t.getMessage());
+        }
         startWatchdog();
         KeepAliveJobService.schedule(this);
         maybeShowFloatingBall();
         updateNotification();
         Util.log("ApiService 已启动");
     }
+
+    private final android.os.Handler tickHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable tickTask = new Runnable() {
+        @Override public void run() {
+            try { ChatHost.tick(); } catch (Throwable ignored) {}
+            tickHandler.postDelayed(this, 60000L);
+        }
+    };
 
     private void startHttp() {
         final int port = port();
@@ -193,6 +209,7 @@ public class ApiService extends Service {
         serviceRunning = false;
         sState = "已停止";
         watchdog.removeCallbacks(watchdogTask);
+        tickHandler.removeCallbacks(tickTask);
         hideFloatingBall();
         if (server != null) { server.stop(); server = null; }
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();

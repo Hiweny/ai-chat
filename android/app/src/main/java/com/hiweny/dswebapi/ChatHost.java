@@ -36,7 +36,7 @@ public final class ChatHost {
 
     /** 本地服务托管的页面地址（与 /v1 同源）。 */
     public static String localUrl(Context ctx) {
-        int port = Util.prefs(ctx).getInt("port", 8787);
+        int port = Util.prefs(ctx).getInt("port_active", Util.prefs(ctx).getInt("port", 8787));
         return "http://127.0.0.1:" + port + "/app/index.html";
     }
 
@@ -216,7 +216,7 @@ public final class ChatHost {
             try {
                 Context c = sActivity;
                 if (c == null) return "{}";
-                int port = Util.prefs(c).getInt("port", 8787);
+                int port = Util.prefs(c).getInt("port_active", Util.prefs(c).getInt("port", 8787));
                 org.json.JSONObject o = new org.json.JSONObject();
                 o.put("base", "http://127.0.0.1:" + port + "/v1");
                 o.put("key", Util.prefs(c).getString("apikey", "sk-deepseek"));
