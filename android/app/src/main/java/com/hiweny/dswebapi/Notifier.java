@@ -71,6 +71,15 @@ final class Notifier {
     static void show(Context ctx, String title, String body) { show(ctx, title, body, null); }
 
     static void show(Context ctx, String title, String body, String iconUrl) {
+        if (iconUrl != null && !iconUrl.isEmpty()) {
+            final Context c = ctx.getApplicationContext();
+            new Thread(() -> doShow(c, title, body, loadIcon(iconUrl), iconUrl)).start();
+            return;
+        }
+        doShow(ctx, title, body, null, null);
+    }
+
+    private static void doShow(Context ctx, String title, String body, Bitmap icon, String iconUrl) {
         try {
             ensureChannel(ctx);
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -94,7 +103,6 @@ final class Notifier {
               .setStyle(new Notification.BigTextStyle().bigText(b))
               .setAutoCancel(true)
               .setContentIntent(pi);
-            Bitmap icon = loadIcon(iconUrl);
             if (icon != null) nb.setLargeIcon(icon);
             if (Build.VERSION.SDK_INT >= 21) nb.setCategory(Notification.CATEGORY_MESSAGE);
             nm.notify(seq++, nb.build());

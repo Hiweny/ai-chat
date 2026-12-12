@@ -38,7 +38,7 @@ adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez n
 sleep 7
 adb shell screencap -p /sdcard/s5.png && adb pull /sdcard/s5.png out/s5.png
 # 点输入框：看键盘弹起时输入区是否顺畅上浮
-adb shell input tap 540 $((H-260))
+adb shell input tap 540 $((H-170))
 sleep 5
 adb shell screencap -p /sdcard/s6.png && adb pull /sdcard/s6.png out/s6.png
 adb shell input keyevent 4

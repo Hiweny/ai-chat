@@ -124,8 +124,10 @@ public final class WebHost {
                 + "try{localStorage.setItem('__appKit_@deepseek/chat_themePreference',"
                 + "JSON.stringify({value:d?'dark':'light',__version:'0'}))}catch(e){}"
                 + "try{document.documentElement.setAttribute('data-theme',d?'dark':'light');"
-                + "if(document.body){document.body.classList.toggle('dark',d);"
-                + "document.body.classList.toggle('light',!d)}}catch(e){}"
+                + "document.documentElement.style.colorScheme=d?'dark':'light';}catch(e){}"
+                + "try{if(document.body){var c=(document.body.className||'').replace(/\\b(dark|light)\\b/g,'').trim();"
+                + "document.body.className=(c?c+' ':'')+(d?'dark':'light');}}catch(e){}"
+                + "try{var rt=document.getElementById('root');if(rt)rt.setAttribute('data-theme',d?'dark':'light');}catch(e){}"
                 + "}catch(e){}})();";
         runOnMain(() -> { try { wv.evaluateJavascript(js, null); } catch (Throwable ignored) {} });
     }
