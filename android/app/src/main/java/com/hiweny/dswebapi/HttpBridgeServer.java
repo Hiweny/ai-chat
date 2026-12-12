@@ -225,6 +225,18 @@ public class HttpBridgeServer {
 
         public void sendJson(String body) throws IOException { sendJson(200, body); }
 
+        /** 发送二进制内容（静态资源等）。 */
+        public void sendBytes(int status, String contentType, byte[] data, boolean cache) throws IOException {
+            if (closed) return;
+            setStatus(status, status == 200 ? "OK" : "Error");
+            headers.put("Content-Type", contentType == null ? "application/octet-stream" : contentType);
+            headers.put("Content-Length", String.valueOf(data == null ? 0 : data.length));
+            headers.put("Cache-Control", cache ? "public, max-age=300" : "no-cache");
+            writeHead();
+            if (data != null && data.length > 0) out.write(data);
+            out.flush();
+        }
+
         public void sendStatus(int code) throws IOException {
             setStatus(code, code == 204 ? "No Content" : "OK");
             headers.put("Content-Length", "0");
