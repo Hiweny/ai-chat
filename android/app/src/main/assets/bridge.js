@@ -227,16 +227,25 @@
   function feedSSE(state, rawText, lastLen) {
     if (!rawText || rawText.length <= lastLen) return lastLen;
     var newPart = rawText.substring(lastLen);
-    var lines = newPart.split('\n');
+    // 流式读取时最后一行往往只读到一半，必须只消费到最后一个完整换行，
+    // 否则半行 JSON 解析失败后被永久跳过 → 回复内容成段丢失（截断）
+    var cut = newPart.lastIndexOf('\n');
+    if (cut < 0) return lastLen;
+    var usable = newPart.substring(0, cut + 1);
+    var lines = usable.split('\n');
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i];
       if (!line || line.indexOf('data:') !== 0) continue;
+      var payload = line.replace(/^data:\s*/, '');
+      if (!payload || payload === '[DONE]') continue;
       try {
-        var data = JSON.parse(line.replace(/^data:\s*/, ''));
+        var data = JSON.parse(payload);
         if (data && data.v !== undefined) state.update(data);
-      } catch (e) {}
+      } catch (e) {
+        // 单个畸形行跳过，不影响后续片段
+      }
     }
-    return rawText.length;
+    return lastLen + cut + 1;
   }
 
   /* ================= XHR 钩子：回复流 + 附件 + 请求改写 ================= */

@@ -404,6 +404,12 @@ public final class ChatHost {
             try { ApiService.setApiActive(sAppCtx, on); } catch (Throwable t) { Util.log("setApiEnabled 失败: " + t.getMessage()); }
         }
 
+        /** 系统现在的深浅（网页「跟随系统」直接问这个，避免 WebView 的媒体查询不准）。 */
+        @android.webkit.JavascriptInterface
+        public boolean isSystemDark() {
+            try { return Theme.systemDark(sAppCtx); } catch (Throwable t) { return false; }
+        }
+
         /** 前端初始化完成（含会话数据读盘），放行排队中的跳转指令。 */
         @android.webkit.JavascriptInterface
         public void jsReady() { markReady(); }

@@ -229,6 +229,8 @@ public class ShellActivity extends Activity {
         sWebVisible = (currentTab == TAB_WEB);
         refreshStats();
         pushMetricsToWeb();
+        // 回到前台：前端把后台期间新增的消息补渲染出来（通知点进来才不会看到"空对话"）
+        ChatHost.evalJs("(function(){try{window.__aichatResume&&window.__aichatResume()}catch(e){}})()");
     }
 
     @Override

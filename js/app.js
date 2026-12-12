@@ -2546,6 +2546,7 @@ Example structure:
             turnConvId = convId;
             parts.forEach(t => pushToTurnConv({ role: 'assistant', content: t, timestamp: ts, id: uid(), idle: true }));
             saveAll();
+            try { saveConversationNow(); } catch (e) { }   // 后台定时器会被节流，立刻落盘
             return;
         }
 
@@ -3255,7 +3256,12 @@ ${chunkText}
             waifu.interrupted = true;   // 让正在逐条播放的回复停下来，别串到新对话
             if (abortController) abortController.abort();
         }
-        if (activeConvId === id) { closeSidebar(); hideListPage(); clearUnread(id); return; }
+        if (activeConvId === id) {
+            closeSidebar(); hideListPage(); clearUnread(id);
+            // 后台期间新增的消息不会渲染过，点回来要补上
+            if (!isGenerating) { try { rebuildMessagesUI(); scrollToBottom(); } catch (e) { } }
+            return;
+        }
         // 待发图片属于上一条对话，切走就清掉，避免串到别的对话里
         if (pendingImages.length) { pendingImages.splice(0); renderAttachPreview(); }
         stopIdle();
@@ -4367,11 +4373,21 @@ ${chunkText}
     // APK 里 WebView 的 prefers-color-scheme 不跟随系统，所以「跟随系统」用原生给的 real 值
     let _sysDark = null;
 
+    // 系统现在的深浅：APK 里直接问原生（WebView 的 prefers-color-scheme 不一定跟随系统）
+    function liveSystemDark() {
+        try {
+            if (IS_APP && window.AIChatNative && window.AIChatNative.isSystemDark) {
+                return !!window.AIChatNative.isSystemDark();
+            }
+        } catch (e) { }
+        if (_sysDark !== null) return _sysDark;
+        try { return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches); } catch (e) { return false; }
+    }
+
     function resolveScheme() {
         const cs = settings.colorScheme || 'auto';
         if (cs === 'light' || cs === 'dark') return cs;
-        if (_sysDark !== null) return _sysDark ? 'dark' : 'light';
-        return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+        return liveSystemDark() ? 'dark' : 'light';
     }
 
     function isDarkNow() {
@@ -5102,8 +5118,26 @@ ${chunkText}
         // 页面关闭/切后台时立即落盘（IndexedDB 是异步的，尽力而为）
         window.addEventListener('beforeunload', () => { saveMeta(); flushConversations(); });
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'hidden') { saveMeta(); flushConversations(); }
+            if (document.visibilityState === 'hidden') { saveMeta(); flushConversations(); return; }
+            try { syncMessagesIfStale(); } catch (e) { }
         });
+
+        // 原生 onResume 时也会调一次（WebView 的 visibility 事件不一定触发）
+        window.__aichatResume = function () {
+            try { syncMessagesIfStale(); } catch (e) { }
+        };
+
+        function syncMessagesIfStale() {
+            if (isGenerating) return;
+            if (document.body.classList.contains('list-mode')) return;
+            const c = activeConvId ? conversations[activeConvId] : null;
+            if (!c) return;
+            const msgs = Array.isArray(c.messages) ? c.messages : [];
+            const last = msgs[msgs.length - 1];
+            const rows = document.querySelectorAll('.msg-row');
+            const domId = rows.length ? rows[rows.length - 1].dataset.msgId : '';
+            if (last && last.id && domId !== last.id) { rebuildMessagesUI(); scrollToBottom(); }
+        }
 
         // 移动端视口适配（地址栏 / 底部导航栏 / 软键盘）
         setupViewportFit();
