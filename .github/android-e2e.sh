@@ -18,7 +18,7 @@ adb shell dumpsys activity activities | grep -E "ResumedActivity" > out/activity
 W=$(adb shell wm size | sed -E 's/.* ([0-9]+)x([0-9]+).*/\1/')
 H=$(adb shell wm size | sed -E 's/.* ([0-9]+)x([0-9]+).*/\2/')
 echo "SIZE=$W x $H" >> out/screen.txt
-Y=$((H-90)); X1=$((W/6)); X2=$((W/2)); X3=$((W*5/6))
+Y=$((H-210)); X1=$((W/6)); X2=$((W/2)); X3=$((W*5/6))
 adb shell input tap $X2 $Y
 sleep 4
 adb shell screencap -p /sdcard/s2.png && adb pull /sdcard/s2.png out/s2.png

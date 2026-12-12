@@ -72,7 +72,8 @@ src = src.replace(/\}\)\(\);\s*$/, `
         settings, conversations, ensureProviders, currentProvider, currentImageProvider,
         setActive: (id) => { activeConvId = id; }, getMessages, MAX_PROMPT_CHARS, waifu, fitPrompt,
         parseSearchCall, stripSearchCall, searchKeyList, PUBLIC_TAVILY_KEYS,
-        stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle, formatTime, scheduleIdle, resetIdleClock, idleActive };
+        stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle, formatTime, scheduleIdle, resetIdleClock, idleActive,
+        longIdle, longIdleSilent, longIdlePlan, longIdleActiveConv };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -373,6 +374,29 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('隔几小时会写时间间隔', /5 小时/.test(p5), p5.slice(-300));
 
     delete T.conversations[cidG];
+    T.setActive(cid);
+}
+
+// 长期主动消息（APK）
+{
+    ok('静默：凌晨 3 点不打扰', T.longIdleSilent(new Date(2026, 11, 12, 3, 0)) === true);
+    ok('静默：中午 13 点不打扰', T.longIdleSilent(new Date(2026, 11, 12, 13, 0)) === true);
+    ok('活跃：上午 10 点可以', T.longIdleSilent(new Date(2026, 11, 12, 10, 0)) === false);
+    ok('活跃：下午 16 点可以', T.longIdleSilent(new Date(2026, 11, 12, 16, 0)) === false);
+    T.longIdlePlan();
+    ok('每天最多 4 次机会', T.longIdle.slots.length === 4, String(T.longIdle.slots.length));
+    const hs = T.longIdle.slots.map(t => new Date(t).getHours());
+    ok('机会都落在活跃时段', hs.every(h => (h >= 9 && h < 12) || (h >= 14 && h < 18) || (h >= 18 && h < 21) || (h >= 21 && h < 24)), hs.join(','));
+    // 有内容 + waifu 才主动
+    const cidL = 'longcase';
+    T.conversations[cidL] = { id: cidL, title: 'l', summary: '', mode: 'waifu', messages: [
+        { role: 'user', content: '在吗', timestamp: Date.now() - 3 * 3600000 },
+    ], createdAt: 1, updatedAt: 1 };
+    T.setActive(cidL);
+    ok('有内容的 waifu 对话允许长期主动', !!T.longIdleActiveConv());
+    T.conversations[cidL].messages = [];
+    ok('没说过话的对话不长期主动', T.longIdleActiveConv() === null);
+    delete T.conversations[cidL];
     T.setActive(cid);
 }
 
