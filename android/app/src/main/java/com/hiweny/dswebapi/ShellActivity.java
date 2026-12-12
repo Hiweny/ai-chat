@@ -63,6 +63,7 @@ public class ShellActivity extends Activity {
     private ScrollView controlScroll;
     private LinearLayout webPanel;
     private FrameLayout webContainer;
+    private TextView webTip;
     private View controlPanel;
     private int currentTab = TAB_MSG;
 
@@ -106,7 +107,7 @@ public class ShellActivity extends Activity {
         }
         handler.post(attachWebRunnable);
         handler.postDelayed(statsTask, 1500L);
-        WebHost.ensure(this, WebHost.loadBridgeJs(this));
+        // DeepSeek 页面改为进入「网页」页时才创建（省流量与内存，也不会一启动就黑屏等待）
         // 等服务把 HTTP 起起来再加载前端（同源），避免一上来就连不上
         handler.postDelayed(() -> {
             ChatHost.setActivity(this);
@@ -318,6 +319,12 @@ public class ShellActivity extends Activity {
         webPanel.setBackgroundColor(theme.bg());
         webPanel.setVisibility(View.GONE);
         webContainer = new FrameLayout(this);
+        webTip = new TextView(this);
+        webTip.setText("正在打开网页…");
+        webTip.setTextSize(13f);
+        webTip.setTextColor(theme.textSub());
+        webTip.setGravity(Gravity.CENTER);
+        webContainer.addView(webTip, new FrameLayout.LayoutParams(-1, -1));
         webPanel.addView(webContainer, new LinearLayout.LayoutParams(-1, -1));
         pageHost.addView(webPanel, new FrameLayout.LayoutParams(-1, -1));
 
@@ -446,13 +453,28 @@ public class ShellActivity extends Activity {
         currentTab = tab;
         applyTabVisibility();
         sWebVisible = (tab == TAB_WEB);
-        if (tab == TAB_WEB) WebHost.attachTo(webContainer);
+        if (tab == TAB_WEB) {
+            WebHost.setActivity(this);
+            WebHost.setFileChooser(this::onShowFileChooser);
+            if (WebHost.get() == null) {
+                WebHost.ensure(this, WebHost.loadBridgeJs(this));
+                if (webTip != null) webTip.setVisibility(View.VISIBLE);
+            }
+            WebHost.attachTo(webContainer);
+            pollWebReady();
+        }
         if (tab == TAB_CTRL) refreshStats();
         applyDeepSeekInsets();
         updateNavStyle();
         // 离开消息页时把导航恢复显示，避免回来看到"没有导航"
         if (tab != TAB_MSG) setNavHidden(false);
         pushMetricsToWeb();
+    }
+
+    private void pollWebReady() {
+        if (webTip == null) return;
+        if (WebHost.isReady()) { webTip.setVisibility(View.GONE); return; }
+        handler.postDelayed(this::pollWebReady, 600L);
     }
 
     private void applyDeepSeekInsets() {
