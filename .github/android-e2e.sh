@@ -116,6 +116,13 @@ if [ -n "$TAPX" ]; then adb shell input tap $TAPX $TAPY; fi
 sleep 4
 runjs 'var d=window.__AICHAT_DEBUG__;d.log("after-del",{n:d.convCount()})'
 adb shell screencap -p /sdcard/e6.png && adb pull /sdcard/e6.png out/e6.png
+# 启动页：杀掉进程重进，应该落在消息列表（不是上次打开的对话）
+adb shell am force-stop com.hiweny.aichat
+sleep 2
+adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity
+sleep 14
+runjs 'window.__AICHAT_DEBUG__.log("start-page",{listMode:document.body.classList.contains("list-mode"),active:window.__AICHAT_DEBUG__.getActive()})'
+adb shell screencap -p /sdcard/e7.png && adb pull /sdcard/e7.png out/e7.png
 adb logcat -d -s DSWebAPI:V | grep "E2E " > out/e2e.txt || true
 echo "===== E2E ====="; cat out/e2e.txt
 
