@@ -560,9 +560,16 @@ public class ShellActivity extends Activity {
         });
     }
 
+    /** 给网页用的安全区数值：必须换算成 CSS px（dp），否则在 2x/3x 屏上会被放大好几倍。 */
     public int[] webMetrics() {
+        float dens = getResources().getDisplayMetrics().density;
+        if (dens <= 0) dens = 1f;
         int navH = navHidden ? 0 : navBarH;
-        return new int[]{safeTop, safeBottom, navH};
+        return new int[]{
+                Math.round(safeTop / dens),
+                Math.round(safeBottom / dens),
+                Math.round(navH / dens)
+        };
     }
 
     public void toastPublic(String s) { toast(s); }

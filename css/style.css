@@ -3255,7 +3255,7 @@ body.is-app:not(.list-mode) #list-page { display: none; }
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 14px 2px;
+    padding: 4px 14px 2px;
     flex: 0 0 auto;
 }
 .lp-title {
@@ -3388,7 +3388,7 @@ html[data-theme="dark"] .lp-badge { box-shadow: 0 0 0 2px rgba(26,26,30,.9); }
 }
 
 /* 顶部/底部安全区（对话页） */
-body.is-app #top-bar { padding-top: calc(var(--app-safe-top) + 6px); }
+body.is-app #top-bar { padding-top: calc(var(--app-safe-top) + 4px); }
 body.is-app #msg-search-bar { margin-top: 0; }
 body.is-app .input-area {
     padding-bottom: calc(var(--app-safe-bottom) + 8px);
