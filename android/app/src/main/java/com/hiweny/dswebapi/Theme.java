@@ -12,16 +12,16 @@ final class Theme {
         return new Theme((ctx.getResources().getConfiguration().uiMode & 48) == 32);
     }
 
-    int bg() { return dark ? 0xFF0E1116 : 0xFFF4F6FB; }
-    int headerBg() { return dark ? 0xFF161A21 : 0xFFFFFFFF; }
-    int cardBg() { return dark ? 0xFF1A1F27 : 0xFFFFFFFF; }
-    int text() { return dark ? 0xFFE8EAED : 0xFF1A1B1F; }
-    int textSub() { return dark ? 0xFF9AA3AD : 0xFF6B7280; }
+    int bg() { return dark ? 0xFF121216 : 0xFFF8F7F4; }
+    int headerBg() { return dark ? 0xFF1C1C20 : 0xFFFFFFFF; }
+    int cardBg() { return dark ? 0xFF1E1E22 : 0xFFFFFFFF; }
+    int text() { return dark ? 0xFFF0F0F5 : 0xFF2C2C2E; }
+    int textSub() { return dark ? 0xFFA0A0A5 : 0xFF6E6E73; }
     int accent() { return dark ? 0xFF5B9BF0 : 0xFF2D78DC; }
     int accentSoft() { return dark ? 0x335B9BF0 : 0x192D78DC; }
-    int divider() { return dark ? 0xFF2A3038 : 0xFFE5E8EF; }
-    int btnBg() { return dark ? 0xFF232A33 : 0xFFFFFFFF; }
-    int btnStroke() { return dark ? 0xFF323A45 : 0xFFD8DDE6; }
+    int divider() { return dark ? 0x1FFFFFFF : 0x0F000000; }
+    int btnBg() { return dark ? 0xFF26262B : 0xFFFFFFFF; }
+    int btnStroke() { return dark ? 0xFF33333A : 0x1A000000; }
     int green() { return dark ? 0xFF4ADE80 : 0xFF16A34A; }
     int red() { return dark ? 0xFFF87171 : 0xFFDC2626; }
     int amber() { return 0xFFF59E0B; }

@@ -532,7 +532,7 @@ public class ShellActivity extends Activity {
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(strokeBg(theme.cardBg(), theme.divider(), 16));
+        c.setBackground(strokeBg(theme.cardBg(), theme.divider(), 18));
         c.setPadding(dp(16), dp(14), dp(16), dp(14));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(0, dp(6), 0, dp(6));
