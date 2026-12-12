@@ -238,12 +238,13 @@ public class ShellActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         WebHost.setActivity(null);
         WebHost.detachFromParent();
+        ChatHost.setActivity(null);
         ChatHost.detachFromParent();
     }
 
     @Override
     public void onBackPressed() {
-        if (currentTab == TAB_WEB) { switchTab(TAB_CTRL); return; }
+        if (currentTab == TAB_WEB) { switchTab(TAB_MSG); return; }
         if (currentTab == TAB_CTRL) { switchTab(TAB_MSG); return; }
         // 消息页：先让网页处理（对话页 → 列表页）
         WebView w0 = msgWeb != null ? msgWeb : ChatHost.get();

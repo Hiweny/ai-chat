@@ -189,15 +189,15 @@ public final class ChatHost {
         });
     }
 
+    private static volatile int[] sLastMetrics = new int[]{0, 0, 0};
+
     public static void pushMetrics() {
         final WebView w = sWeb;
         if (w == null) return;
         Activity a = sActivity;
-        int safeTop = 0, safeBottom = 0, navH = 0;
-        if (a instanceof ShellActivity) {
-            int[] m = ((ShellActivity) a).webMetrics();
-            safeTop = m[0]; safeBottom = m[1]; navH = m[2];
-        }
+        if (a instanceof ShellActivity) sLastMetrics = ((ShellActivity) a).webMetrics();
+        int[] m = sLastMetrics;
+        int safeTop = m[0], safeBottom = m[1], navH = m[2];
         String js = "(function(){try{var r=document.documentElement;"
                 + "r.style.setProperty('--app-safe-top','" + safeTop + "px');"
                 + "r.style.setProperty('--app-safe-bottom','" + safeBottom + "px');"
