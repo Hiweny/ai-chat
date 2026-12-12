@@ -2226,7 +2226,7 @@ Example structure:
         anchorAt: 0,                    // 短期窗口起点
         attempts: 0, midCount: 0,
         running: false,
-        base: 25000, shortWindow: 180000, midGap: 600000, midMax: 3,
+        base: 60000, shortWindow: 300000, midGap: 600000, midMax: 3,
     };
 
     function idleActive() {
@@ -2250,7 +2250,7 @@ Example structure:
         if (idle.phase === 'done' || idle.phase === 'off') return;
 
         if (idle.phase === 'short') {
-            const next = delay != null ? delay : Math.min(180000, Math.round(idle.base * Math.pow(1.7, idle.attempts)));
+            const next = delay != null ? delay : Math.min(240000, Math.round(idle.base * Math.pow(1.8, idle.attempts)));
             const left = idle.shortWindow - (Date.now() - idle.anchorAt);
             if (left <= 3000) { enterMid(); return; }          // 窗口用完了，升级到中期
             idle.timer = setTimeout(() => { idle.timer = null; tryIdleMessage(); }, Math.min(next, left));
@@ -3583,7 +3583,7 @@ ${chunkText}
         if (!settings.idleEnabled) { el.textContent = '关闭中：AI 不会自己开口。'; return; }
         if (!isWaifuMode()) { el.textContent = '已开启，但当前对话不是 Waifu 模式，暂不生效。'; return; }
         const p = ('Notification' in window) ? Notification.permission : 'unsupported';
-        el.textContent = '已开启：你沉默一会儿 AI 会自己开口（25 秒起，最多 3 分钟一次；连着不发会自动越等越久）。'
+        el.textContent = '已开启：你沉默一会儿 AI 会自己开口（1 分钟起，5 分钟内最多两三次；连着不发会自动越等越久）。'
             + (p === 'granted' ? ' 后台会弹系统通知。' : '（授权通知后，切到后台也能收到提醒）');
     }
 
