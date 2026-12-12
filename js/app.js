@@ -3386,7 +3386,16 @@ ${chunkText}
         return t.length > 46 ? t.slice(0, 46) + '…' : t;
     }
 
+    let _lpRaf = 0;
     function renderListPage() {
+        if (_lpRaf) return;
+        _lpRaf = (window.requestAnimationFrame || setTimeout)(() => {
+            _lpRaf = 0;
+            try { renderListPageNow(); } catch (e) { }
+        }, 16);
+    }
+
+    function renderListPageNow() {
         const box = document.getElementById('list-items');
         if (!box) return;
         const keys = Object.keys(conversations).sort(
@@ -4521,10 +4530,14 @@ ${chunkText}
 
     // 原生注入系统深浅色（WebView 的 prefers-color-scheme 不一定跟随系统）
     window.__aichatTheme = function (dark) {
-        const r = document.documentElement;
-        const cur = r.getAttribute('data-theme');
-        if (cur === 'auto' || !cur) r.setAttribute('data-theme', dark ? 'dark' : 'light');
-        if (document.body) document.body.classList.toggle('dark', !!dark);
+        try {
+            const cs = (settings && settings.colorScheme) || 'auto';
+            if (cs !== 'auto') return;   // 用户手动选了浅/深，就以设置为准
+            const r = document.documentElement;
+            r.setAttribute('data-theme', dark ? 'dark' : 'light');
+            r.style.colorScheme = dark ? 'dark' : 'light';
+            if (document.body) document.body.classList.toggle('dark', !!dark);
+        } catch (e) { }
     };
 
         window.__aichatOpenSettings = function () { try { openSettings(); } catch (e) { } };

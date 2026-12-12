@@ -228,6 +228,7 @@ public class ShellActivity extends Activity {
         super.onPause();
         sWebVisible = false;
         sForeground = false;
+        try { WebHost.persistCookies(); } catch (Throwable ignored) {}
     }
 
     @Override

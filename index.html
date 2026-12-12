@@ -17,13 +17,16 @@
             var raw = localStorage.getItem('aichat_meta_v3');
             var scheme = 'auto';
             if (raw) { try { scheme = ((JSON.parse(raw) || {}).settings || {}).colorScheme || 'auto'; } catch (e) { } }
-            var dark;
-            if (scheme === 'dark') dark = true;
-            else if (scheme === 'light') dark = false;
-            else dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
             var r = document.documentElement;
-            r.setAttribute('data-theme', dark ? 'dark' : 'light');
-            r.style.colorScheme = dark ? 'dark' : 'light';
+            if (scheme === 'dark' || scheme === 'light') {
+                r.setAttribute('data-theme', scheme);
+                r.style.colorScheme = scheme;
+            } else {
+                // auto：先按媒体查询猜一版避免白闪，APK 里原生随后会纠正成系统真实值
+                var dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                r.setAttribute('data-theme', dark ? 'dark' : 'light');
+                r.style.colorScheme = dark ? 'dark' : 'light';
+            }
         } catch (e) { }
     })();
     </script>

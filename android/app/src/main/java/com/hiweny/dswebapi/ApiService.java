@@ -234,6 +234,7 @@ public class ApiService extends Service {
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         chatExec.shutdownNow();
         pingExec.shutdownNow();
+        try { WebHost.persistCookies(); } catch (Throwable ignored) {}
         if (intentional) { KeepAlive.cancelHeartbeat(this); WebHost.destroy(); }
         else KeepAlive.scheduleServiceRestart(this, 3000L);
         Util.log("ApiService 已销毁");
