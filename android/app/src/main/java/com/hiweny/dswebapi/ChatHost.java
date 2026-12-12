@@ -11,6 +11,7 @@ import android.view.ViewGroup;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -28,6 +29,7 @@ public final class ChatHost {
     private static volatile boolean sAssetsFallback = false;
     private static volatile int sRetry = 0;
     private static volatile boolean sDark = false;
+    private static volatile Context sAppCtx;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private ChatHost() {}
@@ -36,10 +38,48 @@ public final class ChatHost {
     public static boolean isReady() { return sWeb != null && sLoaded; }
     public static void setActivity(Activity a) { sActivity = a; }
 
-    /** 本地服务托管的页面地址（与 /v1 同源）。 */
+    /** 前端页面地址：虚拟 https 域名，资源由 shouldInterceptRequest 从 assets 直接返回。
+     *  这样页面完全不依赖本地 HTTP 服务，服务可以按需启停。 */
+    public static final String APP_HOST = "aichat.local";
+
     public static String localUrl(Context ctx) {
-        int port = Util.prefs(ctx).getInt("port_active", Util.prefs(ctx).getInt("port", 8787));
-        return "http://127.0.0.1:" + port + "/app/index.html";
+        return "https://" + APP_HOST + "/index.html";
+    }
+
+    private static final java.util.Map<String, String> MIME = new java.util.HashMap<>();
+    static {
+        MIME.put("html", "text/html");
+        MIME.put("css", "text/css");
+        MIME.put("js", "application/javascript");
+        MIME.put("mjs", "application/javascript");
+        MIME.put("json", "application/json");
+        MIME.put("png", "image/png");
+        MIME.put("jpg", "image/jpeg");
+        MIME.put("jpeg", "image/jpeg");
+        MIME.put("webp", "image/webp");
+        MIME.put("svg", "image/svg+xml");
+        MIME.put("ico", "image/x-icon");
+        MIME.put("woff", "font/woff");
+        MIME.put("woff2", "font/woff2");
+    }
+
+    private static WebResourceResponse serveAsset(String path) {
+        String rel = (path == null || path.isEmpty() || "/".equals(path)) ? "/index.html" : path;
+        if (rel.contains("..")) return null;
+        String asset = "web" + rel;
+        try {
+            java.io.InputStream in = sAppCtx.getAssets().open(asset);
+            String ext = rel.substring(rel.lastIndexOf('.') + 1).toLowerCase();
+            String mime = MIME.containsKey(ext) ? MIME.get(ext) : "application/octet-stream";
+            return new WebResourceResponse(mime, "utf-8", in);
+        } catch (Throwable t) {
+            try {
+                java.io.InputStream in = sAppCtx.getAssets().open("web/index.html");
+                return new WebResourceResponse("text/html", "utf-8", in);
+            } catch (Throwable t2) {
+                return null;
+            }
+        }
     }
 
     public static void reload(Context ctx) {
@@ -52,6 +92,7 @@ public final class ChatHost {
     /** 创建并加载前端（幂等）。 */
     public static void ensure(final Context appCtx) {
         if (sWeb != null) return;
+        sAppCtx = appCtx.getApplicationContext();
         runOnMain(() -> {
             if (sWeb != null) return;
             try {
@@ -69,6 +110,7 @@ public final class ChatHost {
                 s.setMediaPlaybackRequiresUserGesture(false);
                 s.setCacheMode(WebSettings.LOAD_DEFAULT);
                 try { s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW); } catch (Throwable ignored) {}
+                try { s.setAllowFileAccessFromFileURLs(true); s.setAllowUniversalAccessFromFileURLs(true); } catch (Throwable ignored) {}
                 if (Build.VERSION.SDK_INT >= 29) {
                     try { s.setForceDark(WebSettings.FORCE_DARK_OFF); } catch (Throwable ignored) {}
                 }
@@ -78,6 +120,15 @@ public final class ChatHost {
                 wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
                 wv.addJavascriptInterface(new Bridge(), "AIChatNative");
                 wv.setWebViewClient(new WebViewClient() {
+                    @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+                        try {
+                            if (req != null && req.getUrl() != null && APP_HOST.equals(req.getUrl().getHost())) {
+                                WebResourceResponse r = serveAsset(req.getUrl().getPath());
+                                if (r != null) return r;
+                            }
+                        } catch (Throwable ignored) {}
+                        return null;
+                    }
                     @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { return handleUrl(url); }
                     @Override public void onPageFinished(WebView v, String url) {
                         sLoaded = true;
@@ -101,6 +152,7 @@ public final class ChatHost {
                 });
                 sWeb = wv;
                 wv.loadUrl(localUrl(appCtx));
+                startTicker();
                 Util.log("AIChat WebView 已创建");
             } catch (Throwable t) {
                 Util.log("AIChat WebView 创建失败: " + t.getMessage());
@@ -171,6 +223,20 @@ public final class ChatHost {
                 w.evaluateJavascript("(function(){try{window.__aichatTheme&&window.__aichatTheme(" + d + ")}catch(e){}})()", null);
             } catch (Throwable ignored) {}
         });
+    }
+
+    private static final Handler TICK_H = new Handler(Looper.getMainLooper());
+    private static final Runnable TICK_R = new Runnable() {
+        @Override public void run() {
+            tick();
+            TICK_H.postDelayed(this, 60000L);
+        }
+    };
+
+    /** 由宿主进程自己驱动心跳（服务没开时也能跑）。 */
+    public static void startTicker() {
+        TICK_H.removeCallbacks(TICK_R);
+        TICK_H.postDelayed(TICK_R, 60000L);
     }
 
     public static void runOnMain(Runnable r) {

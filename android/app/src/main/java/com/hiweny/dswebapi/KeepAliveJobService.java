@@ -41,7 +41,7 @@ public class KeepAliveJobService extends JobService {
     @Override
     public boolean onStartJob(JobParameters params) {
         try {
-            if (Util.prefs(this).getBoolean("service_enabled", false)) {
+            if (Util.prefs(this).getBoolean("api_active", false)) {
                 if (!ApiService.serviceRunning) {
                     Util.log("JobScheduler 拉活：重新启动服务");
                     ApiService.start(this);

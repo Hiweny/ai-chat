@@ -98,7 +98,8 @@ public class ShellActivity extends Activity {
         WebHost.setActivity(this);
         WebHost.setDark(theme.dark);
         WebHost.setFileChooser(this::onShowFileChooser);
-        ApiService.start(this);
+        // 只有当前用的是「本机网页 API」才需要服务常驻；否则不启动（前端页面走 assets 虚拟域名，不依赖服务）
+        if (Util.prefs(this).getBoolean("api_active", false)) ApiService.start(this);
         requestNotifPermission();
         if (Util.prefs(this).getBoolean("keep_screen", true)) {
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -201,6 +202,14 @@ public class ShellActivity extends Activity {
                 WebView w = ChatHost.get();
                 if (w != null) w.evaluateJavascript("(function(){try{window.__aichatOpenConv&&window.__aichatOpenConv('" + convId.replace("'", "") + "')}catch(e){}})()", null);
             }, 900);
+        }
+        final String sendText = i.getStringExtra("send_text");
+        if (sendText != null && !sendText.isEmpty()) {
+            i.removeExtra("send_text");
+            handler.postDelayed(() -> {
+                WebView w = ChatHost.get();
+                if (w != null) w.evaluateJavascript("(function(){try{window.__aichatSend&&window.__aichatSend(" + org.json.JSONObject.quote(sendText) + ")}catch(e){}})()", null);
+            }, 1800);
         }
         if (i.getBooleanExtra("focus_input", false)) {
             i.removeExtra("focus_input");
@@ -810,6 +819,8 @@ public class ShellActivity extends Activity {
                 if (checked) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             }
+            if ("start_svc".equals(key)) Util.prefs(this).edit().putBoolean("api_active", true).apply();
+            if ("stop_svc".equals(key)) Util.prefs(this).edit().putBoolean("api_active", false).apply();
             if ("lan_enabled".equals(key)) {
                 ApiService.restartHttp();
                 toast(checked ? "局域网访问已开启，正在重启服务…" : "局域网访问已关闭，正在重启服务…");

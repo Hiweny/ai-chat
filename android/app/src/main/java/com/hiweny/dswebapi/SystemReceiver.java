@@ -15,7 +15,7 @@ public class SystemReceiver extends BroadcastReceiver {
         boolean heartbeat = KeepAlive.ACTION_HEARTBEAT.equals(action);
         if (boot || heartbeat) {
             Util.log("SystemReceiver: " + action);
-            if (Util.prefs(context).getBoolean("service_enabled", false)) {
+            if (Util.prefs(context).getBoolean("api_active", false)) {
                 ApiService.start(context);
             }
             KeepAlive.scheduleHeartbeat(context);

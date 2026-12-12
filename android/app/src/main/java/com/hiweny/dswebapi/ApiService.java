@@ -64,7 +64,12 @@ public class ApiService extends Service {
     private static volatile java.util.Set<String> sLastToolNames = java.util.Collections.emptySet();
     private static final int DEFAULT_THRESHOLD_PCT = 70;
 
+    private static volatile Context sCtx;
+
     public static void start(Context ctx) {
+        if (ctx == null) return;
+        if (!Util.prefs(ctx).getBoolean("api_active", false)) return;   // 不用本机 API 就不起服务
+        sCtx = ctx.getApplicationContext();
         Intent i = new Intent(ctx, ApiService.class).setAction(ACTION_START);
         if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
         else ctx.startService(i);
@@ -98,24 +103,26 @@ public class ApiService extends Service {
     /** 前端选择「本机网页 API」时才需要 DeepSeek 引擎常驻，其余时候释放，省内存和电。 */
     public static void setApiActive(boolean on) {
         ApiService s = sInstance;
-        if (s == null) return;
-        boolean cur = Util.prefs(s).getBoolean("api_active", true);
+        Context ctx = (s != null) ? s : sCtx;
+        if (ctx == null) return;
+        boolean cur = Util.prefs(ctx).getBoolean("api_active", false);
         if (cur == on) return;
-        Util.prefs(s).edit().putBoolean("api_active", on).apply();
+        Util.prefs(ctx).edit().putBoolean("api_active", on).apply();
         if (on) {
+            if (s == null) { start(ctx); return; }
             Util.log("按需启用网页 API 引擎");
-            try {
-                s.startForegroundCompat();
-                s.updateNotification();
-            } catch (Throwable ignored) {}
+            try { s.startForegroundCompat(); s.updateNotification(); } catch (Throwable ignored) {}
             try { WebHost.ensure(s, WebHost.loadBridgeJs(s)); } catch (Throwable t) { Util.log("启用失败: " + t.getMessage()); }
         } else {
+            if (s == null) return;
             Util.log("释放网页 API 引擎（当前不用本机接口）");
             try { WebHost.persistCookies(); WebHost.destroy(); } catch (Throwable ignored) {}
             try { s.stopForeground(true); } catch (Throwable ignored) {}
+            try { s.stopSelf(); } catch (Throwable ignored) {}
         }
-        try { s.updateNotification(); } catch (Throwable ignored) {}
     }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override
     public void onCreate() {
@@ -133,7 +140,7 @@ public class ApiService extends Service {
         KeepAlive.scheduleHeartbeat(this);
 
         // 读取 bridge.js 并确保 WebView 存在（服务侧持有，Activity 关闭后仍运行）
-        if (Util.prefs(this).getBoolean("api_active", true)) {
+        if (Util.prefs(this).getBoolean("api_active", false)) {
             String bridgeJs = WebHost.loadBridgeJs(this);
             WebHost.ensure(this, bridgeJs);
         }
@@ -151,12 +158,6 @@ public class ApiService extends Service {
         KeepAliveJobService.schedule(this);
         maybeShowFloatingBall();
         updateNotification();
-        // 不用本机 API 时把常驻通知收掉（服务仍靠心跳/JobScheduler 保活）
-        tickHandler.postDelayed(() -> {
-            try {
-                if (!Util.prefs(this).getBoolean("api_active", true)) stopForeground(true);
-            } catch (Throwable ignored) {}
-        }, 900L);
         Util.log("ApiService 已启动");
     }
 

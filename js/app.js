@@ -4608,6 +4608,15 @@ ${chunkText}
     };
 
         window.__aichatOpenSettings = function () { try { openSettings(); } catch (e) { } };
+        window.__aichatSend = function (t) {
+            try {
+                const el = document.getElementById('chat-input');
+                if (!el) return;
+                el.value = String(t || '');
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                sendMessage();
+            } catch (e) { }
+        };
         window.__aichatOpenConv = function (id) {
             try {
                 if (!id) return;
