@@ -150,6 +150,57 @@ public final class WebHost {
         }
     }
 
+    private static volatile boolean sLoginChecked = false;
+
+    /** 把 localStorage（DeepSeek 的 userToken 在这里）备份一份，用于极端情况下的登录态兜底。 */
+    private static void backupLoginStorage() {
+        final WebView wv = sWebView;
+        if (wv == null) return;
+        runOnMain(() -> {
+            try {
+                String js = "(function(){try{var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);"
+                        + "if(!k)continue;var v=localStorage.getItem(k);if(v!=null&&v.length<=20000)o[k]=v;}"
+                        + "return JSON.stringify(o)}catch(e){return ''}})()";
+                wv.evaluateJavascript(js, value -> {
+                    try {
+                        String s2 = new org.json.JSONTokener(value == null ? "''" : value).nextValue().toString();
+                        if (s2 != null && s2.length() > 20) {
+                            Util.prefs(wv.getContext()).edit().putString("ds_login_storage", s2).apply();
+                            if (s2.contains("userToken")) Util.log("登录态已备份（含 userToken）");
+                        }
+                    } catch (Throwable ignored) {}
+                });
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** 页面没有 userToken（登录态丢了）时，把备份里缺的键补回去，然后重载一次。 */
+    private static void tryRestoreLogin() {
+        final WebView wv = sWebView;
+        if (wv == null) return;
+        final String backup = Util.prefs(wv.getContext()).getString("ds_login_storage", "");
+        if (backup == null || backup.isEmpty() || !backup.contains("userToken")) return;
+        runOnMain(() -> {
+            try {
+                String check = "(function(){try{return !!(localStorage.getItem('userToken')||localStorage.getItem('user_token'))}catch(e){return true}})()";
+                wv.evaluateJavascript(check, v -> {
+                    boolean has = v != null && v.contains("true");
+                    if (has) return;
+                    try {
+                        String js = "(function(){try{var o=JSON.parse(" + org.json.JSONObject.quote(backup) + ");var n=0;"
+                                + "for(var k in o){if(!o.hasOwnProperty(k))continue;if(localStorage.getItem(k)==null){localStorage.setItem(k,o[k]);n++;}}"
+                                + "return n}catch(e){return -1}})()";
+                        wv.evaluateJavascript(js, n -> {
+                            Util.log("回填登录态 localStorage: " + n);
+                            boolean changed = n != null && !n.equals("-1") && !n.equals("0") && !n.equals("\"0\"");
+                            if (changed) wv.postDelayed(() -> { try { wv.reload(); } catch (Throwable ignored) {} }, 400);
+                        });
+                    } catch (Throwable ignored) {}
+                });
+            } catch (Throwable ignored) {}
+        });
+    }
+
     /** 把官网主题切成跟随系统（DeepSeek 用 localStorage + body.dark / body.light 表达主题）。 */
     public static void applyTheme() {
         final WebView wv = sWebView;
