@@ -4297,20 +4297,36 @@ ${chunkText}
     }
 
     // ========== 主题与背景 ==========
+    // APK 里 WebView 的 prefers-color-scheme 不跟随系统，所以「跟随系统」用原生给的 real 值
+    let _sysDark = null;
+
+    function resolveScheme() {
+        const cs = settings.colorScheme || 'auto';
+        if (cs === 'light' || cs === 'dark') return cs;
+        if (_sysDark !== null) return _sysDark ? 'dark' : 'light';
+        return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    }
+
     function isDarkNow() {
-        return settings.colorScheme === 'dark' ||
-            (settings.colorScheme === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        return resolveScheme() === 'dark';
     }
 
     function applyTheme() {
-        document.documentElement.setAttribute('data-theme', settings.colorScheme);
+        const scheme = resolveScheme();
+        const r = document.documentElement;
+        r.setAttribute('data-theme', scheme);
+        try { r.style.colorScheme = scheme; } catch (e) { }
+        // body.dark 与 data-theme 必须一致，否则会出现“背景浅、气泡深”的半深色
+        if (document.body) document.body.classList.toggle('dark', scheme === 'dark');
+        if (IS_APP) {
+            try { window.AIChatNative.setDark(scheme === 'dark'); } catch (e) { }
+        }
     }
 
     function applyHighlightTheme() {
         const link = $('#hljs-theme');
         if (!link) return;
-        const isDark = settings.colorScheme === 'dark' ||
-            (settings.colorScheme === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        const isDark = isDarkNow();
         link.href = isDark
             ? 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css'
             : 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css';
@@ -4598,12 +4614,9 @@ ${chunkText}
     // 原生注入系统深浅色（WebView 的 prefers-color-scheme 不一定跟随系统）
     window.__aichatTheme = function (dark) {
         try {
-            const cs = (settings && settings.colorScheme) || 'auto';
-            if (cs !== 'auto') return;   // 用户手动选了浅/深，就以设置为准
-            const r = document.documentElement;
-            r.setAttribute('data-theme', dark ? 'dark' : 'light');
-            r.style.colorScheme = dark ? 'dark' : 'light';
-            if (document.body) document.body.classList.toggle('dark', !!dark);
+            _sysDark = !!dark;
+            applyTheme();
+            applyHighlightTheme();
         } catch (e) { }
     };
 

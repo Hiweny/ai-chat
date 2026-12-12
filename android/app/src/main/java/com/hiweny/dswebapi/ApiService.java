@@ -101,9 +101,11 @@ public class ApiService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     /** 前端选择「本机网页 API」时才需要 DeepSeek 引擎常驻，其余时候释放，省内存和电。 */
-    public static void setApiActive(boolean on) {
+    public static void setApiActive(boolean on) { setApiActive(null, on); }
+
+    public static void setApiActive(Context fallbackCtx, boolean on) {
         ApiService s = sInstance;
-        Context ctx = (s != null) ? s : sCtx;
+        Context ctx = (s != null) ? s : (sCtx != null ? sCtx : fallbackCtx);
         if (ctx == null) return;
         boolean cur = Util.prefs(ctx).getBoolean("api_active", false);
         if (cur == on) return;

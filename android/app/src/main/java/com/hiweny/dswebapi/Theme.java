@@ -8,8 +8,14 @@ final class Theme {
 
     private Theme(boolean dark) { this.dark = dark; }
 
+    /** 网页里手动选的主题会覆盖系统值（null = 跟随系统）。 */
+    static volatile Boolean forceDark = null;
+
     static Theme of(Context ctx) {
-        return new Theme((ctx.getResources().getConfiguration().uiMode & 48) == 32);
+        boolean dark;
+        if (forceDark != null) dark = forceDark;
+        else dark = (ctx.getResources().getConfiguration().uiMode & 48) == 32;
+        return new Theme(dark);
     }
 
     int bg() { return dark ? 0xFF121216 : 0xFFF8F7F4; }

@@ -315,7 +315,14 @@ public final class ChatHost {
         /** 只有选中「本机网页 API」时才保持 DeepSeek 引擎，其余情况释放。 */
         @android.webkit.JavascriptInterface
         public void setApiEnabled(boolean on) {
-            try { ApiService.setApiActive(on); } catch (Throwable t) { Util.log("setApiEnabled 失败: " + t.getMessage()); }
+            try { ApiService.setApiActive(sAppCtx, on); } catch (Throwable t) { Util.log("setApiEnabled 失败: " + t.getMessage()); }
+        }
+
+        /** 网页里切换浅色/深色时，原生导航与控制面板一起跟随。 */
+        @android.webkit.JavascriptInterface
+        public void setDark(boolean dark) {
+            Activity a = sActivity;
+            if (a instanceof ShellActivity) ((ShellActivity) a).setDarkFromWeb(dark);
         }
 
         @android.webkit.JavascriptInterface

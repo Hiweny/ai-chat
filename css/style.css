@@ -1205,7 +1205,7 @@ html, body {
 /* ========== Scroll Bottom Button ========== */
 .scroll-bottom-btn {
     position: absolute;
-    bottom: 100px;
+    bottom: 136px;
     right: 24px;
     width: 36px;
     height: 36px;
@@ -1981,7 +1981,7 @@ html[data-glass="plain"] #sidebar { background-image: none; }
     .toast { max-width: 100%; }
 
     .scroll-bottom-btn {
-        bottom: 90px;
+        bottom: 128px;
         right: 16px;
     }
 
@@ -3364,8 +3364,8 @@ html[data-style="wechat"] .lp-avatar { border-radius: 6px; }
     overflow: hidden;
     text-overflow: ellipsis;
 }
-.lp-actions { display: flex; gap: 0; flex: 0 0 auto; opacity: .62; }
-.lp-actions .item-action-btn { width: 30px; height: 26px; }
+.lp-actions { display: flex; gap: 0; flex: 0 0 auto; opacity: .72; position: relative; z-index: 3; }
+.lp-actions .item-action-btn { width: 32px; height: 30px; pointer-events: auto; }
 
 /* 未读红点 */
 .lp-badge {

@@ -366,7 +366,9 @@ public class ShellActivity extends Activity {
             if (msgPanel != null) msgPanel.setPadding(0, 0, 0, 0);
             handler.post(() -> {
                 if (bottomNav != null) navBarH = bottomNav.getHeight();
-                if (webPanel != null) webPanel.setPadding(0, safeTop, 0, 0);
+                if (webPanel != null && (webPanel.getPaddingTop() != safeTop || webPanel.getPaddingBottom() != 0)) {
+                    webPanel.setPadding(0, safeTop, 0, 0);
+                }
                 if (controlScroll != null) {
                     controlScroll.setPadding(dp(14), safeTop + dp(12), dp(14), dp(16));
                 }
@@ -479,7 +481,9 @@ public class ShellActivity extends Activity {
 
     private void applyDeepSeekInsets() {
         if (webPanel == null) return;
-        webPanel.setPadding(0, safeTop, 0, 0);
+        if (webPanel.getPaddingTop() != safeTop || webPanel.getPaddingBottom() != 0) {
+            webPanel.setPadding(0, safeTop, 0, 0);
+        }
     }
 
     private void updateNavStyle() {
@@ -573,6 +577,19 @@ public class ShellActivity extends Activity {
     }
 
     /* ================= 与网页的桥（实现搬到 ChatHost，这里只保留壳侧接口） ================= */
+
+    /** 网页里切换主题后，原生一起换色。 */
+    public void setDarkFromWeb(final boolean dark) {
+        if (Theme.forceDark != null && Theme.forceDark == dark) return;
+        Theme.forceDark = dark;
+        runOnUiThread(() -> {
+            theme = Theme.of(this);
+            applyBarIcons();
+            buildUi();
+            handler.post(attachWebRunnable);
+            if (currentTab == TAB_WEB) WebHost.setDark(theme.dark);
+        });
+    }
 
     /** 网页请求进入/退出全屏对话：隐藏/显示底部导航（只做位移动画，不改 WebView 高度，避免重排闪烁）。 */
     public void setNavHidden(final boolean hide) {
