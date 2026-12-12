@@ -1165,8 +1165,17 @@ Example structure:
     let turnConvId = null;
 
     function pushToTurnConv(m) {
-        const c = conversations[turnConvId || activeConvId];
-        if (c) { c.messages.push(m); return c; }
+        const cid = turnConvId || activeConvId;
+        const c = conversations[cid];
+        if (c) {
+            c.messages.push(m);
+            c.updatedAt = Date.now();
+            if (m.role === 'assistant') {
+                // 新回复落地：不在这个对话 / 不在前台 → 未读 + 通知；在当前对话但没看最新 → 红点
+                try { markIncoming(cid, m); } catch (e) { }
+            }
+            return c;
+        }
         return null;
     }
 
@@ -1529,9 +1538,15 @@ Example structure:
         } catch (e) { }
     }
 
+    const _notifiedMsg = new Set();
+
     function markIncoming(convId, msg) {
         const conv = convId ? conversations[convId] : null;
         if (!conv) return;
+        const key = (msg && msg.id) || (convId + ':' + ((msg && msg.timestamp) || Date.now()));
+        if (_notifiedMsg.has(key)) return;
+        _notifiedMsg.add(key);
+        if (_notifiedMsg.size > 500) _notifiedMsg.clear();
         const inThis = (convId === activeConvId);
         const fg = appForeground();
         if (!inThis || !fg) {
@@ -1592,14 +1607,32 @@ Example structure:
         document.body.appendChild(mask);
     }
 
+    function upgradeSelects() {
+        document.querySelectorAll('select').forEach((sel) => {
+            if (sel.dataset.up === '1') return;
+            sel.dataset.up = '1';
+            // 让原生 select 不再抢点击（它会弹出一个不可靠的系统菜单）
+            sel.style.pointerEvents = 'none';
+            const box = document.createElement('span');
+            box.className = 'sel-wrap';
+            if (sel.parentNode) {
+                sel.parentNode.insertBefore(box, sel);
+                box.appendChild(sel);
+            }
+            box.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openSelectPicker(sel);
+            });
+        });
+    }
+
     function setupSelectPicker() {
-        document.addEventListener('click', (e) => {
-            const sel = e.target && e.target.closest ? e.target.closest('select') : null;
-            if (!sel) return;
-            e.preventDefault();
-            e.stopPropagation();
-            openSelectPicker(sel);
-        }, true);
+        upgradeSelects();
+        try {
+            const mo = new MutationObserver(() => upgradeSelects());
+            mo.observe(document.body, { childList: true, subtree: true });
+        } catch (e) { }
     }
 
     function applyEnterHint() {

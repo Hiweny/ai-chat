@@ -3518,3 +3518,7 @@ body.is-app #edit-panel.active {
 .sel-picker-item:active { background: rgba(127, 127, 127, .12); }
 .sel-picker-item.active { color: var(--accent, #2d78dc); font-weight: 600; }
 .sel-picker-item.active::after { content: ' ✓'; }
+
+/* 下拉选择器包装 */
+.sel-wrap { display: block; width: 100%; cursor: pointer; }
+.sel-wrap select { width: 100%; }
