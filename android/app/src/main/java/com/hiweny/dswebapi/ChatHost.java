@@ -71,7 +71,11 @@ public final class ChatHost {
             java.io.InputStream in = sAppCtx.getAssets().open(asset);
             String ext = rel.substring(rel.lastIndexOf('.') + 1).toLowerCase();
             String mime = MIME.containsKey(ext) ? MIME.get(ext) : "application/octet-stream";
-            return new WebResourceResponse(mime, "utf-8", in);
+            WebResourceResponse r = new WebResourceResponse(mime, "utf-8", in);
+            java.util.Map<String, String> h = new java.util.HashMap<>();
+            h.put("Cache-Control", "no-cache, no-store, must-revalidate");
+            r.setResponseHeaders(h);
+            return r;
         } catch (Throwable t) {
             try {
                 java.io.InputStream in = sAppCtx.getAssets().open("web/index.html");
