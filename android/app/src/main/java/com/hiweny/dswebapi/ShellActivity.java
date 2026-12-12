@@ -967,8 +967,20 @@ public class ShellActivity extends Activity {
         switch (action) {
             case "copy_base": copy("http://127.0.0.1:" + currentSetting("port") + "/v1"); break;
             case "copy_key": copy(String.valueOf(currentSetting("apikey"))); break;
-            case "start_svc": ApiService.start(this); toast("正在启动服务…"); handler.postDelayed(this::refreshStats, 800); break;
-            case "stop_svc": ApiService.stop(this); toast("服务已停止"); handler.postDelayed(this::refreshStats, 800); break;
+            case "start_svc":
+                Util.prefs(this).edit().putBoolean("api_active", true).apply();
+                try { WebHost.ensure(this, WebHost.loadBridgeJs(this)); } catch (Throwable ignored) {}
+                ApiService.start(this);
+                toast("正在启动服务…");
+                handler.postDelayed(this::refreshStats, 800);
+                break;
+            case "stop_svc":
+                Util.prefs(this).edit().putBoolean("api_active", false).apply();
+                try { WebHost.persistCookies(); } catch (Throwable ignored) {}
+                ApiService.stop(this);
+                toast("服务已停止");
+                handler.postDelayed(this::refreshStats, 800);
+                break;
             case "new_chat": doNewChat(); break;
             case "reload": WebHost.reload(); toast("正在重载网页…"); break;
             case "access": openAccessibility(); break;
