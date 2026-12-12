@@ -96,13 +96,13 @@ public final class PromptBuilder {
                 if (!t.isEmpty()) { if (sysBuf.length() > 0) sysBuf.append("\n\n"); sysBuf.append(t); }
             } else if ("user".equals(role)) {
                 String t = contentToText(m.opt("content"), r, true);
-                if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append(t); }
+                if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append("\u3010\u7528\u6237\u3011\uff1a").append(t); }
             } else if ("assistant".equals(role)) {
                 appendAssistant(m, body, r);
             } else if ("tool".equals(role) || "function".equals(role)) {
                 String t = contentToText(m.opt("content"), r, false);
                 if (body.length() > 0) body.append("\n\n");
-                body.append(TOOL_OUT_B).append(t).append(TOOL_OUT_E);
+                body.append("\u3010\u5de5\u5177\u7ed3\u679c\u3011\uff1a").append(TOOL_OUT_B).append(t).append(TOOL_OUT_E);
             }
         }
 
@@ -215,6 +215,8 @@ public final class PromptBuilder {
         if (!toolBlock.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append(toolBlock); }
         if (!formatBlock.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append(formatBlock); }
         if (body.length() > 0) body.append("\n\n");
+        body.append("\u3010\u5bf9\u8bdd\u5386\u53f2\u5199\u6cd5\u3011\u4e0b\u9762\u6bcf\u6761\u6d88\u606f\u5f00\u5934\u7684\u3010\u7528\u6237\u3011/\u3010AI\u3011\u6807\u660e\u8bf4\u8bdd\u4eba\uff0c\u987a\u5e8f\u4e0e\u5bf9\u8bdd\u754c\u9762\u5b8c\u5168\u4e00\u81f4\uff1b"
+                + "\u8fde\u7eed\u591a\u6761\u3010AI\u3011\u662f\u540c\u4e00\u4e2a\u4eba\u8fde\u53d1\u7684\u591a\u6761\u6d88\u606f\uff0c\u4e0d\u8981\u5f53\u6210\u4e0d\u540c\u4eba\u3002\n\n");
 
         for (int i = 0; i < messages.length(); i++) {
             JSONObject m = messages.optJSONObject(i);
@@ -225,10 +227,10 @@ public final class PromptBuilder {
             else if ("tool".equals(role) || "function".equals(role)) {
                 String t = contentToText(m.opt("content"), r, false);
                 if (body.length() > 0) body.append("\n\n");
-                body.append(TOOL_OUT_B).append(t).append(TOOL_OUT_E);
+                body.append("\u3010\u5de5\u5177\u7ed3\u679c\u3011\uff1a").append(TOOL_OUT_B).append(t).append(TOOL_OUT_E);
             } else {
                 String t = contentToText(m.opt("content"), r, true);
-                if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append(t); }
+                if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append("\u3010\u7528\u6237\u3011\uff1a").append(t); }
             }
         }
         return body.toString().trim();
@@ -253,7 +255,7 @@ public final class PromptBuilder {
         }
         if (s.length() > 0) {
             if (body.length() > 0) body.append("\n\n");
-            body.append(s);
+            body.append("\u3010AI\u3011\uff1a").append(s);
         }
     }
 

@@ -77,6 +77,7 @@ public final class WebHost {
                 WebView wv = new WebView(appCtx.getApplicationContext());
                 configure(wv);
                 sWebView = wv;
+                restoreCookies(appCtx);
                 DeepSeekController.get().attach(wv, sBridgeJs, ApiService::onBridgeStatus);
                 wv.loadUrl(DS_URL);
                 MAIN.postDelayed(PROBE_TICK, 45000L);
@@ -95,12 +96,18 @@ public final class WebHost {
     private static volatile String sLastCookieWritten = "";
     private static volatile long sLastPersistAt = 0;
 
-    public static void persistCookies() {
+    public static void persistCookies() { persistCookies(false); }
+
+    /**
+     * 把登录 Cookie 复制成带一年有效期的持久 Cookie。
+     * force=true 时忽略限频（切后台/停服务前必须走这条，否则会话 Cookie 不落盘，杀进程就掉登录）。
+     */
+    public static void persistCookies(boolean force) {
         final WebView wv = sWebView;
         if (wv == null) return;
         // 写 Cookie 会让页面重新请求，重写太频繁会造成页面反复刷新/闪烁，这里做去重 + 限频
         long now = System.currentTimeMillis();
-        if (now - sLastPersistAt < 60000L) return;
+        if (!force && now - sLastPersistAt < 60000L) return;
         sLastPersistAt = now;
         try {
             final CookieManager cm = CookieManager.getInstance();
@@ -117,9 +124,34 @@ public final class WebHost {
                 n++;
             }
             cm.flush();
-            if (n > 0) Util.log("Cookie 持久化 " + n + " 条");
+            if (n > 0) {
+                Util.log("Cookie 持久化 " + n + " 条" + (force ? "（强制）" : ""));
+                // 本地再备份一份：即使系统 Cookie 库丢了也能恢复登录态
+                try { Util.prefs(wv.getContext()).edit().putString("ds_cookie_backup", all).apply(); } catch (Throwable ignored) {}
+            }
         } catch (Throwable t) {
             Util.log("Cookie 持久化失败: " + t.getMessage());
+        }
+    }
+
+    /** WebView 建好、加载页面前，把上次备份的登录 Cookie 先写回去。 */
+    private static void restoreCookies(android.content.Context ctx) {
+        try {
+            String all = Util.prefs(ctx).getString("ds_cookie_backup", "");
+            if (all == null || all.isEmpty()) return;
+            final CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            int n = 0;
+            for (String part : all.split(";")) {
+                String p = part.trim();
+                if (p.isEmpty() || p.indexOf('=') <= 0) continue;
+                cm.setCookie(DS_URL, p + "; Max-Age=31536000; Path=/; Secure");
+                n++;
+            }
+            cm.flush();
+            if (n > 0) Util.log("已恢复登录 Cookie " + n + " 条");
+        } catch (Throwable t) {
+            Util.log("恢复 Cookie 失败: " + t.getMessage());
         }
     }
 

@@ -246,7 +246,7 @@ public class ShellActivity extends Activity {
         super.onPause();
         sWebVisible = false;
         sForeground = false;
-        try { WebHost.persistCookies(); } catch (Throwable ignored) {}
+        try { WebHost.persistCookies(true); } catch (Throwable ignored) {}
     }
 
     @Override
@@ -997,7 +997,7 @@ public class ShellActivity extends Activity {
                 break;
             case "stop_svc":
                 Util.prefs(this).edit().putBoolean("api_active", false).apply();
-                try { WebHost.persistCookies(); } catch (Throwable ignored) {}
+                try { WebHost.persistCookies(true); } catch (Throwable ignored) {}
                 ApiService.stop(this);
                 toast("服务已停止");
                 handler.postDelayed(this::refreshStats, 800);

@@ -103,7 +103,7 @@ const p1 = T.buildPrompt('U2');
 ok('prompt 含隐性时间', p1.includes('【当前时间】') && /\d{4}年\d{1,2}月\d{1,2}日/.test(p1));
 ok('时间提示不挂在嘴边', p1.includes('不要主动报时间'));
 ok('时间块包含判断说明', p1.includes('自然用上') || p1.includes('知道'));
-ok('时间块在消息之前', p1.indexOf('【当前时间】') < p1.indexOf('User: U1'));
+ok('时间块在消息之前', p1.indexOf('【当前时间】') < p1.indexOf('[用户]：U1'));
 
 // 系统提示词
 T.settings.systemPrompt = '全局角色：猫娘';
@@ -152,7 +152,7 @@ T.settings.recentRounds = 10;
 T.setActive(cid);
 
 // 重复消息
-const cnt = (T.buildPrompt('U2').match(/User: U2/g) || []).length;
+const cnt = (T.buildPrompt('U2').match(/\[用户\]：U2/g) || []).length;
 ok('本轮用户消息不重复', cnt === 1, `count=${cnt}`);
 
 // 生图开关（没填 Key 时应自动失效）
@@ -215,7 +215,7 @@ ok('普通对话不注入该协议', !T.buildPrompt('U2').includes('像真人一
 // OpenAI messages
 const msgs = T.buildMessages('U2');
 ok('messages 首条为 system', msgs[0].role === 'system');
-ok('messages 末条为 user 且内容正确', msgs[msgs.length - 1].role === 'user' && msgs[msgs.length - 1].content === 'U2');
+ok('messages 末条为 user 且内容正确', msgs[msgs.length - 1].role === 'user' && msgs[msgs.length - 1].content === '[用户]：U2');
 ok('messages 历史条数正确', msgs.length === 4, `len=${msgs.length}`);
 
 // genimg 解析
@@ -285,7 +285,7 @@ ok('识图剥离思考前缀', T.stripThinkingText('思考过程：先看主体�
 
 // 提示词结构分段
 const pStruct = T.buildPrompt('你好');
-ok('prompt 有【本轮】段', pStruct.includes('【本轮】\nUser: 你好'), JSON.stringify(pStruct.slice(-80)));
+ok('prompt 有【本轮】段', pStruct.includes('【本轮】\n[用户]：你好'), JSON.stringify(pStruct.slice(-80)));
 ok('prompt 不再有旧版格式说明段', !pStruct.includes('【格式说明】'));
 ok('带图本轮提示"刚刚发来"', T.buildPrompt('看图', undefined, { hasImages: true }).includes('刚刚'));
 

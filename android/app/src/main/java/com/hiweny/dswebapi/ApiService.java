@@ -126,7 +126,7 @@ public class ApiService extends Service {
         } else {
             if (s == null) return;
             Util.log("释放网页 API 引擎（当前不用本机接口）");
-            try { WebHost.persistCookies(); WebHost.destroy(); } catch (Throwable ignored) {}
+            try { WebHost.persistCookies(true); WebHost.destroy(); } catch (Throwable ignored) {}
             try { s.stopForeground(true); } catch (Throwable ignored) {}
             try { s.stopSelf(); } catch (Throwable ignored) {}
         }

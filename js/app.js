@@ -8,7 +8,7 @@
 
     // ========== 配置 ==========
     const API_URL = 'https://free-api.cnmwx.com/v1/completions';
-    const REQUEST_TIMEOUT = 45000;
+    const REQUEST_TIMEOUT = 90000;   // 空闲超时：这么久一个字节都没收到才算断
     const SUMMARY_TIMEOUT = 150000;
     const API_MAX_BYTES = 262144; // 接口请求体硬上限 256KB
     const MAX_PROMPT_CHARS = 80000; // 中文按 3 字节/字折算，留出 JSON 转义余量
@@ -696,7 +696,7 @@ Example structure:
 
     function interruptBlock() {
         if (!isWaifuMode() || !waifu.remainder) return '';
-        return `【刚才被打断】你上一条还没说完，对方就发了新消息。原本要继续说的是：「${waifu.remainder.slice(0, 500)}」
+        return `【刚才被打断】你（AI）上一条还没说完，对方就发了新消息。原本你还要继续说的是（这些是你自己的话，不是对方说的）：「${waifu.remainder.slice(0, 500)}」
 请自然处理：可以接着往下说、可以改口、也可以先回应新消息。不要复述被打断的内容，不要解释"我被中断了"，不要提"系统"或"协议"。`;
     }
 
@@ -771,15 +771,16 @@ Example structure:
         const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
         const parts = [headBlocks({ ...o, gapMs })];
         if (hist.length) {
-            parts.push('【对话历史】下面每一行：User 是对方说的话，Assistant 是你自己之前说的话。\n'
-                + hist.map(m => (m.role === 'user' ? 'User: ' : 'Assistant: ') + msgText(m)).join('\n'));
+            parts.push('【对话历史】按聊天界面从上到下的顺序排列，每条开头的方括号标明说话人：\n'
+                + '[用户] 是对方说的话，[AI] 是你自己之前说的话（可能连着好几条）。\n\n'
+                + hist.map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n'));
         }
         if (userMsg) {
             const turn = [];
             if (o.hasImages) turn.push('（下面这条是对方【刚刚】发来的图片描述，请优先针对它回应；历史里更早的图片描述与它无关，不要混用）');
-            turn.push(`User: ${userMsg}`);
+            turn.push(`[用户]：${userMsg}`);
             if (extra) turn.push(extra);
-            turn.push('Assistant:');
+            turn.push('[AI]：');
             parts.push('【本轮】\n' + turn.join('\n'));
         }
         return parts.join('\n\n');
@@ -790,11 +791,15 @@ Example structure:
         const hist = historyMsgs(userMsg);
         const lastTs = hist.length ? hist[hist.length - 1].timestamp : null;
         const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
-        const arr = [{ role: 'system', content: headBlocks({ ...(opts || {}), gapMs }) }];
+        const sys = headBlocks({ ...(opts || {}), gapMs })
+            + '\n\n【历史消息写法】每条消息正文开头的 [用户] / [AI] 标明说话人，顺序与聊天界面完全一致；'
+            + '连续多条 [AI] 是同一个人的多条消息，不要把它们当成不同人。';
+        const arr = [{ role: 'system', content: sys }];
         for (const m of hist) {
-            arr.push({ role: m.role === 'user' ? 'user' : 'assistant', content: msgText(m) });
+            const isUser = m.role === 'user';
+            arr.push({ role: isUser ? 'user' : 'assistant', content: (isUser ? '[用户]：' : '[AI]：') + msgText(m) });
         }
-        if (userMsg) arr.push({ role: 'user', content: extra ? userMsg + '\n\n' + extra : userMsg });
+        if (userMsg) arr.push({ role: 'user', content: '[用户]：' + (extra ? userMsg + '\n\n' + extra : userMsg) });
         return arr;
     }
 
@@ -1775,6 +1780,7 @@ Example structure:
                 signal: abortController.signal,
                 tools: useNativeTools ? [WEB_SEARCH_TOOL] : null,
                 onDelta: (d) => {
+                    try{bumpTimeout();}catch(e){}
                     fullText += d;
                     const visible = stripSearchCall(fullText);
                     if (!visible && /@@search@@/.test(fullText)) {
@@ -1821,7 +1827,7 @@ Example structure:
                         messages: chatMessages,
                         signal: abortController.signal,
                         tools: null,
-                        onDelta: (d) => { fullText += d; throttledRender(aiContent, fullText); },
+                        onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, fullText); },
                     });
                 }
             }
@@ -1846,7 +1852,7 @@ Example structure:
                             promptText: fitPrompt(secondPrompt),
                             messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
                             signal: abortController.signal,
-                            onDelta: (d) => { fullText += d; throttledRender(aiContent, fullText); },
+                            onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, fullText); },
                         });
                     } catch (e) {
                         console.error('联网搜索失败', e);
@@ -2077,7 +2083,13 @@ Example structure:
         updateInputState();
         abortController = new AbortController();
 
-        const timeoutId = setTimeout(() => { if (abortController) abortController.abort(); }, REQUEST_TIMEOUT);
+        // 空闲超时：每收到一段数据就重新计时，长回复不会被整体时限砍断
+        let timeoutId = null;
+        const bumpTimeout = () => {
+            if (timeoutId) clearTimeout(timeoutId);
+            timeoutId = setTimeout(() => { if (abortController) abortController.abort(); }, REQUEST_TIMEOUT);
+        };
+        try{bumpTimeout();}catch(e){}
 
         try {
             let fullText = '';
@@ -2090,6 +2102,7 @@ Example structure:
                 signal: abortController.signal,
                 tools: useNativeTools ? [WEB_SEARCH_TOOL] : null,
                 onDelta: (d) => {
+                    try{bumpTimeout();}catch(e){}
                     fullText += d;
                     const visible = stripSearchCall(fullText);
                     if (!visible && /@@search@@/.test(fullText)) {
@@ -2136,7 +2149,7 @@ Example structure:
                         messages: chatMessages,
                         signal: abortController.signal,
                         tools: null,
-                        onDelta: (d) => { fullText += d; throttledRender(aiContent, fullText); },
+                        onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, fullText); },
                     });
                 }
             }
@@ -2161,7 +2174,7 @@ Example structure:
                             promptText: fitPrompt(secondPrompt),
                             messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
                             signal: abortController.signal,
-                            onDelta: (d) => { fullText += d; throttledRender(aiContent, fullText); },
+                            onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, fullText); },
                         });
                     } catch (e) {
                         console.error('联网搜索失败', e);
@@ -5221,7 +5234,17 @@ ${chunkText}
         updateStats();
 
         // 恢复上次打开的对话
-        if (activeConvId && conversations[activeConvId]) {
+        if (IS_APP) {
+            // APK：每次进入都落在消息列表，不自动跳进上次的对话（仍记着 activeConvId，主动消息要用）
+            if (!activeConvId || !conversations[activeConvId]) {
+                const keys = Object.keys(conversations).sort(
+                    (a, b) => (conversations[b].updatedAt || 0) - (conversations[a].updatedAt || 0));
+                activeConvId = keys[0] || null;
+            }
+            clearMessagesUI();
+            showWelcome();
+            showListPage();
+        } else if (activeConvId && conversations[activeConvId]) {
             rebuildMessagesUI();
         } else {
             clearMessagesUI();

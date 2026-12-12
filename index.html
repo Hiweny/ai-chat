@@ -22,10 +22,16 @@
                 r.setAttribute('data-theme', scheme);
                 r.style.colorScheme = scheme;
             } else {
-                // auto：先按媒体查询猜一版避免白闪，APK 里原生随后会纠正成系统真实值
-                var dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                // auto：APK 里直接问原生系统深浅（WebView 的媒体查询不一定跟随系统），网页版回退媒体查询
+                var dark = null;
+                try {
+                    if (window.AIChatNative && window.AIChatNative.isSystemDark) dark = !!window.AIChatNative.isSystemDark();
+                } catch (e) { }
+                if (dark === null) dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
                 r.setAttribute('data-theme', dark ? 'dark' : 'light');
                 r.style.colorScheme = dark ? 'dark' : 'light';
+                // 首帧就把底色铺对，避免"浅色页面 + 深色气泡"的过渡
+                r.style.backgroundColor = dark ? '#101216' : '#F4F6FB';
             }
         } catch (e) { }
     })();
