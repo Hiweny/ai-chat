@@ -486,6 +486,19 @@ public class ShellActivity extends Activity {
 
     /* ================= 与网页的桥（实现搬到 ChatHost，这里只保留壳侧接口） ================= */
 
+    /** 网页请求进入/退出全屏对话：隐藏/显示底部导航（只做位移动画，不改 WebView 高度，避免重排闪烁）。 */
+    public void setNavHidden(final boolean hide) {
+        runOnUiThread(() -> {
+            if (navHidden == hide) { ChatHost.pushMetrics(); return; }
+            navHidden = hide;
+            if (bottomNav != null) {
+                float ty = hide ? (float) (bottomNav.getHeight() + dp(30)) : 0f;
+                bottomNav.animate().translationY(ty).setDuration(210).start();
+            }
+            ChatHost.pushMetrics();
+        });
+    }
+
     public int[] webMetrics() {
         int navH = navHidden ? 0 : (navBarH + safeBottom);
         return new int[]{safeTop, safeBottom, navH};
