@@ -2442,6 +2442,8 @@ Example structure:
 
     async function tryIdleMessage() {
         if (!idleActive() || idle.running) return;
+        // 长期主动消息刚发过 → 短期内别再补一句（否则两条主动消息只隔一分钟）
+        if (longIdle.lastSentAt && Date.now() - longIdle.lastSentAt < 20 * 60000) { scheduleIdle(5 * 60000); return; }
         if (isGenerating || sendBusy || visionBusy) { scheduleIdle(15000); return; }
 
         if (idle.phase === 'mid') idle.midCount++;
@@ -2602,6 +2604,7 @@ Example structure:
     // ========== APK：长期主动消息（每天最多 4 次机会，静默时段不打扰） ==========
     const longIdle = {
         enabled: false,
+        lastSentAt: 0,
         planDate: '',
         slots: [],
         idx: 0,
@@ -2694,6 +2697,7 @@ Example structure:
             longIdle.slots = st.slots || [];
             longIdle.idx = st.idx || 0;
             longIdle.penalty = st.penalty || 1;
+            longIdle.lastSentAt = st.lastSentAt || 0;
         }
         if (!longIdle.slots.length) longIdlePlan();
     }
@@ -2702,6 +2706,7 @@ Example structure:
         settings.longIdleState = {
             planDate: longIdle.planDate, slots: longIdle.slots,
             idx: longIdle.idx, penalty: longIdle.penalty,
+            lastSentAt: longIdle.lastSentAt || 0,
         };
     }
 
