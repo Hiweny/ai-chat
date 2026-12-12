@@ -53,7 +53,7 @@ async function gotoTab(label) {
 }
 
 const errors = [];
-page.on('pageerror', e => errors.push(String(e)));
+page.on('pageerror', e => { errors.push(String(e)); console.log('PAGEERROR: ' + String(e && e.stack || e).slice(0, 500)); });
 page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
 await page.goto(BASE, { waitUntil: 'networkidle' });
