@@ -55,5 +55,16 @@ sleep 2
 adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez open_settings true
 sleep 5
 adb shell screencap -p /sdcard/s7.png && adb pull /sdcard/s7.png out/s7.png
+# 深色模式：切换系统深色后重启，验证 AIChat 页面/导航/控制面板
+adb shell cmd uimode night yes || true
+adb shell am force-stop com.hiweny.aichat
+sleep 2
+adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity
+sleep 14
+adb shell screencap -p /sdcard/s8.png && adb pull /sdcard/s8.png out/s8.png
+adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez open_settings true
+sleep 5
+adb shell screencap -p /sdcard/s9.png && adb pull /sdcard/s9.png out/s9.png
+adb shell cmd uimode night no || true
 adb logcat -d -s DSWebAPI:V AndroidRuntime:E chromium:E > out/log.txt || true
 adb shell am force-stop com.hiweny.aichat || true
