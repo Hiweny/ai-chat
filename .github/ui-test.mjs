@@ -948,6 +948,45 @@ await page.waitForTimeout(2000);
 const afterEmpty = await page.evaluate(() => document.querySelectorAll('.msg-row.assistant').length);
 ok('空对话不主动开口', afterEmpty === beforeEmpty, `${beforeEmpty}->${afterEmpty}`);
 
+// ---------- 6.13 APK 模式（注入 AIChatNative 桩） ----------
+{
+    const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, locale: 'zh-CN' });
+    await ctx2.addInitScript(() => {
+        window.__navCalls = [];
+        window.AIChatNative = {
+            setNavVisible(v) { window.__navCalls.push(!!v); },
+            isForeground() { return true; },
+            notify() { },
+            toast() { },
+            apiConfig() { return JSON.stringify({ base: 'http://127.0.0.1:8787/v1', key: 'sk-deepseek', host: 'http://127.0.0.1:8787' }); },
+            env() { return '{}'; },
+            requestNotifyPermission() { },
+            keepAwake() { },
+        };
+    });
+    const p2 = await ctx2.newPage();
+    await p2.goto(BASE, { waitUntil: 'networkidle' });
+    await p2.waitForTimeout(700);
+    ok('APK：默认停在消息列表页', await p2.evaluate(() => document.body.classList.contains('is-app') && document.body.classList.contains('list-mode')));
+    ok('APK：列表页有标题/搜索/新建', await p2.evaluate(() => !!document.querySelector('.lp-title') && !!document.getElementById('lp-search-input') && !!document.getElementById('lp-new-chat')));
+    await p2.click('#lp-new-chat');
+    await p2.waitForTimeout(500);
+    ok('APK：新建对话进入全屏对话页', await p2.evaluate(() => !document.body.classList.contains('list-mode')));
+    ok('APK：进入对话隐藏底部导航', await p2.evaluate(() => window.__navCalls.includes(false)));
+    ok('APK：自动注入本机网页 API 提供商', await p2.evaluate(() => {
+        const sel = document.querySelector('#set-provider');
+        return !!sel && [...sel.options].some(o => /本机网页 API/.test(o.textContent || ''));
+    }));
+    await p2.evaluate(() => window.__aichatBack());
+    await p2.waitForTimeout(400);
+    ok('APK：返回键回到列表页', await p2.evaluate(() => document.body.classList.contains('list-mode')));
+    ok('APK：回到列表恢复导航', await p2.evaluate(() => window.__navCalls[window.__navCalls.length - 1] === true));
+    await p2.evaluate(() => window.__aichatNewChat());
+    await p2.waitForTimeout(300);
+    ok('APK：__aichatNewChat 可直接开新对话', await p2.evaluate(() => !document.body.classList.contains('list-mode')));
+    await ctx2.close();
+}
+
 // ---------- 7. 报错汇总 ----------
 const realErrors = errors.filter(e => !/favicon|net::ERR|Failed to load resource/i.test(e));
 ok('无 JS 运行时错误', realErrors.length === 0, realErrors.slice(0, 3).join(' | '));

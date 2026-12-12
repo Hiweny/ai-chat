@@ -4414,6 +4414,11 @@ ${chunkText}
             if (b) b.scrollTop = 0;
         };
         window.__aichatMetrics = function () { if (IS_APP) renderListPage(); };
+        window.__aichatNewChat = function () {
+            createConversation(null, true);
+            hideListPage();
+            renderListPage();
+        };
 
         // 模式切换
         $('#mode-btn').addEventListener('click', toggleMode);

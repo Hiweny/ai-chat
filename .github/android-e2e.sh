@@ -34,8 +34,8 @@ adb shell screencap -p /sdcard/s4.png && adb pull /sdcard/s4.png out/s4.png
 # 新建对话（列表页右上角 +）→ 验证进入全屏对话页时导航隐藏
 adb shell input tap $X1 $Y
 sleep 2
-adb shell input tap 866 156
-sleep 6
+adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez new_chat true
+sleep 7
 adb shell screencap -p /sdcard/s5.png && adb pull /sdcard/s5.png out/s5.png
 # 点输入框：看键盘弹起时输入区是否顺畅上浮
 adb shell input tap 540 $((H-260))

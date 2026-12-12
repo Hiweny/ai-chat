@@ -3,13 +3,7 @@ name: Build AIChat APK
 on:
   push:
     branches: [main]
-    paths:
-      - 'android/**'
-      - '.github/android-e2e.sh'
-      - 'index.html'
-      - 'css/**'
-      - 'js/**'
-      - '.github/workflows/android.yml'
+    tags: ['apk-v*']
   workflow_dispatch:
 
 permissions:

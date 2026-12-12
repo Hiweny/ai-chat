@@ -111,6 +111,7 @@ public class ShellActivity extends Activity {
             ChatHost.ensure(this);
             handler.post(attachWebRunnable);
         }, 500);
+        handleIntentExtras();
     }
 
     private final Runnable attachWebRunnable = new Runnable() {
@@ -161,6 +162,26 @@ public class ShellActivity extends Activity {
             buildUi();
             handler.post(attachWebRunnable);
             applyDeepSeekInsets();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntentExtras();
+    }
+
+    /** 支持从桌面快捷方式/intent 直接新建对话。 */
+    private void handleIntentExtras() {
+        Intent i = getIntent();
+        if (i == null) return;
+        if (i.getBooleanExtra("new_chat", false)) {
+            i.removeExtra("new_chat");
+            handler.postDelayed(() -> {
+                WebView w = ChatHost.get();
+                if (w != null) w.evaluateJavascript("(function(){try{window.__aichatNewChat&&window.__aichatNewChat()}catch(e){}})()", null);
+            }, 1600);
         }
     }
 
