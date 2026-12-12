@@ -154,6 +154,16 @@ public final class ChatHost {
                         if (a instanceof ShellActivity) return ((ShellActivity) a).showFileChooser(cb, params);
                         return false;
                     }
+                    // WebView 默认不弹 confirm/prompt，会导致「删除对话」这类确认操作点了没反应
+                    @Override public boolean onJsAlert(WebView v, String url, String message, final android.webkit.JsResult result) {
+                        jsDialog(message, null, result, null, 0); return true;
+                    }
+                    @Override public boolean onJsConfirm(WebView v, String url, String message, final android.webkit.JsResult result) {
+                        jsDialog(message, null, result, null, 1); return true;
+                    }
+                    @Override public boolean onJsPrompt(WebView v, String url, String message, String defaultValue, final android.webkit.JsPromptResult result) {
+                        jsDialog(message, defaultValue, null, result, 2); return true;
+                    }
                 });
                 sWeb = wv;
                 markNotReady();
@@ -187,6 +197,46 @@ public final class ChatHost {
             if (a != null) a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Throwable ignored) {}
         return true;
+    }
+
+    /** 用 App 自己的深浅色弹原生对话框，替代 WebView 默认不实现的 alert/confirm/prompt。 */
+    private static void jsDialog(final String message, final String defaultValue,
+                                 final android.webkit.JsResult result,
+                                 final android.webkit.JsPromptResult prompt, final int type) {
+        runOnMain(() -> {
+            try {
+                Activity a = sActivity;
+                if (a == null || a.isFinishing()) {
+                    if (prompt != null) prompt.cancel(); else if (result != null) result.cancel();
+                    return;
+                }
+                Theme th = Theme.of(a);
+                android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(a,
+                        th.dark ? android.R.style.Theme_Material_Dialog_Alert
+                                : android.R.style.Theme_Material_Light_Dialog_Alert);
+                b.setMessage(message);
+                final android.widget.EditText input = (type == 2) ? new android.widget.EditText(a) : null;
+                if (input != null) {
+                    input.setText(defaultValue == null ? "" : defaultValue);
+                    input.setSingleLine(false);
+                    b.setView(input);
+                }
+                b.setPositiveButton(android.R.string.ok, (d, w) -> {
+                    if (prompt != null) prompt.confirm(input != null ? input.getText().toString() : "");
+                    else if (result != null) result.confirm();
+                });
+                if (type != 0) {
+                    b.setNegativeButton(android.R.string.cancel, (d, w) -> {
+                        if (prompt != null) prompt.cancel(); else if (result != null) result.cancel();
+                    });
+                }
+                b.setOnCancelListener(d -> { if (prompt != null) prompt.cancel(); else if (result != null) result.cancel(); });
+                b.show();
+            } catch (Throwable t) {
+                Util.log("JS 对话框失败: " + t.getMessage());
+                if (prompt != null) prompt.cancel(); else if (result != null) result.cancel();
+            }
+        });
     }
 
     /** 把 WebView 挂进界面容器。 */

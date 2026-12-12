@@ -11,6 +11,11 @@ final class Theme {
     /** 网页里手动选的主题会覆盖系统值（null = 跟随系统）。 */
     static volatile Boolean forceDark = null;
 
+    /** 系统真实的深浅（不看 forceDark），用来告诉网页「跟随系统」该取哪个值。 */
+    static boolean systemDark(Context ctx) {
+        return (ctx.getResources().getConfiguration().uiMode & 48) == 32;
+    }
+
     static Theme of(Context ctx) {
         boolean dark;
         if (forceDark != null) dark = forceDark;

@@ -71,8 +71,15 @@ public class ApiService extends Service {
         if (!Util.prefs(ctx).getBoolean("api_active", false)) return;   // 不用本机 API 就不起服务
         sCtx = ctx.getApplicationContext();
         Intent i = new Intent(ctx, ApiService.class).setAction(ACTION_START);
-        if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
-        else ctx.startService(i);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
+            else ctx.startService(i);
+        } catch (Throwable t) {
+            // Android 12+ 在后台启动前台服务会被拒，别让整个 App 崩掉
+            Util.log("启动服务失败（前台服务限制）: " + t.getMessage());
+            try { ctx.startService(i); }
+            catch (Throwable t2) { Util.log("启动服务失败: " + t2.getMessage()); }
+        }
     }
 
     public static void stop(Context ctx) {
@@ -108,7 +115,8 @@ public class ApiService extends Service {
         Context ctx = (s != null) ? s : (sCtx != null ? sCtx : fallbackCtx);
         if (ctx == null) return;
         boolean cur = Util.prefs(ctx).getBoolean("api_active", false);
-        if (cur == on) return;
+        // 状态要和实际情况一致：prefs 说开着但服务已经没了，仍然要重新拉起
+        if (cur == on && (on ? s != null : s == null)) return;
         Util.prefs(ctx).edit().putBoolean("api_active", on).apply();
         if (on) {
             if (s == null) { start(ctx); return; }

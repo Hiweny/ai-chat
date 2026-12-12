@@ -62,6 +62,7 @@ public class ShellActivity extends Activity {
     private WebView msgWeb;
     private ScrollView controlScroll;
     private LinearLayout webPanel;
+    private int lastTop = -1, lastBottom = -1, lastIme = -1;
     private FrameLayout webContainer;
     private TextView webTip;
     private View controlPanel;
@@ -111,7 +112,7 @@ public class ShellActivity extends Activity {
         // 等服务把 HTTP 起起来再加载前端（同源），避免一上来就连不上
         handler.postDelayed(() -> {
             ChatHost.setActivity(this);
-            ChatHost.setDark(theme.dark);
+            ChatHost.setDark(Theme.systemDark(this));   // 网页只吃「系统深浅」，自己再按 跟随系统/浅/深 解析
             ChatHost.ensure(this);
             handler.post(attachWebRunnable);
         }, 500);
@@ -162,7 +163,7 @@ public class ShellActivity extends Activity {
         if (nowDark != theme.dark) {
             theme = Theme.of(this);
             WebHost.setDark(theme.dark);
-            if (Theme.forceDark == null) ChatHost.setDark(theme.dark);   // 跟随系统时才同步系统色
+            ChatHost.setDark(Theme.systemDark(this));
             applyBarIcons();
             buildUi();
             handler.post(attachWebRunnable);
@@ -188,6 +189,11 @@ public class ShellActivity extends Activity {
         if (i.getBooleanExtra("open_settings", false)) {
             i.removeExtra("open_settings");
             ChatHost.runJsWhenReady("(function(){try{window.__aichatOpenSettings&&window.__aichatOpenSettings()}catch(e){}})()");
+        }
+        final String e2eJs = i.getStringExtra("js");
+        if (e2eJs != null && !e2eJs.isEmpty()) {
+            i.removeExtra("js");
+            ChatHost.runJsWhenReady(e2eJs);
         }
         final String convId = i.getStringExtra("conv_id");
         if (convId != null && !convId.isEmpty()) {
@@ -334,6 +340,8 @@ public class ShellActivity extends Activity {
     private void applyWindowInsets() {
         if (rootView == null) return;
         final int[] last = new int[2];
+        // 上一次的 inset 值，重复分发时直接跳过，减少 WebView 重排
+        lastTop = -1; lastBottom = -1; lastIme = -1;
         rootView.setOnApplyWindowInsetsListener((v, insets) -> {
             int top, bottom, ime = 0;
             if (Build.VERSION.SDK_INT >= 30) {
@@ -344,6 +352,8 @@ public class ShellActivity extends Activity {
                 top = insets.getSystemWindowInsetTop();
                 bottom = insets.getSystemWindowInsetBottom();
             }
+            if (top == lastTop && bottom == lastBottom && ime == lastIme) return insets;
+            lastTop = top; lastBottom = bottom; lastIme = ime;
             safeTop = top; safeBottom = bottom;
             // 键盘：只在消息页让窗口上抬（DeepSeek 页 resize 会闪，交给页面自己滚）
             int imePad = (currentTab == TAB_MSG) ? Math.max(0, ime) : 0;
@@ -353,16 +363,13 @@ public class ShellActivity extends Activity {
                 controlScroll.setClipToPadding(false);
             }
             if (bottomNav != null) bottomNav.setPadding(dp(8), 0, dp(8), bottom);
-            if (webPanel != null) webPanel.setPadding(0, top, 0, bottom);
+            // 只设一次最终值：先带 bottom 再归零会让 WebView 尺寸在一次分发里变两回（缩放视口下页面会上下跳）
+            if (webPanel != null && (webPanel.getPaddingTop() != top || webPanel.getPaddingBottom() != 0)) {
+                webPanel.setPadding(0, top, 0, 0);
+            }
             if (msgPanel != null) msgPanel.setPadding(0, 0, 0, 0);
             handler.post(() -> {
                 if (bottomNav != null) navBarH = bottomNav.getHeight();
-                if (webPanel != null && (webPanel.getPaddingTop() != safeTop || webPanel.getPaddingBottom() != 0)) {
-                    webPanel.setPadding(0, safeTop, 0, 0);
-                }
-                if (controlScroll != null) {
-                    controlScroll.setPadding(dp(14), safeTop + dp(12), dp(14), dp(16));
-                }
                 pushMetricsToWeb();
             });
             return insets;
@@ -591,7 +598,7 @@ public class ShellActivity extends Activity {
             buildUi();
             handler.post(attachWebRunnable);
             if (currentTab == TAB_WEB) WebHost.setDark(theme.dark);
-            ChatHost.setDark(theme.dark);
+            ChatHost.setDark(Theme.systemDark(this));   // 网页只吃「系统深浅」，自己再按 跟随系统/浅/深 解析
         });
     }
 

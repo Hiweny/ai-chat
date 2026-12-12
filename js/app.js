@@ -1551,6 +1551,7 @@ Example structure:
         const fg = appForeground();
         if (!inThis || !fg) {
             conv.unread = true;
+            try { saveAll(); } catch (e) { }
             if (typeof renderChatList === 'function') renderChatList();
             if (typeof renderListPage === 'function') renderListPage();
             if (!fg) pushNotify(conv, msg);
@@ -2530,22 +2531,9 @@ Example structure:
 
     async function playIdleMessages(text) {
         if (isGenerating) return;
+        if (!isWaifuMode()) return;          // 主动消息只在 waifu 模式的对话里，普通对话不插话
         const convId = activeConvId;
         if (!convId || !conversations[convId]) return;
-
-        // 普通模式：一条消息就够了，不播 waifu 多气泡
-        if (!isWaifuMode()) {
-            const body = filterAd(text).replace(/@@[\s\S]*?@@/g, ' ').replace(/\s+/g, ' ').trim();
-            if (!body) return;
-            const watching0 = appForeground() && !document.body.classList.contains('list-mode');
-            turnConvId = convId;
-            const m = { role: 'assistant', content: body.slice(0, 4000), timestamp: Date.now(), id: uid(), idle: true };
-            pushToTurnConv(m);
-            if (watching0) { try { renderMessage(m, true); scrollToBottom(); } catch (e) { } }
-            saveAll();
-            return;
-        }
-
         const parts = splitWaifuMessages(filterAd(text))
             .map(p => filterAd(extractGenimg(p).text))
             .filter(t => t && t.trim());
@@ -2633,8 +2621,8 @@ Example structure:
         const c = activeConvId ? conversations[activeConvId] : null;
         if (!c) return null;
         const ms = Array.isArray(c.messages) ? c.messages : [];
+        if (!isWaifuMode()) return null;                     // 只在 waifu 模式的对话里主动
         if (!ms.some(m => m.role === 'user')) return null;   // 用户从没说过话的对话不主动
-        if (c.mode === 'vision') return null;                // 识图专用对话不主动
         return c;
     }
 
@@ -3267,7 +3255,7 @@ ${chunkText}
             waifu.interrupted = true;   // 让正在逐条播放的回复停下来，别串到新对话
             if (abortController) abortController.abort();
         }
-        if (activeConvId === id) { closeSidebar(); hideListPage(); return; }
+        if (activeConvId === id) { closeSidebar(); hideListPage(); clearUnread(id); return; }
         // 待发图片属于上一条对话，切走就清掉，避免串到别的对话里
         if (pendingImages.length) { pendingImages.splice(0); renderAttachPreview(); }
         stopIdle();
@@ -4399,7 +4387,8 @@ ${chunkText}
         if (document.body) document.body.classList.toggle('dark', scheme === 'dark');
         if (IS_APP) {
             try {
-                if (window.AIChatNative.setTheme) window.AIChatNative.setTheme(scheme);
+                const pref = settings.colorScheme || 'auto';
+                if (window.AIChatNative.setTheme) window.AIChatNative.setTheme(pref);
                 else window.AIChatNative.setDark(scheme === 'dark');
             } catch (e) { }
         }
