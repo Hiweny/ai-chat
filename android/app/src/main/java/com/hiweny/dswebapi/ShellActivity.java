@@ -294,6 +294,10 @@ public class ShellActivity extends Activity {
             if (msgPanel != null) msgPanel.setPadding(0, 0, 0, 0);
             handler.post(() -> {
                 if (bottomNav != null) navBarH = bottomNav.getHeight();
+                if (controlScroll != null) {
+                    int pad = dp(12) + (navHidden ? 0 : (navBarH > 0 ? navBarH : dp(84)));
+                    controlScroll.setPadding(dp(14), safeTop + dp(12), dp(14), pad);
+                }
                 pushMetricsToWeb();
             });
             return insets;

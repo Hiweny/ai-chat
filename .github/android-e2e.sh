@@ -31,5 +31,11 @@ adb shell screencap -p /sdcard/s3.png && adb pull /sdcard/s3.png out/s3.png
 adb shell input tap $X1 $Y
 sleep 3
 adb shell screencap -p /sdcard/s4.png && adb pull /sdcard/s4.png out/s4.png
+# 新建对话（列表页右上角 +）→ 验证进入全屏对话页时导航隐藏
+adb shell input tap $X1 $Y
+sleep 2
+adb shell input tap 930 170
+sleep 6
+adb shell screencap -p /sdcard/s5.png && adb pull /sdcard/s5.png out/s5.png
 adb logcat -d -s DSWebAPI:V AndroidRuntime:E chromium:E > out/log.txt || true
 adb shell am force-stop com.hiweny.aichat || true
