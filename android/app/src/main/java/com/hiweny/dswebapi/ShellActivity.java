@@ -183,26 +183,17 @@ public class ShellActivity extends Activity {
         if (i == null) return;
         if (i.getBooleanExtra("new_chat", false)) {
             i.removeExtra("new_chat");
-            handler.postDelayed(() -> {
-                WebView w = ChatHost.get();
-                if (w != null) w.evaluateJavascript("(function(){try{window.__aichatNewChat&&window.__aichatNewChat()}catch(e){}})()", null);
-            }, 1600);
+            ChatHost.runJsWhenReady("(function(){try{window.__aichatNewChat&&window.__aichatNewChat()}catch(e){}})()");
         }
         if (i.getBooleanExtra("open_settings", false)) {
             i.removeExtra("open_settings");
-            handler.postDelayed(() -> {
-                WebView w = ChatHost.get();
-                if (w != null) w.evaluateJavascript("(function(){try{window.__aichatOpenSettings&&window.__aichatOpenSettings()}catch(e){}})()", null);
-            }, 1800);
+            ChatHost.runJsWhenReady("(function(){try{window.__aichatOpenSettings&&window.__aichatOpenSettings()}catch(e){}})()");
         }
         final String convId = i.getStringExtra("conv_id");
         if (convId != null && !convId.isEmpty()) {
             i.removeExtra("conv_id");
             switchTab(TAB_MSG);
-            handler.postDelayed(() -> {
-                WebView w = ChatHost.get();
-                if (w != null) w.evaluateJavascript("(function(){try{window.__aichatOpenConv&&window.__aichatOpenConv('" + convId.replace("'", "") + "')}catch(e){}})()", null);
-            }, 900);
+            ChatHost.runJsWhenReady("(function(){try{window.__aichatOpenConv&&window.__aichatOpenConv('" + convId.replace("'", "") + "')}catch(e){}})()");
         }
         final String sendText = i.getStringExtra("send_text");
         if (sendText != null && !sendText.isEmpty()) {

@@ -136,6 +136,7 @@ public final class ChatHost {
                     @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { return handleUrl(url); }
                     @Override public void onPageFinished(WebView v, String url) {
                         sLoaded = true;
+                        MAIN.postDelayed(ChatHost::markReady, 600);   // 兜底：即使 JS 没回传也放行
                         MAIN.postDelayed(ChatHost::pushMetrics, 120);
                         MAIN.postDelayed(ChatHost::applyDark, 200);
                     }
@@ -155,6 +156,7 @@ public final class ChatHost {
                     }
                 });
                 sWeb = wv;
+                markNotReady();
                 wv.loadUrl(localUrl(appCtx));
                 startTicker();
                 Util.log("AIChat WebView 已创建");
@@ -237,6 +239,40 @@ public final class ChatHost {
         }
     };
 
+    /* ---------- 页面就绪队列：冷启动时也能收到通知/转发的指令 ---------- */
+    private static final java.util.ArrayDeque<String> sPendingJs = new java.util.ArrayDeque<>();
+    private static volatile boolean sJsReady = false;
+
+    public static void evalJs(String js) {
+        final WebView w = sWeb;
+        if (w == null || js == null) return;
+        runOnMain(() -> {
+            try { w.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+        });
+    }
+
+    /** 页面还没初始化完时先排队，JS 调 jsReady 后统一投递（避免通知点进来落空）。 */
+    public static void runJsWhenReady(String js) {
+        if (js == null) return;
+        synchronized (sPendingJs) {
+            if (!sJsReady || sWeb == null) {
+                if (sPendingJs.size() > 30) sPendingJs.pollFirst();
+                sPendingJs.addLast(js);
+                return;
+            }
+        }
+        evalJs(js);
+    }
+
+    private static void markReady() {
+        sJsReady = true;
+        java.util.ArrayList<String> list = new java.util.ArrayList<>();
+        synchronized (sPendingJs) { while (!sPendingJs.isEmpty()) list.add(sPendingJs.pollFirst()); }
+        for (String js : list) evalJs(js);
+    }
+
+    private static void markNotReady() { sJsReady = false; }
+
     /** 由宿主进程自己驱动心跳（服务没开时也能跑）。 */
     public static void startTicker() {
         TICK_H.removeCallbacks(TICK_R);
@@ -317,6 +353,10 @@ public final class ChatHost {
         public void setApiEnabled(boolean on) {
             try { ApiService.setApiActive(sAppCtx, on); } catch (Throwable t) { Util.log("setApiEnabled 失败: " + t.getMessage()); }
         }
+
+        /** 前端初始化完成（含会话数据读盘），放行排队中的跳转指令。 */
+        @android.webkit.JavascriptInterface
+        public void jsReady() { markReady(); }
 
         /** 网页里切换浅色/深色时，原生导航与控制面板一起跟随。 */
         @android.webkit.JavascriptInterface

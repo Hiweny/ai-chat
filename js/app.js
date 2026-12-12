@@ -2528,7 +2528,38 @@ Example structure:
 
     async function playIdleMessages(text) {
         if (isGenerating) return;
-        turnConvId = activeConvId;
+        const convId = activeConvId;
+        if (!convId || !conversations[convId]) return;
+
+        // 普通模式：一条消息就够了，不播 waifu 多气泡
+        if (!isWaifuMode()) {
+            const body = filterAd(text).replace(/@@[\s\S]*?@@/g, ' ').replace(/\s+/g, ' ').trim();
+            if (!body) return;
+            const watching0 = appForeground() && !document.body.classList.contains('list-mode');
+            turnConvId = convId;
+            const m = { role: 'assistant', content: body.slice(0, 4000), timestamp: Date.now(), id: uid(), idle: true };
+            pushToTurnConv(m);
+            if (watching0) { try { renderMessage(m, true); scrollToBottom(); } catch (e) { } }
+            saveAll();
+            return;
+        }
+
+        const parts = splitWaifuMessages(filterAd(text))
+            .map(p => filterAd(extractGenimg(p).text))
+            .filter(t => t && t.trim());
+        if (!parts.length) return;
+
+        // 不在前台、或在列表页：绝不依赖动画/定时器，直接把消息落库（否则后台节流会让消息丢失）
+        const watching = appForeground() && !document.body.classList.contains('list-mode');
+        if (!watching) {
+            const ts = Date.now();
+            turnConvId = convId;
+            parts.forEach(t => pushToTurnConv({ role: 'assistant', content: t, timestamp: ts, id: uid(), idle: true }));
+            saveAll();
+            return;
+        }
+
+        turnConvId = convId;
         isGenerating = true;
         abortController = null;
         updateInputState();
@@ -2538,7 +2569,6 @@ Example structure:
             isGenerating = false;
             updateInputState();
         }
-        notifyIdle(text);
         saveAll();
     }
 
@@ -2598,9 +2628,10 @@ Example structure:
 
     function longIdleActiveConv() {
         const c = activeConvId ? conversations[activeConvId] : null;
-        if (!c || !isWaifuMode()) return null;
+        if (!c) return null;
         const ms = Array.isArray(c.messages) ? c.messages : [];
         if (!ms.some(m => m.role === 'user')) return null;   // 用户从没说过话的对话不主动
+        if (c.mode === 'vision') return null;                // 识图专用对话不主动
         return c;
     }
 
@@ -2613,23 +2644,33 @@ Example structure:
         if (longIdle.idx >= longIdle.slots.length) return;
         if (now < longIdle.slots[longIdle.idx]) return;
         if (longIdleSilent(new Date())) return;
-        longIdle.idx++;
-        // 刚聊过就别打扰（90 分钟以内）
+
         const conv = longIdleActiveConv();
         const lastUser = [...conv.messages].reverse().find(m => m.role === 'user');
-        const gap = now - (lastUser.timestamp || 0);
-        if (gap < 90 * 60000) return;
-        if (isGenerating || sendBusy || idle.running) return;
+        const gap = now - ((lastUser && lastUser.timestamp) || 0);
+        // 刚聊过就顺延这次机会（不消耗当天配额）
+        if (gap < 90 * 60000) {
+            const until = Math.min(now + 15 * 60000, ((lastUser && lastUser.timestamp) || 0) + 90 * 60000);
+            longIdle.slots[longIdle.idx] = Math.max(now + 60000, until);
+            saveLongIdle();
+            return;
+        }
+        // 正在生成时也顺延，不消耗
+        if (isGenerating || sendBusy || idle.running) {
+            longIdle.slots[longIdle.idx] = now + 5 * 60000;
+            saveLongIdle();
+            return;
+        }
 
-        // 概率衰减：上次主动后用户没回，就越发克制
-        const lastAiAfterUser = (() => {
-            const arr = conv.messages;
-            for (let i = arr.length - 1; i >= 0; i--) if (arr[i].role === 'user') return false;
-            return arr.length > 0;
-        })();
-        if (lastAiAfterUser) longIdle.penalty = Math.max(0.15, longIdle.penalty * 0.6);
+        // 概率衰减：上一句就是自己说的（用户没回），越往后越克制
+        const arr = conv.messages;
+        const last = arr[arr.length - 1];
+        const lastAiAfterUser = !!(last && last.role === 'assistant');
+        if (lastAiAfterUser) longIdle.penalty = Math.max(0.5, longIdle.penalty * 0.8);
         else longIdle.penalty = 1;
-        const p = Math.max(0.12, 0.8 * longIdle.penalty);
+        const p = Math.max(0.45, 0.9 * longIdle.penalty);
+        longIdle.idx++;              // 抽过签就算用掉这次，避免每分钟反复抽
+        saveLongIdle();
         if (Math.random() > p) return;
 
         longIdle.running = true;
@@ -4669,13 +4710,12 @@ ${chunkText}
         window.__aichatOpenConv = function (id) {
             try {
                 if (!id) return;
-                if (!conversations[id]) {
-                    // 会话可能还没从 IndexedDB 加载完，稍后重试一次
-                    setTimeout(() => { if (conversations[id]) { switchConversation(id); hideListPage(); } }, 500);
-                    return;
-                }
-                switchConversation(id);
-                hideListPage();
+                const tries = [0, 300, 700, 1200, 1800, 2500, 3500, 5000, 7000, 9000, 12000];
+                tries.forEach(d => setTimeout(() => {
+                    try {
+                        if (conversations[id]) { switchConversation(id); hideListPage(); }
+                    } catch (e) { }
+                }, d));
             } catch (e) { }
         };
         window.__aichatNewChat = function () {
@@ -5144,6 +5184,11 @@ ${chunkText}
         }
         updateChatTitle();
         renderChatList();
+
+        // 告诉原生：会话数据已就绪，可以执行排队的跳转指令了
+        try { if (IS_APP && window.AIChatNative && window.AIChatNative.jsReady) window.AIChatNative.jsReady(); } catch (e) { }
+        // 首次启动主动申请一次通知权限（已授权时系统不会重复打扰）
+        try { if (IS_APP && window.AIChatNative && window.AIChatNative.requestNotifyPermission) window.AIChatNative.requestNotifyPermission(); } catch (e) { }
     }
 
     if (document.readyState === 'loading') {
