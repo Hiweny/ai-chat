@@ -1556,6 +1556,30 @@ Example structure:
         if (typeof renderListPage === 'function') renderListPage();
     }
 
+    /** 只有当前用「本机网页 API」时才让原生保持 DeepSeek 引擎运行，否则释放。 */
+    function syncApiEngine() {
+        if (!IS_APP) return;
+        try {
+            const p = currentProvider();
+            const on = !!(p && p.id === 'local');
+            if (window.AIChatNative && window.AIChatNative.setApiEnabled) window.AIChatNative.setApiEnabled(on);
+        } catch (e) { }
+    }
+
+    function applyEnterHint() {
+        const el = document.getElementById('chat-input');
+        if (!el) return;
+        el.setAttribute('enterkeyhint', settings.enterToSend === false ? 'enter' : 'send');
+    }
+
+    function refreshEnterHint() {
+        const el = document.getElementById('enter-hint');
+        if (!el) return;
+        el.textContent = settings.enterToSend === false
+            ? '当前：回车换行，点右侧按钮发送。'
+            : '当前：回车直接发送（Shift+回车换行）。';
+    }
+
     function renderSystemMessage(text, skipScroll = false) {
         hideWelcome();
         const row = document.createElement('div');
@@ -4491,29 +4515,6 @@ ${chunkText}
         if (document.body) document.body.classList.toggle('dark', !!dark);
     };
 
-    /** 只有当前用「本机网页 API」时才让原生保持 DeepSeek 引擎运行，否则释放。 */
-    function syncApiEngine() {
-        if (!IS_APP) return;
-        try {
-            const p = currentProvider();
-            const on = !!(p && p.id === 'local');
-            if (window.AIChatNative && window.AIChatNative.setApiEnabled) window.AIChatNative.setApiEnabled(on);
-        } catch (e) { }
-    }
-
-    function applyEnterHint() {
-        const el = document.getElementById('chat-input');
-        if (!el) return;
-        el.setAttribute('enterkeyhint', settings.enterToSend === false ? 'enter' : 'send');
-    }
-
-    function refreshEnterHint() {
-        const el = document.getElementById('enter-hint');
-        if (!el) return;
-        el.textContent = settings.enterToSend === false
-            ? '当前：回车换行，点右侧按钮发送。'
-            : '当前：回车直接发送（Shift+回车换行）。';
-    }
         window.__aichatNewChat = function () {
             createConversation(null, true);
             hideListPage();
