@@ -55,7 +55,9 @@ sleep 2
 adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez open_settings true
 sleep 5
 adb shell screencap -p /sdcard/s7.png && adb pull /sdcard/s7.png out/s7.png
-# 连开 6 个对话，验证列表在多条时的布局与滚动
+# 先关掉设置面板，再连开 6 个对话，验证列表在多条时的布局与滚动
+adb shell input keyevent 4
+sleep 2
 for i in 1 2 3 4 5 6; do
   adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez new_chat true
   sleep 1
