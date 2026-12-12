@@ -4352,7 +4352,10 @@ ${chunkText}
         // body.dark 与 data-theme 必须一致，否则会出现“背景浅、气泡深”的半深色
         if (document.body) document.body.classList.toggle('dark', scheme === 'dark');
         if (IS_APP) {
-            try { window.AIChatNative.setDark(scheme === 'dark'); } catch (e) { }
+            try {
+                if (window.AIChatNative.setTheme) window.AIChatNative.setTheme(scheme);
+                else window.AIChatNative.setDark(scheme === 'dark');
+            } catch (e) { }
         }
     }
 

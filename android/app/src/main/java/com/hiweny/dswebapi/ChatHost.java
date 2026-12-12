@@ -320,9 +320,12 @@ public final class ChatHost {
 
         /** 网页里切换浅色/深色时，原生导航与控制面板一起跟随。 */
         @android.webkit.JavascriptInterface
-        public void setDark(boolean dark) {
+        public void setDark(boolean dark) { setTheme(dark ? "dark" : "light"); }
+
+        @android.webkit.JavascriptInterface
+        public void setTheme(String scheme) {
             Activity a = sActivity;
-            if (a instanceof ShellActivity) ((ShellActivity) a).setDarkFromWeb(dark);
+            if (a instanceof ShellActivity) ((ShellActivity) a).setThemeFromWeb(scheme);
         }
 
         @android.webkit.JavascriptInterface

@@ -162,7 +162,7 @@ public class ShellActivity extends Activity {
         if (nowDark != theme.dark) {
             theme = Theme.of(this);
             WebHost.setDark(theme.dark);
-            ChatHost.setDark(theme.dark);
+            if (Theme.forceDark == null) ChatHost.setDark(theme.dark);   // 跟随系统时才同步系统色
             applyBarIcons();
             buildUi();
             handler.post(attachWebRunnable);
@@ -578,16 +578,29 @@ public class ShellActivity extends Activity {
 
     /* ================= 与网页的桥（实现搬到 ChatHost，这里只保留壳侧接口） ================= */
 
-    /** 网页里切换主题后，原生一起换色。 */
+    /** 网页里切换主题后，原生一起换色（auto=跟随系统，交给 forceDark 置空）。 */
+    public void setThemeFromWeb(final String scheme) {
+        Boolean fd = "dark".equals(scheme) ? Boolean.TRUE : ("light".equals(scheme) ? Boolean.FALSE : null);
+        boolean same = (Theme.forceDark == null && fd == null) || (fd != null && fd.equals(Theme.forceDark));
+        if (same) return;
+        Theme.forceDark = fd;
+        applyThemeToUi();
+    }
+
     public void setDarkFromWeb(final boolean dark) {
         if (Theme.forceDark != null && Theme.forceDark == dark) return;
         Theme.forceDark = dark;
+        applyThemeToUi();
+    }
+
+    private void applyThemeToUi() {
         runOnUiThread(() -> {
             theme = Theme.of(this);
             applyBarIcons();
             buildUi();
             handler.post(attachWebRunnable);
             if (currentTab == TAB_WEB) WebHost.setDark(theme.dark);
+            ChatHost.setDark(theme.dark);
         });
     }
 
