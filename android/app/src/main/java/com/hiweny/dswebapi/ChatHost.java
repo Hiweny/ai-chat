@@ -27,6 +27,7 @@ public final class ChatHost {
     private static volatile boolean sLoaded = false;
     private static volatile boolean sAssetsFallback = false;
     private static volatile int sRetry = 0;
+    private static volatile boolean sDark = false;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private ChatHost() {}
@@ -81,6 +82,7 @@ public final class ChatHost {
                     @Override public void onPageFinished(WebView v, String url) {
                         sLoaded = true;
                         MAIN.postDelayed(ChatHost::pushMetrics, 120);
+                        MAIN.postDelayed(ChatHost::applyDark, 200);
                     }
                     @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                         if (Build.VERSION.SDK_INT >= 23 && r.isForMainFrame()) fallback(appCtx);
@@ -154,6 +156,23 @@ public final class ChatHost {
         });
     }
 
+    public static void setDark(boolean dark) {
+        sDark = dark;
+        applyDark();
+    }
+
+    /** WebView 的 prefers-color-scheme 不一定跟随系统，这里直接把结果告诉页面。 */
+    public static void applyDark() {
+        final WebView w = sWeb;
+        if (w == null) return;
+        final boolean d = sDark;
+        runOnMain(() -> {
+            try {
+                w.evaluateJavascript("(function(){try{window.__aichatTheme&&window.__aichatTheme(" + d + ")}catch(e){}})()", null);
+            } catch (Throwable ignored) {}
+        });
+    }
+
     public static void runOnMain(Runnable r) {
         if (Looper.myLooper() == Looper.getMainLooper()) r.run();
         else MAIN.post(r);
@@ -181,7 +200,7 @@ public final class ChatHost {
         }
         String js = "(function(){try{var r=document.documentElement;"
                 + "r.style.setProperty('--app-safe-top','" + safeTop + "px');"
-                + "r.style.setProperty('--app-safe-bottom','" + (safeBottom + navH) + "px');"
+                + "r.style.setProperty('--app-safe-bottom','" + safeBottom + "px');"
                 + "r.style.setProperty('--app-nav-h','" + navH + "px');"
                 + "if(window.__aichatMetrics)window.__aichatMetrics({safeTop:" + safeTop + ",safeBottom:" + safeBottom + ",navH:" + navH + "});"
                 + "}catch(e){}})();";
@@ -210,11 +229,20 @@ public final class ChatHost {
         public boolean isForeground() { return ShellActivity.sForeground; }
 
         @android.webkit.JavascriptInterface
-        public void notify(String title, String body) {
+        public void notify(String title, String body) { notify(title, body, null); }
+
+        @android.webkit.JavascriptInterface
+        public void notify(String title, String body, String iconUrl) {
             Context c = sActivity;
             if (c == null) return;
             if (ShellActivity.sForeground) return;   // 在前台就不弹通知
-            Notifier.show(c, title, body);
+            Notifier.show(c, title, body, iconUrl);
+        }
+
+        /** 只有选中「本机网页 API」时才保持 DeepSeek 引擎，其余情况释放。 */
+        @android.webkit.JavascriptInterface
+        public void setApiEnabled(boolean on) {
+            try { ApiService.setApiActive(on); } catch (Throwable t) { Util.log("setApiEnabled 失败: " + t.getMessage()); }
         }
 
         @android.webkit.JavascriptInterface

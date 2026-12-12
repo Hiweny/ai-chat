@@ -62,6 +62,7 @@
         autoCompact: true,
         idleEnabled: true,          // 短期主动消息（仅 Waifu 模式 + 当前对话）
         longIdleEnabled: true,      // APK：长期主动消息（每天最多 4 次）
+        enterToSend: true,          // 回车直接发送（关闭则回车换行）
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
         bubbleStyle: 'modern',
         backgroundImage: '',
@@ -1062,6 +1063,8 @@ Example structure:
         if (!scrollBottomBtn) return;
         const near = checkNearBottom();
         if (near) {
+            const d = document.getElementById('new-msg-dot');
+            if (d) d.hidden = true;
             scrollBottomBtn.classList.remove('visible');
             userScrolledUp = false;
         } else {
@@ -1493,6 +1496,64 @@ Example structure:
         messagesContainer.appendChild(row);
         observeGlass(row);
         if (!skipScroll) scrollToBottom();
+        if (msg.role === 'assistant' && animate) markIncoming(turnConvId || activeConvId, msg);
+    }
+
+    // ========== 新消息提示（通知 / 红点） ==========
+    function appForeground() {
+        try {
+            if (IS_APP && window.AIChatNative && window.AIChatNative.isForeground) return !!window.AIChatNative.isForeground();
+        } catch (e) { }
+        return document.visibilityState === 'visible';
+    }
+
+    function notifyTitle(conv) { return (conv && conv.title) ? conv.title : 'AI Chat'; }
+    function notifyBody(msg) {
+        let t = (msg && msg.type === 'image') ? '[图片]' : String((msg && msg.content) || '');
+        t = t.replace(/\|\|\|/g, ' ').replace(/\s+/g, ' ').trim();
+        return (t.slice(0, 90) || '发来一条消息');
+    }
+    function notifyIcon(conv) {
+        const a = (conv && conv.aiAvatar) || (aiProfile && aiProfile.avatar) || '';
+        return /^(https?:|data:image)/i.test(a) ? a : '';
+    }
+
+    function pushNotify(conv, msg) {
+        if (IS_APP) {
+            try { window.AIChatNative.notify(notifyTitle(conv), notifyBody(msg), notifyIcon(conv)); return; } catch (e) { }
+        }
+        try {
+            if (!('Notification' in window) || Notification.permission !== 'granted') return;
+            const n = new Notification(notifyTitle(conv), { body: notifyBody(msg), tag: 'aichat-msg:' + ((conv && conv.id) || ''), icon: notifyIcon(conv) || undefined });
+            n.onclick = () => { try { window.focus(); } catch (e) { } n.close(); };
+        } catch (e) { }
+    }
+
+    function markIncoming(convId, msg) {
+        const conv = convId ? conversations[convId] : null;
+        if (!conv) return;
+        const inThis = (convId === activeConvId);
+        const fg = appForeground();
+        if (!inThis || !fg) {
+            conv.unread = true;
+            if (typeof renderChatList === 'function') renderChatList();
+            if (typeof renderListPage === 'function') renderListPage();
+            if (!fg) pushNotify(conv, msg);
+            return;
+        }
+        if (!isNearBottom) {
+            const dot = document.getElementById('new-msg-dot');
+            if (dot) dot.hidden = false;
+            updateScrollButton();
+        }
+    }
+
+    function clearUnread(convId) {
+        const c = convId ? conversations[convId] : null;
+        if (c && c.unread) { c.unread = false; saveAll(); }
+        const dot = document.getElementById('new-msg-dot');
+        if (dot) dot.hidden = true;
+        if (typeof renderListPage === 'function') renderListPage();
     }
 
     function renderSystemMessage(text, skipScroll = false) {
@@ -3071,6 +3132,7 @@ ${chunkText}
         applyMode();
         closeSidebar();
         hideListPage();
+        clearUnread(id);
     }
 
     function deleteConversation(id) {
@@ -3324,7 +3386,7 @@ ${chunkText}
             const av = conv.aiAvatar
                 ? `<div class="lp-avatar"><img src="${escapeAttr(conv.aiAvatar)}" alt="" loading="lazy" onerror="this.parentElement.style.display='none'"></div>`
                 : '';
-            item.innerHTML = `${av}
+            item.innerHTML = `${conv.unread ? '<span class="lp-badge"></span>' : ''}${av}
                 <div class="lp-body">
                     <div class="lp-row">
                         <span class="lp-name">${escapeHTML(conv.title || '新对话')}</span>
@@ -3855,6 +3917,9 @@ ${chunkText}
         $('#set-autocompact').checked = !!settings.autoCompact;
         $('#set-waifu').checked = isWaifuMode();
         if ($('#set-idle')) $('#set-idle').checked = !!settings.idleEnabled;
+        if ($('#set-enter-send')) $('#set-enter-send').checked = settings.enterToSend !== false;
+        applyEnterHint();
+        refreshEnterHint();
         if ($('#set-longidle')) $('#set-longidle').checked = settings.longIdleEnabled !== false;
         { const li = document.getElementById('longidle-item'); if (li) li.hidden = !IS_APP; refreshLongIdleHint(); }
         if ($('#prompt-idle')) $('#prompt-idle').value = getPrompt('idle');
@@ -4255,6 +4320,7 @@ ${chunkText}
             // 输入法组合输入中按回车是确认候选词，不能当成发送
             if (e.isComposing) return;
             if (e.key === 'Enter' && !e.shiftKey) {
+                if (settings.enterToSend === false) return;   // 回车换行
                 e.preventDefault();
                 sendMessage();
             }
@@ -4377,6 +4443,8 @@ ${chunkText}
                 mb.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); showListPage(); }, true);
             }
             restoreLongIdle();
+            applyEnterHint();
+            syncApiEngine();
             // APK：内置「本机网页 API」提供商（DeepSeek Web API，OpenAI 兼容）
             try {
                 const cfg = JSON.parse((window.AIChatNative.apiConfig && window.AIChatNative.apiConfig()) || '{}');
@@ -4414,6 +4482,38 @@ ${chunkText}
             if (b) b.scrollTop = 0;
         };
         window.__aichatMetrics = function () { if (IS_APP) renderListPage(); };
+
+    // 原生注入系统深浅色（WebView 的 prefers-color-scheme 不一定跟随系统）
+    window.__aichatTheme = function (dark) {
+        const r = document.documentElement;
+        const cur = r.getAttribute('data-theme');
+        if (cur === 'auto' || !cur) r.setAttribute('data-theme', dark ? 'dark' : 'light');
+        if (document.body) document.body.classList.toggle('dark', !!dark);
+    };
+
+    /** 只有当前用「本机网页 API」时才让原生保持 DeepSeek 引擎运行，否则释放。 */
+    function syncApiEngine() {
+        if (!IS_APP) return;
+        try {
+            const p = currentProvider();
+            const on = !!(p && p.id === 'local');
+            if (window.AIChatNative && window.AIChatNative.setApiEnabled) window.AIChatNative.setApiEnabled(on);
+        } catch (e) { }
+    }
+
+    function applyEnterHint() {
+        const el = document.getElementById('chat-input');
+        if (!el) return;
+        el.setAttribute('enterkeyhint', settings.enterToSend === false ? 'enter' : 'send');
+    }
+
+    function refreshEnterHint() {
+        const el = document.getElementById('enter-hint');
+        if (!el) return;
+        el.textContent = settings.enterToSend === false
+            ? '当前：回车换行，点右侧按钮发送。'
+            : '当前：回车直接发送（Shift+回车换行）。';
+    }
         window.__aichatNewChat = function () {
             createConversation(null, true);
             hideListPage();
@@ -4429,6 +4529,14 @@ ${chunkText}
                     try { window.AIChatNative && window.AIChatNative.requestNotifyPermission && window.AIChatNative.requestNotifyPermission(); } catch (e) { }
                 }
                 refreshLongIdleHint();
+                saveAll();
+            });
+        }
+        if ($('#set-enter-send')) {
+            $('#set-enter-send').addEventListener('change', () => {
+                settings.enterToSend = $('#set-enter-send').checked;
+                applyEnterHint();
+                refreshEnterHint();
                 saveAll();
             });
         }
@@ -4453,6 +4561,7 @@ ${chunkText}
             saveAll();
             renderProviderList();
             refreshCtxInputs();
+            syncApiEngine();
             showToast('已切换聊天接口', 'success', 1500);
         });
         $('#provider-add').addEventListener('click', () => openProviderEditor(null));

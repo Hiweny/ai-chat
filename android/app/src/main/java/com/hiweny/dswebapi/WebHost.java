@@ -44,6 +44,7 @@ public final class WebHost {
         @Override public void run() {
             try {
                 if (sWebView != null && sPageLoaded) DeepSeekController.get().probe();
+                try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
             MAIN.postDelayed(this, 45000L);
         }
@@ -84,6 +85,34 @@ public final class WebHost {
                 Util.log("WebView 创建失败: " + t.getMessage());
             }
         });
+    }
+
+    /**
+     * 把 CookieManager 里的登录态「落盘 + 补有效期」。
+     * 官网下发的多是会话 Cookie（没有 Max-Age），WebView 进程一被回收就整份丢掉，
+     * 表现为「杀掉后台再进来又要重新登录」。这里逐条重写为一年有效期并 flush。
+     */
+    public static void persistCookies() {
+        final WebView wv = sWebView;
+        if (wv == null) return;
+        try {
+            final CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            String all = cm.getCookie(DS_URL);
+            if (all != null && !all.isEmpty()) {
+                int n = 0;
+                for (String part : all.split(";")) {
+                    String p = part.trim();
+                    if (p.isEmpty() || p.indexOf('=') <= 0) continue;
+                    cm.setCookie(DS_URL, p + "; Max-Age=31536000; Path=/; Secure");
+                    n++;
+                }
+                if (n > 0) Util.log("Cookie 持久化 " + n + " 条");
+            }
+            cm.flush();
+        } catch (Throwable t) {
+            Util.log("Cookie 持久化失败: " + t.getMessage());
+        }
     }
 
     /** 把官网主题切成跟随系统（DeepSeek 用 localStorage + body.dark / body.light 表达主题）。 */
@@ -217,6 +246,7 @@ public final class WebHost {
                 sLoadSeq++;
                 DeepSeekController.get().injectBridge();
                 MAIN.postDelayed(() -> DeepSeekController.get().probe(), 350L);
+                MAIN.postDelayed(WebHost::persistCookies, 2500L);
                 MAIN.postDelayed(WebHost::applyTheme, 600L);
                 MAIN.postDelayed(WebHost::applyTheme, 1800L);   // React 渲染完可能覆盖 class，补一次
             }

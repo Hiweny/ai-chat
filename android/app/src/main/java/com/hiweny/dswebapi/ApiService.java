@@ -95,6 +95,23 @@ public class ApiService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
+    /** 前端选择「本机网页 API」时才需要 DeepSeek 引擎常驻，其余时候释放，省内存和电。 */
+    public static void setApiActive(boolean on) {
+        ApiService s = sInstance;
+        if (s == null) return;
+        boolean cur = Util.prefs(s).getBoolean("api_active", true);
+        if (cur == on) return;
+        Util.prefs(s).edit().putBoolean("api_active", on).apply();
+        if (on) {
+            Util.log("按需启用网页 API 引擎");
+            try { WebHost.ensure(s, WebHost.loadBridgeJs(s)); } catch (Throwable t) { Util.log("启用失败: " + t.getMessage()); }
+        } else {
+            Util.log("释放网页 API 引擎（当前不用本机接口）");
+            try { WebHost.persistCookies(); WebHost.destroy(); } catch (Throwable ignored) {}
+        }
+        try { s.updateNotification(); } catch (Throwable ignored) {}
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -111,8 +128,10 @@ public class ApiService extends Service {
         KeepAlive.scheduleHeartbeat(this);
 
         // 读取 bridge.js 并确保 WebView 存在（服务侧持有，Activity 关闭后仍运行）
-        String bridgeJs = WebHost.loadBridgeJs(this);
-        WebHost.ensure(this, bridgeJs);
+        if (Util.prefs(this).getBoolean("api_active", true)) {
+            String bridgeJs = WebHost.loadBridgeJs(this);
+            WebHost.ensure(this, bridgeJs);
+        }
 
         startHttp();
         // AIChat 前端宿主（后台常驻）：长期/短期主动消息都靠它定时驱动

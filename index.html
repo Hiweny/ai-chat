@@ -25,7 +25,7 @@
 
     <div id="list-page" aria-label="消息列表">
         <div class="lp-header">
-            <div class="lp-title">消息</div>
+            <div class="lp-title"><span class="lp-star">&#10022;</span><span>AI Chat</span></div>
             <div class="lp-tools">
                 <button id="lp-new-chat" class="btn-icon" title="新建对话" aria-label="新建对话">
                     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -130,6 +130,7 @@
             </div>
 
             <button id="scroll-bottom-btn" class="scroll-bottom-btn" title="回到底部" aria-label="回到底部">
+                <span id="new-msg-dot" class="new-msg-dot" hidden></span>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
 
@@ -419,6 +420,13 @@
                         <input type="checkbox" id="set-waifu">
                         <span>当前对话使用 Waifu 模式（多条消息 / 可连发）</span>
                     </label>
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-enter-send">
+                        <span>回车直接发送 <span class="hint-text">(关闭则回车换行)</span></span>
+                    </label>
+                    <div class="hint-text" id="enter-hint" style="margin-top:5px;line-height:1.55;"></div>
                 </div>
                 <div class="setting-item">
                     <label class="checkbox-label">

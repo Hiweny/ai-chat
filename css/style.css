@@ -3228,7 +3228,7 @@ html[data-style="wechat"] .avatar .avatar-default {
     border-radius: 5px;
 }
 
-/* ================= APK（AIChat 套壳）专用：消息列表页 ================= */
+/* ================= APK（AIChat 套壳）专用 ================= */
 :root {
     --app-safe-top: 0px;
     --app-safe-bottom: 0px;
@@ -3243,40 +3243,54 @@ body.is-app #list-page {
     top: 0; right: 0; bottom: 0; left: 0;
     z-index: 30;
     flex-direction: column;
-    padding-top: calc(var(--app-safe-top) + 8px);
-    padding-bottom: calc(var(--app-nav-h) + 6px);
     box-sizing: border-box;
+    padding-top: var(--app-safe-top);
+    padding-bottom: calc(var(--app-safe-bottom) + var(--app-nav-h));
 }
 body.is-app.list-mode #app { display: none; }
 body.is-app:not(.list-mode) #list-page { display: none; }
 
+/* 列表页头部 */
 .lp-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 18px 2px;
+    padding: 6px 14px 2px;
+    flex: 0 0 auto;
 }
 .lp-title {
-    font-size: 25px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 21px;
     font-weight: 700;
     letter-spacing: .01em;
-    color: var(--text-primary, #1a1b1f);
+    color: var(--text-primary, #2c2c2e);
 }
-.lp-tools { display: flex; align-items: center; gap: 6px; }
+.lp-title .lp-star { color: var(--accent, #2d78dc); font-size: 19px; line-height: 1; }
+.lp-tools { display: flex; align-items: center; gap: 0; }
 
 .lp-search {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 10px 16px 6px;
+    margin: 8px 14px 6px;
     padding: 0 12px;
     height: 38px;
+    flex: 0 0 auto;
     border-radius: 12px;
-    background: var(--glass-input, rgba(255,255,255,.7));
-    border: 1px solid rgba(127,127,127,.16);
-    color: var(--text-secondary, #6b7280);
+    background: var(--bg-input, rgba(255,255,255,.72));
+    border: 1px solid var(--border-color, rgba(127,127,127,.16));
+    color: var(--text-tertiary, #9aa3ad);
     -webkit-backdrop-filter: blur(14px);
     backdrop-filter: blur(14px);
+}
+.lp-search .search-icon {
+    position: static;
+    left: auto;
+    flex: 0 0 auto;
+    color: var(--text-tertiary, #9aa3ad);
+    pointer-events: none;
 }
 .lp-search input {
     flex: 1;
@@ -3284,18 +3298,18 @@ body.is-app:not(.list-mode) #list-page { display: none; }
     border: 0;
     outline: 0;
     background: transparent;
-    color: var(--text-primary, #1a1b1f);
+    color: var(--text-primary, #2c2c2e);
     font-size: 14px;
     font-family: inherit;
 }
-.lp-search input::placeholder { color: var(--text-secondary, #9aa3ad); }
+.lp-search input::placeholder { color: var(--text-tertiary, #9aa3ad); }
 
 .lp-items {
-    flex: 1;
+    flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 4px 8px 12px;
+    padding: 2px 6px 10px;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
 }
@@ -3303,11 +3317,12 @@ body.is-app:not(.list-mode) #list-page { display: none; }
 .lp-item {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 10px 10px;
+    gap: 11px;
+    padding: 9px 8px;
     border-radius: 14px;
     cursor: pointer;
     transition: background .15s ease;
+    position: relative;
 }
 .lp-item:active { background: rgba(127,127,127,.10); }
 .lp-item.active { background: rgba(45,120,220,.09); }
@@ -3329,7 +3344,7 @@ html[data-style="wechat"] .lp-avatar { border-radius: 6px; }
     min-width: 0;
     font-size: 15px;
     font-weight: 600;
-    color: var(--text-primary, #1a1b1f);
+    color: var(--text-primary, #2c2c2e);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3337,32 +3352,103 @@ html[data-style="wechat"] .lp-avatar { border-radius: 6px; }
 .lp-time {
     flex: 0 0 auto;
     font-size: 11.5px;
-    color: var(--text-secondary, #9aa3ad);
+    color: var(--text-tertiary, #9aa3ad);
 }
-.lp-row2 { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+.lp-row2 { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
 .lp-preview {
     flex: 1;
     min-width: 0;
     font-size: 13px;
-    color: var(--text-secondary, #6b7280);
+    color: var(--text-secondary, #6e6e73);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
-.lp-actions { display: flex; gap: 2px; flex: 0 0 auto; opacity: .7; }
-.lp-actions .item-action-btn { width: 28px; height: 26px; }
+.lp-actions { display: flex; gap: 0; flex: 0 0 auto; opacity: .62; }
+.lp-actions .item-action-btn { width: 30px; height: 26px; }
+
+/* 未读红点 */
+.lp-badge {
+    position: absolute;
+    left: 40px;
+    top: 9px;
+    min-width: 9px;
+    height: 9px;
+    border-radius: 9px;
+    background: #ff4d4f;
+    box-shadow: 0 0 0 2px rgba(255,255,255,.85);
+}
+html[data-theme="dark"] .lp-badge { box-shadow: 0 0 0 2px rgba(26,26,30,.9); }
 
 .lp-empty {
-    padding: 60px 20px;
+    padding: 48px 20px;
     text-align: center;
     font-size: 13.5px;
-    color: var(--text-secondary, #9aa3ad);
+    color: var(--text-tertiary, #9aa3ad);
 }
 
-/* APK 下对话页：底部安全区再让出手势条 */
+/* 顶部/底部安全区（对话页） */
+body.is-app #top-bar { padding-top: calc(var(--app-safe-top) + 6px); }
+body.is-app #msg-search-bar { margin-top: 0; }
 body.is-app .input-area {
     padding-bottom: calc(var(--app-safe-bottom) + 8px);
 }
 
+/* 对话内「回到最新消息」提示 */
+.new-msg-pill {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 8px;
+    z-index: 40;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(45,120,220,.94);
+    color: #fff;
+    font-size: 12.5px;
+    box-shadow: 0 8px 22px -8px rgba(15,23,42,.5);
+    cursor: pointer;
+    border: none;
+}
+.new-msg-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #fff; }
+
+/* APK 下设置/编辑改为全屏抽屉 */
+body.is-app .settings-panel,
+body.is-app #edit-panel {
+    top: 0;
+    left: 0;
+    transform: none;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+    border: none;
+    animation: none;
+    box-sizing: border-box;
+    padding-top: var(--app-safe-top);
+    padding-bottom: var(--app-safe-bottom);
+}
+body.is-app .settings-body { padding: 6px 18px 28px; }
+body.is-app .settings-header { padding: 14px 18px 2px; }
+
 /* APK 下顶栏返回按钮 */
 body.is-app #menu-btn { color: var(--text-primary, #1a1b1f); }
+
+/* 深色下列表页/面板的背景兜底 */
+html[data-theme="dark"] body.is-app #list-page { color: var(--text-primary, #f0f0f5); }
+
+/* 新消息红点（回到底部按钮上） */
+.scroll-bottom-btn { position: relative; }
+.new-msg-dot {
+    position: absolute;
+    top: 2px; right: 2px;
+    width: 9px; height: 9px;
+    border-radius: 50%;
+    background: #ff4d4f;
+    box-shadow: 0 0 0 2px rgba(255,255,255,.9);
+}
+html[data-theme="dark"] .new-msg-dot { box-shadow: 0 0 0 2px rgba(26,26,30,.9); }

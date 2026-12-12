@@ -108,6 +108,7 @@ public class ShellActivity extends Activity {
         // 等服务把 HTTP 起起来再加载前端（同源），避免一上来就连不上
         handler.postDelayed(() -> {
             ChatHost.setActivity(this);
+            ChatHost.setDark(theme.dark);
             ChatHost.ensure(this);
             handler.post(attachWebRunnable);
         }, 500);
@@ -158,6 +159,7 @@ public class ShellActivity extends Activity {
         if (nowDark != theme.dark) {
             theme = Theme.of(this);
             WebHost.setDark(theme.dark);
+            ChatHost.setDark(theme.dark);
             applyBarIcons();
             buildUi();
             handler.post(attachWebRunnable);
@@ -297,24 +299,28 @@ public class ShellActivity extends Activity {
         if (rootView == null) return;
         final int[] last = new int[2];
         rootView.setOnApplyWindowInsetsListener((v, insets) -> {
-            int top, bottom;
+            int top, bottom, ime = 0;
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets i = insets.getInsets(android.view.WindowInsets.Type.systemBars());
                 top = i.top; bottom = i.bottom;
+                ime = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
             } else {
                 top = insets.getSystemWindowInsetTop();
                 bottom = insets.getSystemWindowInsetBottom();
             }
             safeTop = top; safeBottom = bottom;
+            // 键盘：整窗上抬，WebView 高度真正缩小，页面里的输入框才会跟着被"撑起来"
+            if (rootView != null) rootView.setPadding(0, 0, 0, Math.max(0, ime));
             if (controlScroll != null) {
                 controlScroll.setPadding(dp(14), top + dp(12), dp(14), dp(12) + (navHidden ? 0 : dp(78)));
                 controlScroll.setClipToPadding(false);
             }
             if (bottomNav != null) bottomNav.setPadding(dp(8), 0, dp(8), bottom);
-            if (webPanel != null) webPanel.setPadding(0, top, 0, 0);
+            if (webPanel != null) webPanel.setPadding(0, top, 0, bottom);
             if (msgPanel != null) msgPanel.setPadding(0, 0, 0, 0);
             handler.post(() -> {
                 if (bottomNav != null) navBarH = bottomNav.getHeight();
+                if (webPanel != null) webPanel.setPadding(0, safeTop, 0, navHidden ? 0 : (navBarH > 0 ? navBarH : dp(84)));
                 if (controlScroll != null) {
                     int pad = dp(12) + (navHidden ? 0 : (navBarH > 0 ? navBarH : dp(84)));
                     controlScroll.setPadding(dp(14), safeTop + dp(12), dp(14), pad);
@@ -522,12 +528,13 @@ public class ShellActivity extends Activity {
                 float ty = hide ? (float) (bottomNav.getHeight() + dp(30)) : 0f;
                 bottomNav.animate().translationY(ty).setDuration(210).start();
             }
+            if (webPanel != null) webPanel.setPadding(0, safeTop, 0, hide ? 0 : (navBarH > 0 ? navBarH : dp(84)));
             ChatHost.pushMetrics();
         });
     }
 
     public int[] webMetrics() {
-        int navH = navHidden ? 0 : (navBarH + safeBottom);
+        int navH = navHidden ? 0 : navBarH;
         return new int[]{safeTop, safeBottom, navH};
     }
 
