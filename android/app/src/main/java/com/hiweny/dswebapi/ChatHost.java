@@ -1,0 +1,253 @@
+package com.hiweny.dswebapi;
+
+import android.app.Activity;
+import android.content.Context;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+/**
+ * AIChat 前端的全局唯一 WebView（由前台服务持有）。
+ * 与 Activity 生命周期解耦：退到后台后页面仍然活着，主动消息 / 定时 tick 照常运行，
+ * 回到前台时直接把同一个 WebView 挂回界面，不重新加载、不丢状态。
+ */
+public final class ChatHost {
+    private static volatile WebView sWeb;
+    private static volatile Activity sActivity;
+    private static volatile boolean sLoaded = false;
+    private static volatile boolean sAssetsFallback = false;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    private ChatHost() {}
+
+    public static WebView get() { return sWeb; }
+    public static boolean isReady() { return sWeb != null && sLoaded; }
+    public static void setActivity(Activity a) { sActivity = a; }
+
+    /** 本地服务托管的页面地址（与 /v1 同源）。 */
+    public static String localUrl(Context ctx) {
+        int port = Util.prefs(ctx).getInt("port", 8787);
+        return "http://127.0.0.1:" + port + "/app/index.html";
+    }
+
+    public static void reload(Context ctx) {
+        final WebView w = sWeb;
+        if (w == null) return;
+        sAssetsFallback = false;
+        runOnMain(() -> { try { w.loadUrl(localUrl(ctx)); } catch (Throwable ignored) {} });
+    }
+
+    /** 创建并加载前端（幂等）。 */
+    public static void ensure(final Context appCtx) {
+        if (sWeb != null) return;
+        runOnMain(() -> {
+            if (sWeb != null) return;
+            try {
+                WebView wv = new WebView(appCtx.getApplicationContext());
+                WebSettings s = wv.getSettings();
+                s.setJavaScriptEnabled(true);
+                s.setDomStorageEnabled(true);
+                s.setDatabaseEnabled(true);
+                s.setUseWideViewPort(false);
+                s.setLoadWithOverviewMode(false);
+                s.setSupportZoom(false);
+                s.setBuiltInZoomControls(false);
+                s.setDisplayZoomControls(false);
+                s.setTextZoom(100);
+                s.setMediaPlaybackRequiresUserGesture(false);
+                s.setCacheMode(WebSettings.LOAD_DEFAULT);
+                try { s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW); } catch (Throwable ignored) {}
+                if (Build.VERSION.SDK_INT >= 29) {
+                    try { s.setForceDark(WebSettings.FORCE_DARK_OFF); } catch (Throwable ignored) {}
+                }
+                WebView.setWebContentsDebuggingEnabled(true);
+                int bg = Theme.of(appCtx).dark ? 0xFF101216 : 0xFFF4F6FB;
+                wv.setBackgroundColor(bg);
+                wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                wv.addJavascriptInterface(new Bridge(), "AIChatNative");
+                wv.setWebViewClient(new WebViewClient() {
+                    @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { return handleUrl(url); }
+                    @Override public void onPageFinished(WebView v, String url) {
+                        sLoaded = true;
+                        MAIN.postDelayed(ChatHost::pushMetrics, 120);
+                    }
+                    @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                        if (Build.VERSION.SDK_INT >= 23 && r.isForMainFrame()) fallback(appCtx);
+                    }
+                    @SuppressWarnings("deprecation")
+                    @Override public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
+                        if (Build.VERSION.SDK_INT < 23) fallback(appCtx);
+                    }
+                });
+                wv.setWebChromeClient(new WebChromeClient() {
+                    @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
+                        Activity a = sActivity;
+                        if (a instanceof ShellActivity) return ((ShellActivity) a).showFileChooser(cb, params);
+                        return false;
+                    }
+                });
+                sWeb = wv;
+                wv.loadUrl(localUrl(appCtx));
+                Util.log("AIChat WebView 已创建");
+            } catch (Throwable t) {
+                Util.log("AIChat WebView 创建失败: " + t.getMessage());
+            }
+        });
+    }
+
+    private static void fallback(Context ctx) {
+        final WebView w = sWeb;
+        if (w == null || sAssetsFallback) return;
+        sAssetsFallback = true;
+        runOnMain(() -> { try { w.loadUrl("file:///android_asset/web/index.html"); } catch (Throwable ignored) {} });
+    }
+
+    private static boolean handleUrl(String url) {
+        if (url == null) return true;
+        if (url.startsWith("file://") || url.startsWith("about:") || url.startsWith("http://127.0.0.1")) return false;
+        if (url.startsWith("http://") || url.startsWith("https://")) return false;
+        try {
+            Activity a = sActivity;
+            if (a != null) a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Throwable ignored) {}
+        return true;
+    }
+
+    /** 把 WebView 挂进界面容器。 */
+    public static void attachTo(final ViewGroup parent) {
+        final WebView w = sWeb;
+        if (w == null || parent == null) return;
+        runOnMain(() -> {
+            try {
+                ViewGroup old = (ViewGroup) w.getParent();
+                if (old != null && old != parent) old.removeView(w);
+                if (w.getParent() == null) parent.addView(w, new ViewGroup.LayoutParams(-1, -1));
+                pushMetrics();
+            } catch (Throwable t) { Util.log("attach 前端失败: " + t.getMessage()); }
+        });
+    }
+
+    public static void detachFromParent() {
+        final WebView w = sWeb;
+        if (w == null) return;
+        runOnMain(() -> {
+            try {
+                ViewGroup p = (ViewGroup) w.getParent();
+                if (p != null) p.removeView(w);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    public static void runOnMain(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run();
+        else MAIN.post(r);
+    }
+
+    /** 后台定时心跳：驱动前端自己的定时检查（长期/短期主动消息、免流节流兜底）。 */
+    public static void tick() {
+        final WebView w = sWeb;
+        if (w == null) return;
+        runOnMain(() -> {
+            try {
+                w.evaluateJavascript("(function(){try{window.__aichatTick&&window.__aichatTick()}catch(e){}})()", null);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    public static void pushMetrics() {
+        final WebView w = sWeb;
+        if (w == null) return;
+        Activity a = sActivity;
+        int safeTop = 0, safeBottom = 0, navH = 0;
+        if (a instanceof ShellActivity) {
+            int[] m = ((ShellActivity) a).webMetrics();
+            safeTop = m[0]; safeBottom = m[1]; navH = m[2];
+        }
+        String js = "(function(){try{var r=document.documentElement;"
+                + "r.style.setProperty('--app-safe-top','" + safeTop + "px');"
+                + "r.style.setProperty('--app-safe-bottom','" + (safeBottom + navH) + "px');"
+                + "r.style.setProperty('--app-nav-h','" + navH + "px');"
+                + "if(window.__aichatMetrics)window.__aichatMetrics({safeTop:" + safeTop + ",safeBottom:" + safeBottom + ",navH:" + navH + "});"
+                + "}catch(e){}})();";
+        try { w.evaluateJavascript(js, null); } catch (Throwable ignored) {}
+    }
+
+    /* ================= JS 桥 ================= */
+
+    private static final class Bridge {
+        @android.webkit.JavascriptInterface
+        public void setNavVisible(boolean visible) {
+            Activity a = sActivity;
+            if (a instanceof ShellActivity) ((ShellActivity) a).setNavHidden(!visible);
+        }
+
+        @android.webkit.JavascriptInterface
+        public void setImmersive(boolean on) { setNavVisible(!on); }
+
+        @android.webkit.JavascriptInterface
+        public void toast(String s) {
+            Activity a = sActivity;
+            if (a instanceof ShellActivity && s != null) ((ShellActivity) a).toastPublic(s);
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean isForeground() { return ShellActivity.sForeground; }
+
+        @android.webkit.JavascriptInterface
+        public void notify(String title, String body) {
+            Context c = sActivity;
+            if (c == null) return;
+            if (ShellActivity.sForeground) return;   // 在前台就不弹通知
+            Notifier.show(c, title, body);
+        }
+
+        @android.webkit.JavascriptInterface
+        public String apiConfig() {
+            try {
+                Context c = sActivity;
+                if (c == null) return "{}";
+                int port = Util.prefs(c).getInt("port", 8787);
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("base", "http://127.0.0.1:" + port + "/v1");
+                o.put("key", Util.prefs(c).getString("apikey", "sk-deepseek"));
+                o.put("host", "http://127.0.0.1:" + port);
+                o.put("platform", "android");
+                return o.toString();
+            } catch (Throwable t) { return "{}"; }
+        }
+
+        @android.webkit.JavascriptInterface
+        public String env() {
+            try {
+                Context c = sActivity;
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("dark", c != null && Theme.of(c).dark);
+                o.put("platform", "android");
+                if (c != null) o.put("version", Util.appVersion(c));
+                return o.toString();
+            } catch (Throwable t) { return "{}"; }
+        }
+
+        @android.webkit.JavascriptInterface
+        public void requestNotifyPermission() {
+            Activity a = sActivity;
+            if (a instanceof ShellActivity) ((ShellActivity) a).askNotifPermission();
+        }
+
+        @android.webkit.JavascriptInterface
+        public void keepAwake(boolean on) {
+            Activity a = sActivity;
+            if (a instanceof ShellActivity) ((ShellActivity) a).setKeepScreen(on);
+        }
+    }
+}

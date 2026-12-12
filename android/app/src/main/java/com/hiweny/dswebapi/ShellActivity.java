@@ -106,11 +106,16 @@ public class ShellActivity extends Activity {
         handler.post(attachWebRunnable);
         handler.postDelayed(statsTask, 1500L);
         WebHost.ensure(this, WebHost.loadBridgeJs(this));
+        ChatHost.setActivity(this);
+        ChatHost.ensure(this);
     }
 
     private final Runnable attachWebRunnable = new Runnable() {
         int tries = 0;
         @Override public void run() {
+            if (ChatHost.get() != null && msgPanel != null && ChatHost.get().getParent() == null) {
+                ChatHost.attachTo(msgPanel);
+            }
             if (WebHost.get() != null) {
                 if (currentTab == TAB_WEB) WebHost.attachTo(webContainer);
             } else if (tries++ < 20) {
@@ -179,12 +184,7 @@ public class ShellActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         WebHost.setActivity(null);
         WebHost.detachFromParent();
-        if (msgWeb != null) {
-            ViewGroup p = (ViewGroup) msgWeb.getParent();
-            if (p != null) p.removeView(msgWeb);
-            msgWeb.destroy();
-            msgWeb = null;
-        }
+        ChatHost.detachFromParent();
     }
 
     @Override
@@ -192,8 +192,9 @@ public class ShellActivity extends Activity {
         if (currentTab == TAB_WEB) { switchTab(TAB_CTRL); return; }
         if (currentTab == TAB_CTRL) { switchTab(TAB_MSG); return; }
         // 消息页：先让网页处理（对话页 → 列表页）
-        if (msgWeb != null) {
-            msgWeb.evaluateJavascript("(function(){try{return window.__aichatBack?window.__aichatBack():false}catch(e){return false}})()",
+        WebView w0 = msgWeb != null ? msgWeb : ChatHost.get();
+        if (w0 != null) {
+            w0.evaluateJavascript("(function(){try{return window.__aichatBack?window.__aichatBack():false}catch(e){return false}})()",
                     value -> {
                         boolean handled = value != null && value.contains("true");
                         if (!handled) exitOrToast();
@@ -235,10 +236,11 @@ public class ShellActivity extends Activity {
         // 0 · 消息（AIChat 前端）
         msgPanel = new FrameLayout(this);
         msgPanel.setBackgroundColor(theme.bg());
-        if (msgWeb == null) msgWeb = buildMsgWeb();
-        ViewGroup oldParent = (ViewGroup) msgWeb.getParent();
-        if (oldParent != null) oldParent.removeView(msgWeb);
-        msgPanel.addView(msgWeb, new FrameLayout.LayoutParams(-1, -1));
+        ChatHost.setActivity(this);
+        ChatHost.ensure(this);
+        msgWeb = ChatHost.get();
+        if (msgWeb != null) ChatHost.attachTo(msgPanel);
+        else handler.post(attachWebRunnable);
         pageHost.addView(msgPanel, new FrameLayout.LayoutParams(-1, -1));
 
         // 1 · 控制面板（原 DSWebApi 控制台）
@@ -345,9 +347,10 @@ public class ShellActivity extends Activity {
             it.col.setOnClickListener(v -> {
                 animateNavPill(it.pill);
                 if (tab != currentTab) switchTab(tab);
-                else if (tab == TAB_MSG && msgWeb != null) {
+                else if (tab == TAB_MSG) {
                     // 同一页再点一次：回到消息列表顶部
-                    msgWeb.evaluateJavascript("(function(){try{window.__aichatHome&&window.__aichatHome()}catch(e){}})()", null);
+                    WebView w = ChatHost.get();
+                    if (w != null) w.evaluateJavascript("(function(){try{window.__aichatHome&&window.__aichatHome()}catch(e){}})()", null);
                 }
             });
             navs[i] = it;
@@ -481,149 +484,29 @@ public class ShellActivity extends Activity {
         }
     }
 
-    /* ================= 与网页的桥 ================= */
+    /* ================= 与网页的桥（实现搬到 ChatHost，这里只保留壳侧接口） ================= */
 
-    private WebView buildMsgWeb() {
-        WebView wv = new WebView(this);
-        WebSettings s = wv.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
-        s.setUseWideViewPort(false);
-        s.setLoadWithOverviewMode(false);
-        s.setSupportZoom(false);
-        s.setBuiltInZoomControls(false);
-        s.setDisplayZoomControls(false);
-        s.setTextZoom(100);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        try { s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW); } catch (Throwable ignored) {}
-        if (Build.VERSION.SDK_INT >= 29) {
-            try { s.setForceDark(WebSettings.FORCE_DARK_OFF); } catch (Throwable ignored) {}
-        }
-        WebView.setWebContentsDebuggingEnabled(true);
-        wv.setBackgroundColor(theme.bg());
-        wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        wv.addJavascriptInterface(new WebBridge(), "AIChatNative");
-        wv.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { return handleUrl(url); }
-            @Override public void onPageFinished(WebView v, String url) {
-                handler.postDelayed(ShellActivity.this::pushMetricsToWeb, 120);
-            }
-            @Override public void onReceivedError(WebView v, android.webkit.WebResourceRequest r, android.webkit.WebResourceError e) {
-                if (Build.VERSION.SDK_INT >= 23 && r.isForMainFrame()) fallbackToAssets();
-            }
-            @SuppressWarnings("deprecation")
-            @Override public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
-                if (Build.VERSION.SDK_INT < 23) fallbackToAssets();
-            }
-        });
-        wv.setWebChromeClient(new WebChromeClient() {
-            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
-                return ShellActivity.this.onShowFileChooser(cb, params);
-            }
-        });
-        wv.loadUrl(localAppUrl());
-        return wv;
+    public int[] webMetrics() {
+        int navH = navHidden ? 0 : (navBarH + safeBottom);
+        return new int[]{safeTop, safeBottom, navH};
     }
 
-    /** 内置前端地址：由本地 HTTP 服务托管，和 /v1 同源。 */
-    private String localAppUrl() {
-        int port = Util.prefs(this).getInt("port", 8787);
-        return "http://127.0.0.1:" + port + "/app/index.html";
+    public void toastPublic(String s) { toast(s); }
+
+    public boolean showFileChooser(ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
+        return onShowFileChooser(cb, params);
     }
 
-    private void fallbackToAssets() {
-        if (assetsFallback || msgWeb == null) return;
-        assetsFallback = true;
-        Util.log("本地服务未就绪，前端回退到 assets");
-        msgWeb.loadUrl("file:///android_asset/web/index.html");
-    }
+    public void askNotifPermission() { requestNotifPermission(); }
 
-    private boolean handleUrl(String url) {
-        if (url == null) return true;
-        if (url.startsWith("file://") || url.startsWith("about:")) return false;
-        if (url.startsWith("http://") || url.startsWith("https://")) return false;   // 站内链接照常
+    public void setKeepScreen(boolean on) {
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (Throwable ignored) {}
-        return true;
     }
 
-    private void pushMetricsToWeb() {
-        final WebView wv = msgWeb;
-        if (wv == null) return;
-        final int navH = navHidden ? 0 : (navBarH + safeBottom);
-        String js = "(function(){try{var r=document.documentElement;"
-                + "r.style.setProperty('--app-safe-top','" + safeTop + "px');"
-                + "r.style.setProperty('--app-safe-bottom','" + (navHidden ? safeBottom : (safeBottom + navBarH)) + "px');"
-                + "r.style.setProperty('--app-nav-h','" + navH + "px');"
-                + "if(window.__aichatMetrics)window.__aichatMetrics({safeTop:" + safeTop + ",safeBottom:" + safeBottom + ",navH:" + navH + "});"
-                + "}catch(e){}})();";
-        try { wv.evaluateJavascript(js, null); } catch (Throwable ignored) {}
-    }
-
-    /** 网页侧调用：进入/退出全屏对话（隐藏底部导航）。 */
-    private void setNavHidden(final boolean hide) {
-        runOnUiThread(() -> {
-            if (navHidden == hide) { pushMetricsToWeb(); return; }
-            navHidden = hide;
-            if (bottomNav != null) {
-                float ty = hide ? (float) (bottomNav.getHeight() + dp(30)) : 0f;
-                bottomNav.animate().translationY(ty).setDuration(210).start();
-            }
-            pushMetricsToWeb();
-        });
-    }
-
-    private final class WebBridge {
-        @JavascriptInterface
-        public void setNavVisible(boolean visible) { setNavHidden(!visible); }
-
-        @JavascriptInterface
-        public void setImmersive(boolean on) { setNavHidden(on); }
-
-        @JavascriptInterface
-        public void toast(String s) {
-            if (s == null) return;
-            runOnUiThread(() -> Toast.makeText(ShellActivity.this, s, Toast.LENGTH_SHORT).show());
-        }
-
-        @JavascriptInterface
-        public String apiConfig() {
-            try {
-                JSONObject o = new JSONObject();
-                int port = Util.prefs(ShellActivity.this).getInt("port", 8787);
-                o.put("base", "http://127.0.0.1:" + port + "/v1");
-                o.put("key", Util.prefs(ShellActivity.this).getString("apikey", "sk-deepseek"));
-                o.put("host", "http://127.0.0.1:" + port);
-                o.put("platform", "android");
-                return o.toString();
-            } catch (Throwable t) { return "{}"; }
-        }
-
-        @JavascriptInterface
-        public boolean isForeground() { return sForeground; }
-
-        @JavascriptInterface
-        public void notify(String title, String body) {
-            if (sForeground) return;   // 应用内不弹通知
-            Notifier.show(ShellActivity.this, title, body);
-        }
-
-        @JavascriptInterface
-        public String env() {
-            try {
-                JSONObject o = new JSONObject();
-                o.put("dark", theme.dark);
-                o.put("version", Util.appVersion(ShellActivity.this));
-                o.put("navH", navBarH);
-                o.put("safeTop", safeTop);
-                o.put("safeBottom", safeBottom);
-                return o.toString();
-            } catch (Throwable t) { return "{}"; }
-        }
-    }
+    private void pushMetricsToWeb() { ChatHost.pushMetrics(); }
 
     /* ================= 控制面板（DSWebApi 原实现，来自下方拼接） ================= */
 
