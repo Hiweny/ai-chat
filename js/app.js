@@ -2703,7 +2703,24 @@ Example structure:
         try { longIdleTick(); } catch (e) { }
     };
 
-    window.__AICHAT_DEBUG__ = { idle, longIdle, longIdleTick, longIdlePlan, tryIdleMessage, scheduleIdle, resetIdleClock, runIdleTurn, parseIdleReply, get convs() { return conversations; }, getActive: () => activeConvId };
+    window.__AICHAT_DEBUG__ = {
+        idle, longIdle, longIdleTick, longIdlePlan, tryIdleMessage, scheduleIdle, resetIdleClock, runIdleTurn, parseIdleReply,
+        get convs() { return conversations; }, getActive: () => activeConvId,
+        // ---- 自动化实测钩子（只在本机/CI 用）----
+        setTheme: (v) => { settings.colorScheme = v; saveAll(); applyTheme(); applyHighlightTheme(); return resolveScheme(); },
+        themeInfo: () => ({
+            pref: settings.colorScheme || 'auto', resolved: resolveScheme(),
+            system: liveSystemDark(), bodyDark: !!(document.body && document.body.classList.contains('dark')),
+            dataTheme: document.documentElement.getAttribute('data-theme'),
+        }),
+        markUnread: (id) => { const c = conversations[id || activeConvId]; if (c) { c.unread = true; saveAll(); renderListPage(); renderChatList(); } return !!(c && c.unread); },
+        isUnread: (id) => !!(conversations[id || activeConvId] || {}).unread,
+        del: (id) => deleteConversation(id),
+        convCount: () => Object.keys(conversations).length,
+        home: () => showListPage(),
+        open: (id) => window.__aichatOpenConv(id),
+        log: (tag, obj) => { try { window.AIChatNative.e2eLog(String(tag), JSON.stringify(obj)); } catch (e) { } },
+    };
 
     async function requestNotifyPermission() {
         try {

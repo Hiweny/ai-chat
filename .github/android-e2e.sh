@@ -65,6 +65,60 @@ done
 adb shell input keyevent 4
 sleep 2
 adb shell screencap -p /sdcard/s10.png && adb pull /sdcard/s10.png out/s10.png
+# ===== 针对性实测：主题三态 / 红点 / 删除确认 =====
+adb logcat -c || true
+runjs() {
+  local b64
+  b64=$(printf '%s' "$1" | base64 -w0)
+  adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --es jsb64 "$b64" >/dev/null
+  sleep 3
+}
+adb shell cmd uimode night no || true
+sleep 2
+runjs 'window.__AICHAT_DEBUG__.setTheme("light");window.__AICHAT_DEBUG__.log("theme-light",window.__AICHAT_DEBUG__.themeInfo())'
+runjs 'window.__AICHAT_DEBUG__.setTheme("dark");window.__AICHAT_DEBUG__.log("theme-dark",window.__AICHAT_DEBUG__.themeInfo())'
+runjs 'window.__AICHAT_DEBUG__.setTheme("auto");window.__AICHAT_DEBUG__.log("theme-auto-light",window.__AICHAT_DEBUG__.themeInfo())'
+adb shell screencap -p /sdcard/e1.png && adb pull /sdcard/e1.png out/e1.png
+adb shell cmd uimode night yes || true
+sleep 4
+runjs 'window.__AICHAT_DEBUG__.log("theme-auto-dark",window.__AICHAT_DEBUG__.themeInfo())'
+adb shell screencap -p /sdcard/e2.png && adb pull /sdcard/e2.png out/e2.png
+adb shell cmd uimode night no || true
+sleep 4
+# 红点：标记未读 → 列表页 → 点进去 → 是否清除
+runjs 'window.__AICHAT_DEBUG__.markUnread();window.__AICHAT_DEBUG__.home();window.__AICHAT_DEBUG__.log("unread-marked",{id:window.__AICHAT_DEBUG__.getActive(),unread:window.__AICHAT_DEBUG__.isUnread()})'
+adb shell screencap -p /sdcard/e3.png && adb pull /sdcard/e3.png out/e3.png
+runjs 'var d=window.__AICHAT_DEBUG__;d.open(d.getActive());setTimeout(function(){d.log("unread-after-open",{unread:d.isUnread()})},1500)'
+sleep 2
+adb shell screencap -p /sdcard/e4.png && adb pull /sdcard/e4.png out/e4.png
+# 删除确认：弹原生 confirm → 找按钮 → 点确定 → 数量应减少
+runjs 'var d=window.__AICHAT_DEBUG__;d.log("before-del",{n:d.convCount()});d.del(d.getActive())'
+sleep 2
+adb shell screencap -p /sdcard/e5.png && adb pull /sdcard/e5.png out/e5.png
+adb shell uiautomator dump /sdcard/d1.xml >/dev/null 2>&1 && adb pull /sdcard/d1.xml out/d1.xml || true
+python3 - <<'PY' > out/tap.txt || true
+import re,sys
+try:
+    x=open('out/d1.xml',encoding='utf-8',errors='replace').read()
+except Exception:
+    print('NOXML'); sys.exit()
+print('HASMSG' if '确定删除这个对话吗' in x else 'NOMSG')
+m=re.findall(r'text="(OK|确定)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',x)
+if m:
+    t,x1,y1,x2,y2=m[0]
+    print('TAP %d %d'%((int(x1)+int(x2))//2,(int(y1)+int(y2))//2))
+else:
+    print('NOBTN')
+PY
+TAPX=$(grep '^TAP' out/tap.txt | awk '{print $2}')
+TAPY=$(grep '^TAP' out/tap.txt | awk '{print $3}')
+if [ -n "$TAPX" ]; then adb shell input tap $TAPX $TAPY; fi
+sleep 4
+runjs 'var d=window.__AICHAT_DEBUG__;d.log("after-del",{n:d.convCount()})'
+adb shell screencap -p /sdcard/e6.png && adb pull /sdcard/e6.png out/e6.png
+adb logcat -d -s DSWebAPI:V | grep "E2E " > out/e2e.txt || true
+echo "===== E2E ====="; cat out/e2e.txt
+
 # 深色模式：切换系统深色后重启，验证 AIChat 页面/导航/控制面板
 adb shell cmd uimode night yes || true
 adb shell am force-stop com.hiweny.aichat

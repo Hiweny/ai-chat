@@ -404,6 +404,12 @@ public final class ChatHost {
             try { ApiService.setApiActive(sAppCtx, on); } catch (Throwable t) { Util.log("setApiEnabled 失败: " + t.getMessage()); }
         }
 
+        /** 自动化实测：前端把判定结果打到日志里，CI 用 logcat 读。 */
+        @android.webkit.JavascriptInterface
+        public void e2eLog(String tag, String msg) {
+            Util.log("E2E " + tag + " " + msg);
+        }
+
         /** 系统现在的深浅（网页「跟随系统」直接问这个，避免 WebView 的媒体查询不准）。 */
         @android.webkit.JavascriptInterface
         public boolean isSystemDark() {

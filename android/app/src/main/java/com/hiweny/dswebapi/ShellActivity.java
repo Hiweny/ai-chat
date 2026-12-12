@@ -190,6 +190,14 @@ public class ShellActivity extends Activity {
             i.removeExtra("open_settings");
             ChatHost.runJsWhenReady("(function(){try{window.__aichatOpenSettings&&window.__aichatOpenSettings()}catch(e){}})()");
         }
+        final String jsB64 = i.getStringExtra("jsb64");
+        if (jsB64 != null && !jsB64.isEmpty()) {
+            i.removeExtra("jsb64");
+            try {
+                byte[] raw = android.util.Base64.decode(jsB64, android.util.Base64.NO_WRAP);
+                ChatHost.runJsWhenReady(new String(raw, "UTF-8"));
+            } catch (Throwable t) { Util.log("e2e js 解码失败: " + t.getMessage()); }
+        }
         final String e2eJs = i.getStringExtra("js");
         if (e2eJs != null && !e2eJs.isEmpty()) {
             i.removeExtra("js");
