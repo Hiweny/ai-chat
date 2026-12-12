@@ -4519,6 +4519,17 @@ ${chunkText}
             setTimeout(renderListPage, 80);
         }
         window.__aichatBack = function () {
+            // 返回键依次处理：设置面板 → 编辑面板 → 侧边栏 → 对话页
+            try {
+                if (settingsPanel && settingsPanel.classList.contains('active')) { closeSettings(); return true; }
+                const ep = document.getElementById('edit-panel');
+                if (ep && ep.classList.contains('active')) {
+                    const ec = document.getElementById('close-edit');
+                    if (ec) ec.click();
+                    return true;
+                }
+                if (sidebar && sidebar.classList.contains('open')) { closeSidebar(); return true; }
+            } catch (e) { }
             if (document.body.classList.contains('list-mode')) return false;
             showListPage();
             return true;
