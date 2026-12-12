@@ -60,10 +60,9 @@ adb shell input keyevent 4
 sleep 2
 for i in 1 2 3 4 5 6; do
   adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --ez new_chat true
-  sleep 1
-  adb shell input keyevent 4
-  sleep 1
+  sleep 3
 done
+adb shell input keyevent 4
 sleep 2
 adb shell screencap -p /sdcard/s10.png && adb pull /sdcard/s10.png out/s10.png
 # 深色模式：切换系统深色后重启，验证 AIChat 页面/导航/控制面板
