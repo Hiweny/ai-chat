@@ -3452,3 +3452,27 @@ html[data-theme="dark"] body.is-app #list-page { color: var(--text-primary, #f0f
     box-shadow: 0 0 0 2px rgba(255,255,255,.9);
 }
 html[data-theme="dark"] .new-msg-dot { box-shadow: 0 0 0 2px rgba(26,26,30,.9); }
+
+/* 兜底：APK 下设置/编辑面板必须全屏（防止被其它规则或动画覆盖） */
+body.is-app .settings-panel,
+body.is-app #edit-panel {
+    position: fixed !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    transform: none !important;
+    width: auto !important;
+    height: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    border-radius: 0 !important;
+    border: none !important;
+    animation: none !important;
+    margin: 0 !important;
+}
+body.is-app .settings-panel.active,
+body.is-app #edit-panel.active {
+    display: flex !important;
+    flex-direction: column !important;
+}

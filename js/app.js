@@ -4469,6 +4469,18 @@ ${chunkText}
             restoreLongIdle();
             applyEnterHint();
             syncApiEngine();
+            // 跟随系统深浅色（设置里选「跟随系统」时）
+            try {
+                const mq = window.matchMedia('(prefers-color-scheme: dark)');
+                const onScheme = (e) => {
+                    if (settings.colorScheme !== 'auto') return;
+                    const r = document.documentElement;
+                    r.setAttribute('data-theme', e.matches ? 'dark' : 'light');
+                    r.style.colorScheme = e.matches ? 'dark' : 'light';
+                };
+                if (mq.addEventListener) mq.addEventListener('change', onScheme);
+                else if (mq.addListener) mq.addListener(onScheme);
+            } catch (e) { }
             // APK：内置「本机网页 API」提供商（DeepSeek Web API，OpenAI 兼容）
             try {
                 const cfg = JSON.parse((window.AIChatNative.apiConfig && window.AIChatNative.apiConfig()) || '{}');
