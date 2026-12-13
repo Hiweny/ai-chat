@@ -3576,3 +3576,14 @@ body.is-app #edit-panel.active {
 /* 下拉选择器包装 */
 .sel-wrap { display: block; width: 100%; cursor: pointer; }
 .sel-wrap select { width: 100%; }
+
+/* 供应商编辑：识图开关 */
+.provider-editor .pe-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    padding: 4px 2px 2px;
+}
+.provider-editor .pe-check input { width: 16px; height: 16px; }

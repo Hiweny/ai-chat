@@ -722,14 +722,59 @@ Example structure:
             const brief = p.length > 140 ? p.slice(0, 140) + '…' : p;
             return `[发了一张图片，画面：${brief}]`;
         }
-        return m.ctx || m.content || '';
+        return stripProtocolMarkers(m.ctx || m.content || '');
+    }
+
+    /** 历史里曾经出现过的协议标记要剥掉，否则模型会照着模仿，开关关了也照样"调用工具" */
+    function stripProtocolMarkers(t) {
+        return String(t || '')
+            .replace(/@@[A-Za-z_]+@@[\s\S]*?@@end@@/g, ' ')
+            .replace(/@@end@@/g, ' ')
+            .replace(/@@[A-Za-z_]+@@/g, ' ')
+            .replace(/<\s*genimg\b[^>]*\/?\s*>/gi, ' ')
+            .replace(/[ \t]{2,}/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
     }
 
     // 系统设定 → 现在 → 历史摘要 → waifu 协议 → 生图协议 → 打断说明
     // 头部：只放「稳定指令」，按固定顺序排列，块与块之间空一行
     // 1 人设 → 2 时间 → 3 历史摘要 → 4 回复规则（聊天方式 / 生图 / 搜索 / 打断）
+    /**
+     * 能力清单：所有"模型可以调用的东西"只在这一个地方判定，
+     * 避免出现「开关关了但协议还在 prompt 里」「两套协议同时出现」这类互相打架的问题。
+     */
+    function capabilityProfile(opts) {
+        const o = opts || {};
+        const p = currentProvider();
+        const idle = !!o.idle;
+        return {
+            // 主动消息只允许纯聊天，任何协议都不给，否则它会在主动消息里输出标记
+            nativeTools: !idle && !!settings.searchEnabled && p.type === 'openai' && p.tools !== false,
+            textSearch: !idle && !!settings.searchEnabled && p.type !== 'openai',
+            image: !idle && !o.noImage && !!settings.imageGenEnabled && hasImageKey(),
+            waifu: !idle && isWaifuMode(),
+            idle: idle,
+        };
+    }
+
+    function capabilityBlock(caps) {
+        const on = [];
+        if (caps.nativeTools) on.push('联网搜索：直接调用 web_search 工具（这是原生工具调用，不要输出任何文本标记）');
+        if (caps.textSearch) on.push('联网搜索：只能输出 @@search@@ {"query":"关键词"} 和 @@end@@ 两行');
+        if (caps.image) on.push('生图：在正文后另起一行输出 <genimg prompt="英文画面描述" />');
+        if (caps.waifu) on.push('一条回复可以拆成多条短消息，用 ||| 分隔');
+        if (caps.idle) on.push('主动消息：只输出 @@idle@@ skip 或 @@idle@@ send: 要说的话');
+        if (!on.length) {
+            return '【本次可用能力】\n这次只是一次普通聊天：没有任何工具、没有生图、没有联网。不要输出任何标记或调用格式，就像普通聊天一样直接说话。';
+        }
+        return '【本次可用能力】\n' + on.map(x => '- ' + x).join('\n')
+            + '\n\n除上面列出的用法外，不要输出任何其它标记，也不要自己发明工具名或调用格式；这些标记不要出现在给用户看的正文里。';
+    }
+
     function headBlocks(opts) {
         const o = opts || {};
+        const caps = capabilityProfile(o);
         const parts = [];
         const sys = activeSystemPrompt();
         if (sys) parts.push(`【系统设定】\n${sys}\n【系统设定结束】`);
@@ -737,16 +782,18 @@ Example structure:
         const summary = getSummary();
         if (summary.trim()) parts.push(`【历史摘要】\n${summary.trim()}\n【历史摘要结束】`);
 
-        if (isWaifuMode()) parts.push(getPrompt('waifu'));
-        // 对方刚发来图片的这一轮不给生图能力：他是在让你看图，不是让你画图
-        if (!o.noImage) {
+        parts.push(capabilityBlock(caps));
+        if (caps.waifu) parts.push(getPrompt('waifu'));
+        if (caps.image) {
             const ip = imageProtocol();
             if (ip) parts.push(ip);
         }
-        if (settings.searchEnabled && currentProvider().type !== 'openai') parts.push(getPrompt('search'));
-        const ib = interruptBlock();
-        if (ib) parts.push(ib);
-
+        if (caps.textSearch) parts.push(getPrompt('search'));
+        if (caps.idle) parts.push(getPrompt(o.idleReason === 'long' ? 'longIdle' : 'idle'));
+        if (!caps.idle) {
+            const ib = interruptBlock();
+            if (ib) parts.push(ib);
+        }
         return parts.join('\n\n');
     }
 
@@ -799,7 +846,18 @@ Example structure:
             const isUser = m.role === 'user';
             arr.push({ role: isUser ? 'user' : 'assistant', content: (isUser ? '[用户]：' : '[AI]：') + msgText(m) });
         }
-        if (userMsg) arr.push({ role: 'user', content: '[用户]：' + (extra ? userMsg + '\n\n' + extra : userMsg) });
+        if (userMsg) {
+            const txt = '[用户]：' + (extra ? userMsg + '\n\n' + extra : userMsg);
+            const imgs = (opts && opts.directImages) || null;
+            if (imgs && imgs.length) {
+                const content = [{ type: 'text', text: txt }];
+                imgs.forEach(u => { if (u) content.push({ type: 'image_url', image_url: { url: u } }); });
+                content.push({ type: 'text', text: '（上面这些图就是对方刚发来的，请直接看图回答。）' });
+                arr.push({ role: 'user', content });
+            } else {
+                arr.push({ role: 'user', content: txt });
+            }
+        }
         return arr;
     }
 
@@ -1974,7 +2032,9 @@ Example structure:
         const hasImgs = pendingImages.length > 0;
         if (!typed && !hasImgs) return;
 
-        if (hasImgs && (!settings.visionEnabled || !hasVisionKey())) {
+        const _p0 = currentProvider();
+        const directVision = hasImgs && !!_p0.vision && _p0.type === 'openai';
+        if (hasImgs && !directVision && (!settings.visionEnabled || !hasVisionKey())) {
             showToast('识图未启用或没填 Key，先去设置里配一下', 'error', 2800);
             return;
         }
@@ -2027,7 +2087,7 @@ Example structure:
 
         // ---- 再识图：状态挂在输入框上方，识完再请求 ----
         let sendText = userMsg;
-        if (shots.length) {
+        if (shots.length && !directVision) {
             visionBusy = true;
             updateInputState();
             setBusyHint(shots.length > 1 ? `正在识图（1/${shots.length}）…` : '正在识图…');
@@ -2084,7 +2144,10 @@ Example structure:
             return;
         }
 
-        await runNormalTurn(sendText, { noImage: shots.length > 0, hasImages: shots.length > 0 });
+        await runNormalTurn(sendText, {
+            noImage: shots.length > 0, hasImages: shots.length > 0,
+            directImages: directVision ? shots.map(x => x.dataUrl) : null,
+        });
         } finally {
             sendBusy = false;
             updateInputState();
@@ -2525,14 +2588,8 @@ Example structure:
     }
 
     function buildIdleSystem(gapMs, reason) {
-        const parts = [];
-        const sys = activeSystemPrompt();
-        if (sys) parts.push(`【系统设定】\n${sys}\n【系统设定结束】`);
-        parts.push(timeBlock(gapMs));
-        if (isWaifuMode()) parts.push(getPrompt('waifu'));
-        if (reason === 'long') parts.push(getPrompt('longIdle'));
-        parts.push(getPrompt('idle'));
-        return parts.join('\n\n');
+        // 主动消息：能力清单只保留「主动消息」这一项，避免它顺手输出搜索/生图标记
+        return headBlocks({ gapMs, idle: true, idleReason: reason, noImage: true });
     }
 
     function parseIdleReply(text) {
@@ -2758,6 +2815,29 @@ Example structure:
         };
     }
 
+    // ---------- 看门狗：用户说了话但迟迟没有回复（被误打断/流程异常）时自动补一次 ----------
+    const _wdTries = new Map();
+    setInterval(() => {
+        try {
+            if (!IS_APP && document.visibilityState !== 'visible') return;
+            if (!isWaifuMode()) return;
+            if (isGenerating || sendBusy || visionBusy || idle.running) return;
+            if (waifu.timer || waifu.playing) return;
+            if (document.body.classList.contains('list-mode')) return;
+            const c = currentConv();
+            if (!c) return;
+            const msgs = c.messages || [];
+            const last = msgs[msgs.length - 1];
+            if (!last || last.role !== 'user' || !last.id) return;
+            if (Date.now() - (last.timestamp || 0) < 6000) return;
+            const n = _wdTries.get(last.id) || 0;
+            if (n >= 2) return;                     // 最多补两次，避免死循环
+            _wdTries.set(last.id, n + 1);
+            if (_wdTries.size > 200) _wdTries.clear();
+            runWaifuTurn();
+        } catch (e) { }
+    }, 5000);
+
     window.__aichatTick = function () {
         try { longIdleTick(); } catch (e) { }
     };
@@ -2822,7 +2902,19 @@ Example structure:
         let fullText = '';
         try {
             const wNoImage = Array.isArray(last.images) && last.images.length > 0;
-            const wOpts = wNoImage ? { noImage: true, hasImages: true } : undefined;
+            let wOpts = wNoImage ? { noImage: true, hasImages: true } : undefined;
+            // 当前模型支持识图：把用户刚发的原图直接带上（不经过识图接口）
+            if (wNoImage && currentProvider().vision && currentProvider().type === 'openai') {
+                const ds = [];
+                for (const iid of last.images.slice(0, 4)) {
+                    try {
+                        const rec = await imgGet(iid);
+                        const u = rec && (rec.data || rec.dataUrl);
+                        if (u) ds.push(u);
+                    } catch (e) { }
+                }
+                if (ds.length) wOpts = Object.assign({}, wOpts || {}, { directImages: ds });
+            }
             const wPrompt = fitPrompt(buildPrompt(last.content, undefined, wOpts));
             const wMessages = buildMessages(last.content, undefined, wOpts);
             const wNative = settings.searchEnabled && currentProvider().type === 'openai';
@@ -3786,6 +3878,8 @@ ${chunkText}
         $('#pe-url').value = p ? p.baseUrl : '';
         $('#pe-key').value = p ? (p.apiKey || '') : '';
         $('#pe-model').value = p ? (p.model || '') : '';
+        const pv = $('#pe-vision');
+        if (pv) pv.checked = !!(p && p.vision);
         box.hidden = false;
     }
 
@@ -3795,11 +3889,12 @@ ${chunkText}
         const apiKey = $('#pe-key').value.trim();
         const model = $('#pe-model').value.trim();
         if (!baseUrl) { showToast('请填写 Base URL', 'warning'); return; }
+        const visionOn = !!($('#pe-vision') && $('#pe-vision').checked);
         if (editingProviderId) {
             const p = settings.providers.find(x => x.id === editingProviderId);
-            if (p) { p.name = name; p.baseUrl = baseUrl; p.apiKey = apiKey; p.model = model; }
+            if (p) { p.name = name; p.baseUrl = baseUrl; p.apiKey = apiKey; p.model = model; p.vision = visionOn; }
         } else {
-            const np = { id: uid(), name, type: 'openai', baseUrl, apiKey, model, maxChars: 128000, warnPercent: 70 };
+            const np = { id: uid(), name, type: 'openai', baseUrl, apiKey, model, vision: visionOn, maxChars: 128000, warnPercent: 70 };
             settings.providers.push(np);
             settings.chatProviderId = np.id;
         }
