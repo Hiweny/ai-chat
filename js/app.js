@@ -1759,6 +1759,18 @@ Example structure:
     };
     const _scriptCache = {};
 
+    // 老版本 WebView 缺的一些新 API（mermaid 10 会用到），统一补齐
+    try { if (typeof Object.hasOwn !== 'function') { Object.hasOwn = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); }; } } catch (e) { }
+    try { if (typeof String.prototype.replaceAll !== 'function') { String.prototype.replaceAll = function (a, b) { return this.split(a).join(b); }; } } catch (e) { }
+    try {
+        if (typeof Array.prototype.at !== 'function') {
+            Object.defineProperty(Array.prototype, 'at', {
+                value: function (i) { i = Math.trunc(i) || 0; return i < 0 ? this[this.length + i] : this[i]; },
+                writable: true, configurable: true,
+            });
+        }
+    } catch (e) { }
+
     // 老版本 WebView 没有 structuredClone（mermaid 10 依赖它），补一个够用的实现
     try {
         if (typeof window.structuredClone !== 'function') {
