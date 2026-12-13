@@ -672,6 +672,14 @@ Example structure:
         return settings.visionProviders.find(x => x.id === settings.visionProviderId) || settings.visionProviders[0] || null;
     }
 
+    /** 当前聊天接口自己就能看图（供应商里勾了「支持识图」），不需要额外识图接口 */
+    function providerCanSeeImages() {
+        try {
+            const p = currentProvider();
+            return !!(p && p.vision && p.type === 'openai');
+        } catch (e) { return false; }
+    }
+
     function hasVisionKey() {
         const p = currentVisionProvider();
         return !!(p && String(p.apiKey || '').trim() && String(p.baseUrl || '').trim() && String(p.model || '').trim());
@@ -1396,7 +1404,7 @@ Example structure:
     async function addImageFiles(files) {
         const list = [...files].filter(f => f && /^image\//.test(f.type));
         if (!list.length) return;
-        if (!settings.visionEnabled || !hasVisionKey()) {
+        if (!providerCanSeeImages() && (!settings.visionEnabled || !hasVisionKey())) {
             showToast('先在设置里启用识图并填好 Key，才能发表情/图片', 'error', 2600);
             return;
         }
@@ -2034,8 +2042,7 @@ Example structure:
         const hasImgs = pendingImages.length > 0;
         if (!typed && !hasImgs) return;
 
-        const _p0 = currentProvider();
-        const directVision = hasImgs && !!_p0.vision && _p0.type === 'openai';
+        const directVision = hasImgs && providerCanSeeImages();
         if (hasImgs && !directVision && (!settings.visionEnabled || !hasVisionKey())) {
             showToast('识图未启用或没填 Key，先去设置里配一下', 'error', 2800);
             return;
@@ -4728,8 +4735,8 @@ ${chunkText}
         const attachBtnEl = $('#attach-btn');
         if (attachBtnEl) {
             attachBtnEl.addEventListener('click', () => {
-                if (!settings.visionEnabled || !hasVisionKey()) {
-                    showToast('先在设置里启用识图并填好 Key', 'error', 2600);
+                if (!providerCanSeeImages() && (!settings.visionEnabled || !hasVisionKey())) {
+                    showToast('先在设置里启用识图并填好 Key（或在接口里勾选「支持识图」）', 'error', 2800);
                     return;
                 }
                 const picker = document.createElement('input');
