@@ -1740,9 +1740,115 @@ Example structure:
             });
         }
         decorateCodeBlocks(container);
+        decorateMarkdownImages(container);
+        scheduleRichRender(container);
     }
 
-    // 代码块：语言标签 + 一键复制（普通/waifu 模式都生效）
+    /* ---------- 富文本增强：代码块头部 / 图片 / 数学公式 / mermaid ---------- */
+    const CDN = 'https://cdn.jsdelivr.net/npm';
+    const _scriptCache = {};
+
+    function loadScriptOnce(src) {
+        if (_scriptCache[src]) return _scriptCache[src];
+        _scriptCache[src] = new Promise((resolve, reject) => {
+            const el = document.createElement('script');
+            el.src = src;
+            el.async = true;
+            el.onload = () => resolve(true);
+            el.onerror = () => { delete _scriptCache[src]; reject(new Error('load ' + src)); };
+            document.head.appendChild(el);
+        });
+        return _scriptCache[src];
+    }
+
+    function loadCssOnce(href) {
+        if (document.querySelector('link[data-dyn="' + href + '"]')) return;
+        const l = document.createElement('link');
+        l.rel = 'stylesheet';
+        l.href = href;
+        l.setAttribute('data-dyn', href);
+        document.head.appendChild(l);
+    }
+
+    // 流式输出时每来一小段都会重渲染，富文本（公式/图表）很贵，等停下来再渲染
+    function scheduleRichRender(root) {
+        if (!root) return;
+        clearTimeout(root._richTimer);
+        root._richTimer = setTimeout(() => {
+            try { renderMath(root); } catch (e) { }
+            try { renderMermaid(root); } catch (e) { }
+        }, 450);
+    }
+
+    function renderMath(root) {
+        const text = root.textContent || '';
+        if (!/(\$\$|\\\(|\\\[)/.test(text)) return;
+        loadCssOnce(CDN + '/katex@0.16.9/dist/katex.min.css');
+        loadScriptOnce(CDN + '/katex@0.16.9/dist/katex.min.js')
+            .then(() => loadScriptOnce(CDN + '/katex@0.16.9/dist/contrib/auto-render.min.js'))
+            .then(() => {
+                if (!window.renderMathInElement) return;
+                window.renderMathInElement(root, {
+                    delimiters: [
+                        { left: '$$', right: '$$', display: true },
+                        { left: '\\[', right: '\\]', display: true },
+                        { left: '$', right: '$', display: false },
+                        { left: '\\(', right: '\\)', display: false },
+                    ],
+                    throwOnError: false,
+                    ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'],
+                });
+            })
+            .catch(() => { });
+    }
+
+    function renderMermaid(root) {
+        const codes = root.querySelectorAll('code.language-mermaid');
+        if (!codes.length) return;
+        loadScriptOnce(CDN + '/mermaid@10.9.1/dist/mermaid.min.js')
+            .then(() => {
+                if (!window.mermaid) return;
+                window.mermaid.initialize({
+                    startOnLoad: false,
+                    securityLevel: 'loose',
+                    theme: (document.body && document.body.classList.contains('dark')) ? 'dark' : 'default',
+                });
+                Array.prototype.forEach.call(codes, (code) => {
+                    if (code.dataset.rendered === '1') return;
+                    code.dataset.rendered = '1';
+                    const pre = code.closest('pre');
+                    if (!pre) return;
+                    const id = 'mmd-' + Math.random().toString(36).slice(2, 9);
+                    Promise.resolve()
+                        .then(() => window.mermaid.render(id, code.textContent || ''))
+                        .then((res) => {
+                            const box = document.createElement('div');
+                            box.className = 'mermaid-box';
+                            box.innerHTML = (res && res.svg) || '';
+                            if (pre.parentNode) pre.parentNode.replaceChild(box, pre);
+                        })
+                        .catch(() => { code.dataset.rendered = ''; });   // 语法错就保留源码
+                });
+            })
+            .catch(() => { });
+    }
+
+    function decorateMarkdownImages(root) {
+        if (!root || !root.querySelectorAll) return;
+        root.querySelectorAll('img').forEach((img) => {
+            if (img.dataset.mddeco === '1') return;
+            img.dataset.mddeco = '1';
+            img.loading = 'lazy';
+            img.addEventListener('error', () => { img.classList.add('img-broken'); });
+        });
+        // 同一个段落里有多张图 → 横向滑动，不撑破气泡
+        root.querySelectorAll('p').forEach((p) => {
+            if (p.classList.contains('md-imgs')) return;
+            if (p.querySelectorAll('img').length >= 2) p.classList.add('md-imgs');
+        });
+    }
+
+    // 代码块：独立的头部（语言 + 复制），代码从头部下方开始，不重叠
     function decorateCodeBlocks(root) {
         if (!root || !root.querySelectorAll) return;
         root.querySelectorAll('pre').forEach((pre) => {
@@ -1750,16 +1856,20 @@ Example structure:
             pre.dataset.deco = '1';
             const code = pre.querySelector('code');
             const m = ((code && code.className) || '').match(/language-([\w+#.-]+)/);
-            if (m) {
-                const tag = document.createElement('span');
-                tag.className = 'code-lang';
-                tag.textContent = m[1];
-                pre.appendChild(tag);
-            }
+
+            const wrap = document.createElement('div');
+            wrap.className = 'code-wrap';
+            const head = document.createElement('div');
+            head.className = 'code-head';
+            const tag = document.createElement('span');
+            tag.className = 'code-lang';
+            tag.textContent = m ? m[1] : '代码';
+            head.appendChild(tag);
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'code-copy';
             btn.textContent = '复制';
+            head.appendChild(btn);
             btn.addEventListener('click', async (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -1783,7 +1893,13 @@ Example structure:
                 btn.classList.toggle('done', ok);
                 setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('done'); }, 1500);
             });
-            pre.appendChild(btn);
+
+            // 把 <pre> 套进 wrap：header 在上、代码在下
+            const parent = pre.parentNode;
+            if (!parent) return;
+            parent.insertBefore(wrap, pre);
+            wrap.appendChild(head);
+            wrap.appendChild(pre);
         });
     }
 
@@ -2879,6 +2995,51 @@ Example structure:
         home: () => showListPage(),
         open: (id) => window.__aichatOpenConv(id),
         log: (tag, obj) => { try { window.AIChatNative.e2eLog(String(tag), JSON.stringify(obj)); } catch (e) { } },
+        // 渲染一段 markdown 做视觉验收（代码块头部 / 公式 / mermaid / 图片）
+        demoMarkdown: function (t) {
+            try {
+                if (!t) t = [
+                    '## Markdown 渲染测试',
+                    '',
+                    '行内公式 $a^2+b^2=c^2$，块级公式：',
+                    '',
+                    '$$E = mc^2$$',
+                    '',
+                    '```js',
+                    'const n = 42;',
+                    'console.log(n);',
+                    '```',
+                    '',
+                    '```mermaid',
+                    'graph TD',
+                    '  A[开始] --> B{判断}',
+                    '  B -->|是| C[结束]',
+                    '  B -->|否| A',
+                    '```',
+                    '',
+                    '![示例图1](https://picsum.photos/seed/aichat1/600/400)',
+                    '',
+                    '![示例图2](https://picsum.photos/seed/aichat2/600/400)',
+                ].join('\n');
+                const prev = document.getElementById('e2e-md-row');
+                if (prev) prev.remove();
+                const box = document.createElement('div');
+                box.className = 'bubble-content';
+                box.innerHTML = renderMarkdown(String(t || ''));
+                const wrap = document.createElement('div');
+                wrap.className = 'msg-row assistant';
+                wrap.id = 'e2e-md-row';
+                wrap.innerHTML = getAvatarHTML(aiProfile, 'assistant');
+                const col = document.createElement('div'); col.className = 'bubble-col';
+                const b = document.createElement('div'); b.className = `bubble ${settings.bubbleStyle} assistant`;
+                b.appendChild(box); col.appendChild(b); wrap.appendChild(col);
+                hideWelcome();
+                messagesContainer.appendChild(wrap);
+                highlightCode(box);
+                scrollToBottom();
+                return true;
+            } catch (e) { return false; }
+        },
     };
 
     async function requestNotifyPermission() {

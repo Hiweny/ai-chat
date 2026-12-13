@@ -989,48 +989,90 @@ html, body {
 
 .bubble-content pre code {
     display: block;
-    /* 顶部留白给语言标签和复制按钮，别压住第一行代码 */
-    padding: 27px 16px 12px;
+    padding: 12px 14px;
     background: var(--code-bg);
-    border-radius: var(--radius-sm);
+    border-radius: 0;
     overflow-x: auto;
     line-height: 1.5;
 }
 
-/* 代码块：语言标签 + 复制按钮 */
-.bubble-content pre .code-lang {
-    position: absolute;
-    left: 12px;
-    top: 7px;
+/* 代码块：独立头部（语言 + 复制），与代码内容完全分开 */
+.bubble-content .code-wrap {
+    margin: 8px 0;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background: var(--code-bg);
+}
+.bubble-content .code-wrap pre { margin: 0; border-radius: 0; }
+.bubble-content .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px 5px 12px;
+    background: rgba(127,127,127,.10);
+    border-bottom: 1px solid rgba(127,127,127,.16);
+}
+.bubble-content .code-lang {
     font-family: var(--font-mono);
     font-size: 11px;
     letter-spacing: .02em;
     color: var(--text-secondary);
-    opacity: .7;
-    pointer-events: none;
+    opacity: .85;
     user-select: none;
 }
-
-.bubble-content pre .code-copy {
-    position: absolute;
-    right: 8px;
-    top: 6px;
+.bubble-content .code-copy {
     font-size: 11.5px;
     line-height: 1;
     padding: 4px 10px;
     border-radius: 8px;
     border: 1px solid rgba(127,127,127,.28);
-    background: rgba(127,127,127,.10);
+    background: rgba(127,127,127,.08);
     color: var(--text-secondary);
     cursor: pointer;
     transition: background .15s ease, color .15s ease;
     -webkit-tap-highlight-color: transparent;
 }
-.bubble-content pre .code-copy:active { background: rgba(127,127,127,.22); }
-.bubble-content pre .code-copy.done { color: #16a34a; border-color: rgba(22,163,74,.45); }
+.bubble-content .code-copy:active { background: rgba(127,127,127,.22); }
+.bubble-content .code-copy.done { color: #16a34a; border-color: rgba(22,163,74,.45); }
 
 /* markdown 细节优化：图片不撑破气泡、表格可横向滑、长链接自动换行 */
-.bubble-content img { max-width: 100%; height: auto; border-radius: 8px; }
+.bubble-content img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 10px;
+    display: block;
+    margin: 6px 0;
+    object-fit: contain;
+}
+/* 一段里连续多张图：横向滑动，单张仍按气泡内宽度自适应 */
+.bubble-content p.md-imgs {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+}
+.bubble-content p.md-imgs img {
+    flex: 0 0 auto;
+    max-width: none;
+    height: 168px;
+    width: auto;
+    margin: 0;
+}
+.bubble-content img.img-broken { display: none; }
+
+/* LaTeX（KaTeX）与流程图（mermaid） */
+.bubble-content .katex { font-size: 1.02em; }
+.bubble-content .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.bubble-content .mermaid-box {
+    margin: 8px 0;
+    padding: 8px;
+    border-radius: var(--radius-sm);
+    background: rgba(127,127,127,.06);
+    overflow-x: auto;
+}
+.bubble-content .mermaid-box svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 .bubble-content table { display: block; max-width: 100%; overflow-x: auto; white-space: nowrap; }
 .bubble-content p, .bubble-content li { overflow-wrap: anywhere; }
 .bubble-content hr {
