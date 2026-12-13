@@ -1858,12 +1858,19 @@ Example structure:
         if (!codes.length) return;
         loadScriptOnce(V.mermaid)
             .then(() => {
-                if (!window.mermaid) return;
-                window.mermaid.initialize({
+                if (!window.mermaid) {
+                    try { window.AIChatNative && window.AIChatNative.e2eLog('mermaid-missing', ''); } catch (e) { }
+                    return;
+                }
+                try {
+                    window.mermaid.initialize({
                     startOnLoad: false,
                     securityLevel: 'loose',
-                    theme: (document.body && document.body.classList.contains('dark')) ? 'dark' : 'default',
-                });
+                        theme: (document.body && document.body.classList.contains('dark')) ? 'dark' : 'default',
+                    });
+                } catch (e0) {
+                    try { window.AIChatNative && window.AIChatNative.e2eLog('mermaid-init-fail', String(e0 && e0.message || e0)); } catch (x) { }
+                }
                 Array.prototype.forEach.call(codes, (code) => {
                     if (code.dataset.rendered === '1') return;
                     code.dataset.rendered = '1';
@@ -1878,7 +1885,13 @@ Example structure:
                             box.innerHTML = (res && res.svg) || '';
                             if (pre.parentNode) pre.parentNode.replaceChild(box, pre);
                         })
-                        .catch(() => { code.dataset.rendered = ''; });   // 语法错就保留源码
+                        .catch((err) => {
+                            code.dataset.rendered = '';
+                            try {
+                                window.AIChatNative && window.AIChatNative.e2eLog('mermaid-fail',
+                                    String(err && (err.message || err) || 'unknown').slice(0, 180));
+                            } catch (x) { }
+                        });   // 语法错就保留源码
                 });
             })
             .catch(() => { });
