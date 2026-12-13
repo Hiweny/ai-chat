@@ -697,7 +697,7 @@ Example structure:
     function interruptBlock() {
         if (!isWaifuMode() || !waifu.remainder) return '';
         return `【刚才被打断】你（AI）上一条还没说完，对方就发了新消息。原本你还要继续说的是（这些是你自己的话，不是对方说的）：「${waifu.remainder.slice(0, 500)}」
-请自然处理：可以接着往下说、可以改口、也可以先回应新消息。不要复述被打断的内容，不要解释"我被中断了"，不要提"系统"或"协议"。`;
+请以对方最新这条消息为主来回复；只有和它明显相关时才顺带把上面那句话说完，否则直接丢掉、不要复述。不要解释"我被中断了"，不要提"系统"或"协议"。`;
     }
 
     // 模式跟着对话走
@@ -1670,9 +1670,55 @@ Example structure:
     function highlightCode(container) {
         if (typeof hljs !== 'undefined') {
             container.querySelectorAll('pre code').forEach((block) => {
-                hljs.highlightElement(block);
+                try { hljs.highlightElement(block); } catch (e) { }
             });
         }
+        decorateCodeBlocks(container);
+    }
+
+    // 代码块：语言标签 + 一键复制（普通/waifu 模式都生效）
+    function decorateCodeBlocks(root) {
+        if (!root || !root.querySelectorAll) return;
+        root.querySelectorAll('pre').forEach((pre) => {
+            if (pre.dataset.deco === '1') return;
+            pre.dataset.deco = '1';
+            const code = pre.querySelector('code');
+            const m = ((code && code.className) || '').match(/language-([\w+#.-]+)/);
+            if (m) {
+                const tag = document.createElement('span');
+                tag.className = 'code-lang';
+                tag.textContent = m[1];
+                pre.appendChild(tag);
+            }
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'code-copy';
+            btn.textContent = '复制';
+            btn.addEventListener('click', async (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const text = code ? code.innerText : pre.innerText;
+                let ok = false;
+                try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { }
+                if (!ok) {
+                    try {
+                        const ta = document.createElement('textarea');
+                        ta.value = text;
+                        ta.style.position = 'fixed';
+                        ta.style.opacity = '0';
+                        document.body.appendChild(ta);
+                        ta.select();
+                        document.execCommand('copy');
+                        ta.remove();
+                        ok = true;
+                    } catch (e) { }
+                }
+                btn.textContent = ok ? '已复制' : '复制失败';
+                btn.classList.toggle('done', ok);
+                setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('done'); }, 1500);
+            });
+            pre.appendChild(btn);
+        });
     }
 
     function hideWelcome() { if (welcomeScreen) welcomeScreen.style.display = 'none'; }
@@ -2852,6 +2898,12 @@ Example structure:
                 }
             }
             typing.row.remove();
+            // 生成期间用户又发了新消息 → 这轮回复已经过时，丢掉重来（否则会答非所问）
+            const lastUserNow = [...getMessages()].reverse().find(m => m.role === 'user');
+            if (lastUserNow && last.id && lastUserNow.id !== last.id) {
+                scheduleWaifuReply();
+                return;
+            }
             if (!fullText.trim()) {
                 renderSystemMessage('\u26a0\ufe0f 这次没有生成内容，可以再发一句试试');
             } else {
@@ -3594,7 +3646,10 @@ ${chunkText}
         }
     }
 
+    let _openConvToken = 0;
+
     function showListPage() {
+        _openConvToken++;                     // 用户主动回列表：取消还没跑完的"打开对话"重试
         document.body.classList.add('list-mode');
         renderListPage();
         nativeSetNav(true);
@@ -4751,12 +4806,16 @@ ${chunkText}
         window.__aichatOpenConv = function (id) {
             try {
                 if (!id) return;
-                const tries = [0, 300, 700, 1200, 1800, 2500, 3500, 5000, 7000, 9000, 12000];
-                tries.forEach(d => setTimeout(() => {
+                const token = ++_openConvToken;      // 新的打开请求会让旧的作废
+                const tries = [0, 200, 500, 900, 1400, 2000, 2800];
+                const attempt = (i) => {
+                    if (token !== _openConvToken) return;      // 已被"返回列表"或另一次打开取消
                     try {
-                        if (conversations[id]) { switchConversation(id); hideListPage(); }
+                        if (conversations[id]) { switchConversation(id); hideListPage(); return; }
                     } catch (e) { }
-                }, d));
+                    if (i + 1 < tries.length) setTimeout(() => attempt(i + 1), tries[i + 1] - tries[i]);
+                };
+                attempt(0);
             } catch (e) { }
         };
         window.__aichatNewChat = function () {

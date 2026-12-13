@@ -239,6 +239,8 @@ public class ShellActivity extends Activity {
         pushMetricsToWeb();
         // 回到前台：前端把后台期间新增的消息补渲染出来（通知点进来才不会看到"空对话"）
         ChatHost.evalJs("(function(){try{window.__aichatResume&&window.__aichatResume()}catch(e){}})()");
+        // 从网页/面板回来时导航可能被残留的隐藏状态盖住，这里兜底恢复
+        if (currentTab != TAB_MSG) setNavHidden(false);
     }
 
     @Override
@@ -615,7 +617,16 @@ public class ShellActivity extends Activity {
     /** 网页请求进入/退出全屏对话：隐藏/显示底部导航（只做位移动画，不改 WebView 高度，避免重排闪烁）。 */
     public void setNavHidden(final boolean hide) {
         runOnUiThread(() -> {
-            if (navHidden == hide) { ChatHost.pushMetrics(); return; }
+            if (navHidden == hide) {
+                // 状态一致但视图可能因为动画被打断而残留 GONE，这里做一次自愈
+                if (!hide && bottomNav != null && bottomNav.getVisibility() != View.VISIBLE) {
+                    bottomNav.setVisibility(View.VISIBLE);
+                    bottomNav.setAlpha(1f);
+                    bottomNav.setTranslationY(0f);
+                }
+                ChatHost.pushMetrics();
+                return;
+            }
             navHidden = hide;
             if (bottomNav != null) {
                 bottomNav.animate().cancel();
@@ -758,7 +769,7 @@ public class ShellActivity extends Activity {
         set.addView(makeRow("超时（秒）", "timeout"));
         set.addView(makeRowCycle("思考策略", "thinking_mode", new String[]{"auto", "on", "off"}, "跟随/强制开/强制关"));
         set.addView(makeRowCycle("搜索策略", "search_mode", new String[]{"auto", "on", "off"}, "跟随/强制开/强制关"));
-        set.addView(makeSwitch("无状态模式", "每次发送完整对话（默认关闭：用官网会话记忆，更省更稳；开启后每轮全量重发）", "stateless"));
+        set.addView(makeSwitch("无状态模式", "每次发送完整对话（不依赖官网会话记忆）", "stateless"));
         set.addView(makeSwitch("自动新开对话", "上下文达阈值时自动新建对话，并尽力删除旧会话", "auto_newchat"));
         set.addView(makeRow("上下文上限（tokens）", "context_tokens"));
         set.addView(makeRow("单次输入上限（字符）", "max_prompt_chars"));
@@ -878,8 +889,7 @@ public class ShellActivity extends Activity {
         col.addView(h);
         row.addView(col);
         Switch sw = new Switch(this);
-        // 「无状态模式」默认关闭：走官网会话记忆（链式投喂），请求体更小、更像真人，掉登录/被风控的概率更低
-        boolean defOn = "keep_screen".equals(key)
+        boolean defOn = "keep_screen".equals(key) || "stateless".equals(key)
                 || "auto_newchat".equals(key) || "pre_switch".equals(key);
         sw.setChecked(Util.prefs(this).getBoolean(key, defOn));
         sw.setOnCheckedChangeListener((b, checked) -> {

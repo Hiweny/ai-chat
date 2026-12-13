@@ -361,7 +361,20 @@
       if (finished) return;
       finished = true;
       clearInterval(poll);
-      try { lastLen = feedSSE(state, _origRespTextGetter.call(xhr) || '', lastLen); } catch (e) {}
+      var raw = '';
+      try { raw = _origRespTextGetter.call(xhr) || ''; } catch (e) { raw = ''; }
+      try { lastLen = feedSSE(state, raw, lastLen); } catch (e) {}
+      // 收尾补解析：SSE 最后一行往往没有换行符，feedSSE 会跳过，导致结尾一段内容丢失
+      if (raw.length > lastLen) {
+        var lines2 = raw.substring(lastLen).split('\n');
+        for (var q = 0; q < lines2.length; q++) {
+          var ln2 = lines2[q];
+          if (!ln2 || ln2.indexOf('data:') !== 0) continue;
+          var payload2 = ln2.replace(/^data:\s*/, '');
+          if (!payload2 || payload2 === '[DONE]') continue;
+          try { var d2 = JSON.parse(payload2); if (d2 && d2.v !== undefined) state.update(d2); } catch (e3) {}
+        }
+      }
       var content = state.content(), thinking = state.thinking();
       var rid = currentReqId();
       if (rid) {
