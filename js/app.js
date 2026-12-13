@@ -1759,6 +1759,24 @@ Example structure:
     };
     const _scriptCache = {};
 
+    // APK 内把未捕获的 JS 错误打到日志，便于远程定位第三方脚本的问题
+    try {
+        if (window.AIChatNative) {
+            window.addEventListener('error', function (e) {
+                try {
+                    window.AIChatNative.e2eLog('js-error',
+                        String(e && e.message || e && e.type) + ' @ ' + String((e && e.filename) || '').split('/').pop());
+                } catch (x) { }
+            });
+            window.addEventListener('unhandledrejection', function (e) {
+                try {
+                    var r = e && e.reason;
+                    window.AIChatNative.e2eLog('js-reject', String(r && (r.message || r) || 'unknown').slice(0, 200));
+                } catch (x) { }
+            });
+        }
+    } catch (e) { }
+
     function loadScriptOnce(src) {
         if (_scriptCache[src]) return _scriptCache[src];
         _scriptCache[src] = new Promise((resolve, reject) => {
@@ -1766,7 +1784,12 @@ Example structure:
             el.src = src;
             el.async = true;
             el.onload = () => {
-                try { if (window.AIChatNative && window.AIChatNative.e2eLog) window.AIChatNative.e2eLog('script-ok', src.split('/').pop()); } catch (e) { }
+                try {
+                    if (window.AIChatNative && window.AIChatNative.e2eLog) {
+                        window.AIChatNative.e2eLog('script-ok', src.split('/').pop()
+                            + ' mermaid=' + (typeof window.mermaid) + ' katex=' + (typeof window.katex));
+                    }
+                } catch (e) { }
                 resolve(true);
             };
             el.onerror = () => {
@@ -3045,7 +3068,7 @@ Example structure:
                     mermaidCodes: document.querySelectorAll('code.language-mermaid').length,
                     mermaidBoxes: document.querySelectorAll('.mermaid-box').length,
                     codeWraps: document.querySelectorAll('.code-wrap').length,
-                    mdImgs: document.querySelectorAll('p.md-imgs').length,
+                    mdImgs: document.querySelectorAll('.md-imgs').length,
                 });
             } catch (e) { return '{}'; }
         },
