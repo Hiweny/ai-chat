@@ -118,7 +118,9 @@ runjs 'var d=window.__AICHAT_DEBUG__;d.log("after-del",{n:d.convCount()})'
 adb shell screencap -p /sdcard/e6.png && adb pull /sdcard/e6.png out/e6.png
 # Markdown 渲染验收：代码块头部 / 公式 / mermaid / 图片
 runjs 'window.__AICHAT_DEBUG__.demoMarkdown()'
-sleep 10
+sleep 20
+runjs 'window.__AICHAT_DEBUG__.log("md-diag",window.__AICHAT_DEBUG__.mdDiag())'
+sleep 2
 adb shell screencap -p /sdcard/e8.png && adb pull /sdcard/e8.png out/e8.png
 adb shell uiautomator dump /sdcard/u8.xml >/dev/null 2>&1 && adb pull /sdcard/u8.xml out/u8.xml || true
 # 启动页：杀掉进程重进，应该落在消息列表（不是上次打开的对话）

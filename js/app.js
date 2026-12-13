@@ -2995,6 +2995,18 @@ Example structure:
         home: () => showListPage(),
         open: (id) => window.__aichatOpenConv(id),
         log: (tag, obj) => { try { window.AIChatNative.e2eLog(String(tag), JSON.stringify(obj)); } catch (e) { } },
+        mdDiag: function () {
+            try {
+                return JSON.stringify({
+                    katex: !!window.katex,
+                    mermaid: !!window.mermaid,
+                    mermaidCodes: document.querySelectorAll('code.language-mermaid').length,
+                    mermaidBoxes: document.querySelectorAll('.mermaid-box').length,
+                    codeWraps: document.querySelectorAll('.code-wrap').length,
+                    mdImgs: document.querySelectorAll('p.md-imgs').length,
+                });
+            } catch (e) { return '{}'; }
+        },
         // 渲染一段 markdown 做视觉验收（代码块头部 / 公式 / mermaid / 图片）
         demoMarkdown: function (t) {
             try {
