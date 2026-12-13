@@ -1765,8 +1765,15 @@ Example structure:
             const el = document.createElement('script');
             el.src = src;
             el.async = true;
-            el.onload = () => resolve(true);
-            el.onerror = () => { delete _scriptCache[src]; reject(new Error('load ' + src)); };
+            el.onload = () => {
+                try { if (window.AIChatNative && window.AIChatNative.e2eLog) window.AIChatNative.e2eLog('script-ok', src.split('/').pop()); } catch (e) { }
+                resolve(true);
+            };
+            el.onerror = () => {
+                try { if (window.AIChatNative && window.AIChatNative.e2eLog) window.AIChatNative.e2eLog('script-fail', src); } catch (e) { }
+                delete _scriptCache[src];
+                reject(new Error('load ' + src));
+            };
             document.head.appendChild(el);
         });
         return _scriptCache[src];
