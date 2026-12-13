@@ -1759,6 +1759,16 @@ Example structure:
     };
     const _scriptCache = {};
 
+    // 老版本 WebView 没有 structuredClone（mermaid 10 依赖它），补一个够用的实现
+    try {
+        if (typeof window.structuredClone !== 'function') {
+            window.structuredClone = function (v) {
+                if (v === undefined || v === null || typeof v !== 'object') return v;
+                try { return JSON.parse(JSON.stringify(v)); } catch (e) { return v; }
+            };
+        }
+    } catch (e) { }
+
     // APK 内把未捕获的 JS 错误打到日志，便于远程定位第三方脚本的问题
     try {
         if (window.AIChatNative) {
