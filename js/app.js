@@ -749,11 +749,11 @@ Example structure:
         const p = currentProvider();
         const idle = !!o.idle;
         return {
-            // 主动消息只允许纯聊天，任何协议都不给，否则它会在主动消息里输出标记
+            // 主动消息也保留「多条短消息」和「生图」；联网检索在主动消息里没有意义，故不给
             nativeTools: !idle && !!settings.searchEnabled && p.type === 'openai' && p.tools !== false,
             textSearch: !idle && !!settings.searchEnabled && p.type !== 'openai',
-            image: !idle && !o.noImage && !!settings.imageGenEnabled && hasImageKey(),
-            waifu: !idle && isWaifuMode(),
+            image: !o.noImage && !!settings.imageGenEnabled && hasImageKey(),
+            waifu: isWaifuMode(),
             idle: idle,
         };
     }
@@ -1844,6 +1844,8 @@ Example structure:
 
     async function sendForRegenerate(userMsg) {
         if (isGenerating) return;
+        // waifu 模式：必须走多气泡流程，否则 ||| 拆出来的多条会全挤在一个气泡里
+        if (isWaifuMode()) { runWaifuTurn(); return; }
         turnConvId = activeConvId;
         const tailMsg = getMessages().slice(-1)[0];
         const regenOpts = (tailMsg && tailMsg.role === 'user' && Array.isArray(tailMsg.images) && tailMsg.images.length)
@@ -2589,7 +2591,7 @@ Example structure:
 
     function buildIdleSystem(gapMs, reason) {
         // 主动消息：能力清单只保留「主动消息」这一项，避免它顺手输出搜索/生图标记
-        return headBlocks({ gapMs, idle: true, idleReason: reason, noImage: true });
+        return headBlocks({ gapMs, idle: true, idleReason: reason });
     }
 
     function parseIdleReply(text) {
@@ -2650,9 +2652,9 @@ Example structure:
         if (!isWaifuMode()) return;          // 主动消息只在 waifu 模式的对话里，普通对话不插话
         const convId = activeConvId;
         if (!convId || !conversations[convId]) return;
+        // 保留原始分条（含 <genimg> 标签），否则后台落库时生图会被剥掉
         const parts = splitWaifuMessages(filterAd(text))
-            .map(p => filterAd(extractGenimg(p).text))
-            .filter(t => t && t.trim());
+            .filter(p => p && p.trim());
         if (!parts.length) return;
 
         // 不在前台、或在列表页：绝不依赖动画/定时器，直接把消息落库（否则后台节流会让消息丢失）
@@ -2660,7 +2662,18 @@ Example structure:
         if (!watching) {
             const ts = Date.now();
             turnConvId = convId;
-            parts.forEach(t => pushToTurnConv({ role: 'assistant', content: t, timestamp: ts, id: uid(), idle: true }));
+            for (const raw of parts) {
+                const g = extractGenimg(raw);
+                if (g.text) pushToTurnConv({ role: 'assistant', content: g.text, timestamp: ts, id: uid(), idle: true });
+                if (g.prompt && settings.imageGenEnabled && hasImageKey()) {
+                    try {
+                        const src = await requestImage(g.prompt);
+                        const iid = uid();
+                        await imgPut({ id: iid, data: src, prompt: g.prompt, createdAt: Date.now() });
+                        pushToTurnConv({ role: 'assistant', type: 'image', imageId: iid, prompt: g.prompt, timestamp: Date.now(), id: uid(), idle: true });
+                    } catch (e) { }
+                }
+            }
             saveAll();
             try { saveConversationNow(); } catch (e) { }   // 后台定时器会被节流，立刻落盘
             return;
