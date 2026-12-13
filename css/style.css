@@ -1046,14 +1046,15 @@ html, body {
     object-fit: contain;
 }
 /* 一段里连续多张图：横向滑动，单张仍按气泡内宽度自适应 */
-.bubble-content p.md-imgs {
+.bubble-content .md-imgs {
     display: flex;
     gap: 8px;
     overflow-x: auto;
     padding-bottom: 4px;
+    margin: 6px 0;
     -webkit-overflow-scrolling: touch;
 }
-.bubble-content p.md-imgs img {
+.bubble-content .md-imgs img {
     flex: 0 0 auto;
     max-width: none;
     height: 168px;

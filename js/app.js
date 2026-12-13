@@ -1746,6 +1746,17 @@ Example structure:
 
     /* ---------- 富文本增强：代码块头部 / 图片 / 数学公式 / mermaid ---------- */
     const CDN = 'https://cdn.jsdelivr.net/npm';
+    // APK 里用打包好的本地副本（离线可用、加载快），网页版走 CDN
+    const VENDOR_BASE = (function () {
+        try { if (location.hostname === 'aichat.local') return '/vendor'; } catch (e) { }
+        return null;
+    })();
+    const V = {
+        katexJs: VENDOR_BASE ? VENDOR_BASE + '/katex/katex.min.js' : CDN + '/katex@0.16.9/dist/katex.min.js',
+        katexCss: VENDOR_BASE ? VENDOR_BASE + '/katex/katex.min.css' : CDN + '/katex@0.16.9/dist/katex.min.css',
+        katexAuto: VENDOR_BASE ? VENDOR_BASE + '/katex/auto-render.min.js' : CDN + '/katex@0.16.9/dist/contrib/auto-render.min.js',
+        mermaid: VENDOR_BASE ? VENDOR_BASE + '/mermaid/mermaid.min.js' : CDN + '/mermaid@10.9.1/dist/mermaid.min.js',
+    };
     const _scriptCache = {};
 
     function loadScriptOnce(src) {
@@ -1783,9 +1794,9 @@ Example structure:
     function renderMath(root) {
         const text = root.textContent || '';
         if (!/(\$\$|\\\(|\\\[)/.test(text)) return;
-        loadCssOnce(CDN + '/katex@0.16.9/dist/katex.min.css');
-        loadScriptOnce(CDN + '/katex@0.16.9/dist/katex.min.js')
-            .then(() => loadScriptOnce(CDN + '/katex@0.16.9/dist/contrib/auto-render.min.js'))
+        loadCssOnce(V.katexCss);
+        loadScriptOnce(V.katexJs)
+            .then(() => loadScriptOnce(V.katexAuto))
             .then(() => {
                 if (!window.renderMathInElement) return;
                 window.renderMathInElement(root, {
@@ -1805,7 +1816,7 @@ Example structure:
     function renderMermaid(root) {
         const codes = root.querySelectorAll('code.language-mermaid');
         if (!codes.length) return;
-        loadScriptOnce(CDN + '/mermaid@10.9.1/dist/mermaid.min.js')
+        loadScriptOnce(V.mermaid)
             .then(() => {
                 if (!window.mermaid) return;
                 window.mermaid.initialize({
@@ -1841,11 +1852,35 @@ Example structure:
             img.loading = 'lazy';
             img.addEventListener('error', () => { img.classList.add('img-broken'); });
         });
-        // 同一个段落里有多张图 → 横向滑动，不撑破气泡
+        // 同一个段落里有多张图 → 横向滑动
         root.querySelectorAll('p').forEach((p) => {
             if (p.classList.contains('md-imgs')) return;
             if (p.querySelectorAll('img').length >= 2) p.classList.add('md-imgs');
         });
+        // 连续多张「图独占一段」→ 合并成一个横向滑动容器
+        try {
+            const kids = Array.prototype.slice.call(root.children);
+            const isImgOnlyP = (el) => el && el.tagName === 'P' && el.querySelectorAll('img').length === 1
+                && !String(el.textContent || '').trim();
+            let i = 0;
+            while (i < kids.length) {
+                if (!isImgOnlyP(kids[i])) { i++; continue; }
+                let j = i;
+                const group = [];
+                while (j < kids.length && isImgOnlyP(kids[j])) { group.push(kids[j]); j++; }
+                if (group.length >= 2) {
+                    const box = document.createElement('div');
+                    box.className = 'md-imgs';
+                    root.insertBefore(box, group[0]);
+                    group.forEach(p => {
+                        const im = p.querySelector('img');
+                        if (im) box.appendChild(im);
+                        p.remove();
+                    });
+                }
+                i = j;
+            }
+        } catch (e) { }
     }
 
     // 代码块：独立的头部（语言 + 复制），代码从头部下方开始，不重叠
