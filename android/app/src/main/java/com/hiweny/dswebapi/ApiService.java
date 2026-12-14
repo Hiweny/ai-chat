@@ -748,11 +748,17 @@ public class ApiService extends Service {
                         String content = stripCiteMarkers(r.optString("content"));
                         boolean ok = r.optBoolean("ok") || !content.isEmpty() || !r.optString("thinking").isEmpty();
                         if (!ok) {
-                            // 错误：发一条错误内容后正常收尾
-                            writeChunk(res, lock, OpenAiAdapter.chunk(id, model, created, delta("content", "\n[错误] " + r.optString("error", "UNKNOWN")), null));
+                            String errStr = r.optString("error", "UNKNOWN");
+                            if ("TIMEOUT".equals(errStr) && emitted[0] > 0) {
+                                // 上游超时但已经输出了一部分：保留正文直接收尾，别在末尾追加一行 [错误]
+                                Util.log("上游超时，已输出 " + emitted[0] + " 字，直接收尾");
+                            } else {
+                                // 错误：发一条错误内容后正常收尾
+                                writeChunk(res, lock, OpenAiAdapter.chunk(id, model, created, delta("content", "\n[错误] " + errStr), null));
+                            }
                             writeChunk(res, lock, OpenAiAdapter.chunk(id, model, created, emptyDelta(), "stop"));
                             finishSse(res, lock);
-                            lastCallInfo = "失败: " + r.optString("error");
+                            lastCallInfo = "失败: " + errStr;
                             return;
                         }
                         OpenAiAdapter.ChatResult cr = OpenAiAdapter.process(r.optString("thinking"), content, toolNames, toolDefs);

@@ -952,7 +952,8 @@ Example structure:
 
     // 统一返回 { text, toolCalls }
     async function callChat(opts) {
-        const { promptText, messages, onDelta, signal, tools } = opts;
+        const { promptText, messages, onDelta, signal, tools, onActivity } = opts;
+        const tick = () => { try { if (typeof onActivity === 'function') onActivity(); } catch (e) { } };
         const p = currentProvider();
         const out = { text: '', toolCalls: [] };
 
@@ -999,6 +1000,7 @@ Example structure:
             while (true) {
                 const { value, done } = await reader.read();
                 if (done) break;
+                tick();                       // 收到任何字节（含 reasoning / keepalive ping）都算有活动
                 buf += dec.decode(value, { stream: true });
                 let idx;
                 while ((idx = buf.indexOf('\n')) >= 0) {
@@ -1040,6 +1042,7 @@ Example structure:
         while (true) {
             const { value, done } = await reader.read();
             if (done) break;
+            tick();
             const d = dec.decode(value, { stream: true });
             out.text += d;
             onDelta(d);
@@ -2212,6 +2215,7 @@ Example structure:
                 promptText: prompt,
                 messages: chatMessages,
                 signal: abortController.signal,
+                onActivity: bumpTimeout,
                 tools: useNativeTools ? [WEB_SEARCH_TOOL] : null,
                 onDelta: (d) => {
                     try{bumpTimeout();}catch(e){}
@@ -2260,6 +2264,7 @@ Example structure:
                         promptText: prompt,
                         messages: chatMessages,
                         signal: abortController.signal,
+                        onActivity: bumpTimeout,
                         tools: null,
                         onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                     });
@@ -2286,6 +2291,7 @@ Example structure:
                             promptText: fitPrompt(secondPrompt),
                             messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
                             signal: abortController.signal,
+                            onActivity: bumpTimeout,
                             onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                         });
                     } catch (e) {
@@ -2552,6 +2558,7 @@ Example structure:
                 promptText: prompt,
                 messages: chatMessages,
                 signal: abortController.signal,
+                onActivity: bumpTimeout,
                 tools: useNativeTools ? [WEB_SEARCH_TOOL] : null,
                 onDelta: (d) => {
                     try{bumpTimeout();}catch(e){}
@@ -2600,6 +2607,7 @@ Example structure:
                         promptText: prompt,
                         messages: chatMessages,
                         signal: abortController.signal,
+                        onActivity: bumpTimeout,
                         tools: null,
                         onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                     });
@@ -2626,6 +2634,7 @@ Example structure:
                             promptText: fitPrompt(secondPrompt),
                             messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
                             signal: abortController.signal,
+                            onActivity: bumpTimeout,
                             onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                         });
                     } catch (e) {

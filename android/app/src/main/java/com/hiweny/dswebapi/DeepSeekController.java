@@ -194,12 +194,20 @@ public class DeepSeekController {
             return null;
         }
         final String reqId = newReqId();
+        // 空闲超时：每收到一段输出就重新计时（长思考 + 长回复不能被整体时限砍断）
+        final Runnable[] killer = new Runnable[1];
         streams.put(reqId, new StreamListener() {
             @Override public void onDelta(String t, String c, boolean r) {
+                try {
+                    if (killer[0] != null) {
+                        main.removeCallbacks(killer[0]);
+                        main.postDelayed(killer[0], (timeoutSec + 5) * 1000L);
+                    }
+                } catch (Throwable ignored) {}
                 if (l != null) l.onDelta(t, c, r);
             }
             @Override public void onFinish(JSONObject result) {
-                main.removeCallbacksAndMessages(reqId);
+                try { if (killer[0] != null) main.removeCallbacks(killer[0]); } catch (Throwable ignored) {}
                 if (l != null) l.onFinish(result);
             }
         });
@@ -212,14 +220,16 @@ public class DeepSeekController {
         eval("window.DSKB ? DSKB.send(" + arg + ") : (function(){try{DSB.onEvent(JSON.stringify({type:'reply',reqId:'"
                 + reqId + "',ok:false,error:'NO_BRIDGE'}))}catch(e){}})();");
 
-        main.postDelayed(new Runnable() {
+        Runnable kill = new Runnable() {
             @Override public void run() {
                 if (streams.remove(reqId) != null) {
                     JSONObject e = err("TIMEOUT");
                     if (l != null) l.onFinish(e);
                 }
             }
-        }, (timeoutSec + 5) * 1000L);
+        };
+        killer[0] = kill;
+        main.postDelayed(kill, (timeoutSec + 5) * 1000L);
         return reqId;
     }
 
