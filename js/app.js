@@ -3476,6 +3476,51 @@ Example structure:
     }
 
     // ========== 消息编辑 ==========
+    function showEditDialog(msg) {
+        if (isGenerating) return;
+        contextMenuTarget = msg;
+        editInput.value = msg.content;
+        editOverlay.classList.add('active');
+        editPanel.classList.add('active');
+        setTimeout(() => editInput.focus(), 100);
+    }
+
+    function closeEditDialog() {
+        editOverlay.classList.remove('active');
+        editPanel.classList.remove('active');
+        contextMenuTarget = null;
+    }
+
+    function confirmEdit() {
+        if (!contextMenuTarget) return;
+        const newContent = editInput.value.trim();
+        if (!newContent) {
+            showToast('消息内容不能为空', 'warning');
+            return;
+        }
+
+        const msgs = getMessages();
+        const idx = msgs.indexOf(contextMenuTarget);
+        if (idx < 0) {
+            closeEditDialog();
+            return;
+        }
+
+        // 更新消息内容
+        contextMenuTarget.content = newContent;
+        contextMenuTarget.timestamp = Date.now();
+
+        // 删除该消息之后的所有消息
+        msgs.splice(idx + 1);
+
+        closeEditDialog();
+
+        // 重建UI后基于已存在的用户消息重新生成
+        // 注意：这里不能再用 sendMessage，否则会再 push 一条相同消息，出现"连发两次"
+        rebuildMessagesUI();
+        sendForRegenerate(newContent);
+    }
+
     // ========== 消息搜索 ==========
     function toggleMsgSearch(show) {
         if (show) {
