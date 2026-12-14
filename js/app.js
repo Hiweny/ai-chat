@@ -728,7 +728,7 @@ Example structure:
             const brief = p.length > 140 ? p.slice(0, 140) + '…' : p;
             return `[发了一张图片，画面：${brief}]`;
         }
-        return stripProtocolMarkers(m.ctx || m.content || '');
+        return stripCiteMarkers(stripProtocolMarkers(m.ctx || m.content || ''));
     }
 
     /** 历史里曾经出现过的协议标记要剥掉，否则模型会照着模仿，开关关了也照样"调用工具" */
@@ -799,6 +799,18 @@ Example structure:
             + '\n\n除上面列出的用法外，不要输出任何其它标记，也不要自己发明工具名或调用格式；这些标记不要出现在给用户看的正文里。';
     }
 
+    // 普通模式：告诉模型前端能渲染富文本，别一路干巴巴纯文本（按需使用，不强制）
+    function markdownNote() {
+        return '【排版与富文本】本应用前端会渲染 Markdown，你可以自然地用它把回答理清楚（按内容需要灵活选用，不必刻意堆砌）：\n'
+            + '- 常规：标题、**粗体**、*斜体*、有序/无序列表、> 引用、表格、`行内代码`、代码块（会语法高亮并带复制按钮）、链接（点开会用系统浏览器打开）\n'
+            + '- 数学公式：行内 $...$、块级 $$...$$，也支持 \\( \\) 与 \\[ \\] 写法，前端用 KaTeX 渲染\n'
+            + '- 图表：mermaid 代码块（flowchart / sequenceDiagram / classDiagram / gantt / pie 等），会渲染成图\n'
+            + '- 图片：![说明](https://图片直链) 会直接显示，相邻多张会自动排成一行横滑；也可以直接贴裸图片 URL\n'
+            + '- 其它：任务列表 - [ ] / - [x]、脚注 [^1]、分隔线 ---\n'
+            + '用法建议：闲聊和短回答正常说话、少量强调即可；讲步骤用列表，做对比用表格，画结构/流程用 mermaid，写公式用 LaTeX。'
+            + '不要在正文里解释这些语法本身，也不要输出前端渲染不出来的格式。';
+    }
+
     function headBlocks(opts) {
         const o = opts || {};
         const caps = capabilityProfile(o);
@@ -811,6 +823,7 @@ Example structure:
 
         parts.push(capabilityBlock(caps));
         if (caps.waifu) parts.push(getPrompt('waifu'));
+        if (!caps.waifu && !caps.idle) parts.push(markdownNote());
         if (caps.image) {
             const ip = imageProtocol();
             if (ip) parts.push(ip);
@@ -1087,7 +1100,14 @@ Example structure:
     }
 
     // ========== Markdown 渲染 ==========
+    // DeepSeek 联网搜索会在正文里留下 [reference:N] / [citation:N] 标记，前端不做来源跳转，直接剥掉
+    function stripCiteMarkers(t) {
+        if (!t) return t;
+        return String(t).replace(/\s*\[(?:citation|reference):\d+\]/g, '');
+    }
+
     function renderMarkdown(text) {
+        text = stripCiteMarkers(text);
         if (!converter) return escapeHTML(text);
         // 先把公式挖出来做占位：否则 showdown 会把 \[ \] \( \) 里的反斜杠当转义吃掉，
         // 导致公式到 KaTeX 那里已经残缺、渲染不出来
@@ -1557,14 +1577,8 @@ Example structure:
             copyBtn.title = '复制';
             copyBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                let txt = msg.content || '';
-                // 优先复制用户选中的那一段，没有选区才复制整条
-                try {
-                    const live = String(window.getSelection ? window.getSelection() : '').trim();
-                    if (live) txt = live;
-                    else if (_lastSelText && _lastSelMsgId && msg.id && _lastSelMsgId === msg.id) txt = _lastSelText;
-                } catch (e) { }
-                navigator.clipboard.writeText(txt).then(() => {
+                const txt = msg.content || '';
+                navigator.clipboard.writeText(filterAd(stripCiteMarkers(txt))).then(() => {
                     copyBtn.innerHTML = '\u2705';
                     copyBtn.classList.add('copied');
                     setTimeout(() => { copyBtn.innerHTML = '\u{1f4cb}'; copyBtn.classList.remove('copied'); }, 1500);
@@ -2180,10 +2194,17 @@ Example structure:
         updateInputState();
         abortController = new AbortController();
 
-        const timeoutId = setTimeout(() => { if (abortController) abortController.abort(); }, REQUEST_TIMEOUT);
+        // 空闲超时：每收到一段数据就重新计时，长回复不会被 90 秒整体时限砍断
+        let timeoutId = null;
+        const bumpTimeout = () => {
+            if (timeoutId) clearTimeout(timeoutId);
+            timeoutId = setTimeout(() => { if (abortController) abortController.abort(); }, REQUEST_TIMEOUT);
+        };
+        bumpTimeout();
 
+        // 注意：fullText 必须在 try 外声明，catch（含 AbortError）里要用它收尾
+        let fullText = '';
         try {
-            let fullText = '';
             const useNativeTools = settings.searchEnabled && !localSearchEnabled() && currentProvider().type === 'openai';
             let chatMessages = buildMessages(userMsg, undefined, regenOpts);
 
@@ -2294,10 +2315,14 @@ Example structure:
         } catch (err) {
             clearTimeout(timeoutId);
             if (err.name === 'AbortError') {
-                const partial = aiContent.textContent;
-                if (partial && partial !== '思考中...') {
-                    aiContent.innerHTML += ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
-                    pushToTurnConv({ role: 'assistant', content: filterAd(partial), timestamp: Date.now(), id: uid() });
+                // 收尾必须用原始 Markdown 源文本：以前取 DOM 的 textContent，
+                // 存进去的是渲染后的纯文本，切回对话后代码块/公式/表格全都变回一堆符号
+                let stopped = '';
+                try { stopped = filterAd(extractGenimg(stripGenimgStreaming(stripSearchCall(fullText))).text).trim(); } catch (e) { stopped = ''; }
+                if (stopped) {
+                    aiContent.innerHTML = renderMarkdown(stopped) + ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
+                    try { highlightCode(aiContent); } catch (e) { }
+                    pushToTurnConv({ role: 'assistant', content: stopped, timestamp: Date.now(), id: uid() });
                 } else {
                     aiContent.innerHTML = '\u23f1 请求超时或已停止';
                 }
@@ -2474,7 +2499,7 @@ Example structure:
 
     // ---------- 普通模式：一问一答，流式 ----------
     async function runNormalTurn(userMsg, opts) {
-        if (isGenerating) return;
+        if (isGenerating) { showToast('上一条还在生成中，等它说完再发；想中止就点输入框右边的停止按钮', 'info', 2400); return; }
         turnConvId = activeConvId;
         const noImage = !!(opts && opts.noImage);
 
@@ -2517,8 +2542,9 @@ Example structure:
         };
         try{bumpTimeout();}catch(e){}
 
+        // 注意：fullText 必须在 try 外声明，catch（含 AbortError）里要用它收尾
+        let fullText = '';
         try {
-            let fullText = '';
             const useNativeTools = settings.searchEnabled && !localSearchEnabled() && currentProvider().type === 'openai';
             let chatMessages = buildMessages(userMsg, undefined, opts);
 
@@ -2629,10 +2655,14 @@ Example structure:
         } catch (err) {
             clearTimeout(timeoutId);
             if (err.name === 'AbortError') {
-                const partial = aiContent.textContent;
-                if (partial && partial !== '思考中...') {
-                    aiContent.innerHTML += ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
-                    pushToTurnConv({ role: 'assistant', content: filterAd(partial), timestamp: Date.now(), id: uid() });
+                // 收尾必须用原始 Markdown 源文本：以前取 DOM 的 textContent，
+                // 存进去的是渲染后的纯文本，切回对话后代码块/公式/表格全都变回一堆符号
+                let stopped = '';
+                try { stopped = filterAd(extractGenimg(stripGenimgStreaming(stripSearchCall(fullText))).text).trim(); } catch (e) { stopped = ''; }
+                if (stopped) {
+                    aiContent.innerHTML = renderMarkdown(stopped) + ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
+                    try { highlightCode(aiContent); } catch (e) { }
+                    pushToTurnConv({ role: 'assistant', content: stopped, timestamp: Date.now(), id: uid() });
                 } else {
                     aiContent.innerHTML = '\u23f1 请求超时或已停止';
                 }
@@ -3446,65 +3476,6 @@ Example structure:
     }
 
     // ========== 消息编辑 ==========
-    let _lastSelText = '', _lastSelMsgId = '';
-    if (typeof document !== 'undefined') {
-        document.addEventListener('selectionchange', () => {
-            try {
-                const sel = window.getSelection ? window.getSelection() : null;
-                const t = sel ? String(sel.toString() || '') : '';
-                if (!t || !t.trim()) return;            // 选区被清掉时保留上一次的记录
-                let el = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
-                const row = el && el.closest ? el.closest('.msg-row') : null;
-                _lastSelText = t;
-                _lastSelMsgId = row ? (row.dataset.msgId || '') : '';
-            } catch (e) { }
-        });
-    }
-    function showEditDialog(msg) {
-        if (isGenerating) return;
-        contextMenuTarget = msg;
-        editInput.value = msg.content;
-        editOverlay.classList.add('active');
-        editPanel.classList.add('active');
-        setTimeout(() => editInput.focus(), 100);
-    }
-
-    function closeEditDialog() {
-        editOverlay.classList.remove('active');
-        editPanel.classList.remove('active');
-        contextMenuTarget = null;
-    }
-
-    function confirmEdit() {
-        if (!contextMenuTarget) return;
-        const newContent = editInput.value.trim();
-        if (!newContent) {
-            showToast('消息内容不能为空', 'warning');
-            return;
-        }
-
-        const msgs = getMessages();
-        const idx = msgs.indexOf(contextMenuTarget);
-        if (idx < 0) {
-            closeEditDialog();
-            return;
-        }
-
-        // 更新消息内容
-        contextMenuTarget.content = newContent;
-        contextMenuTarget.timestamp = Date.now();
-
-        // 删除该消息之后的所有消息
-        msgs.splice(idx + 1);
-
-        closeEditDialog();
-
-        // 重建UI后基于已存在的用户消息重新生成
-        // 注意：这里不能再用 sendMessage，否则会再 push 一条相同消息，出现"连发两次"
-        rebuildMessagesUI();
-        sendForRegenerate(newContent);
-    }
-
     // ========== 消息搜索 ==========
     function toggleMsgSearch(show) {
         if (show) {
@@ -3839,6 +3810,14 @@ ${chunkText}
     }
 
     function switchConversation(id) {
+        // 正在生成时从列表点回「正在生成的那个对话」不能打断：
+        // 否则生成被拦腰截断，而且旧代码还会把渲染后的纯文本存进库，markdown 全丢
+        if (isGenerating && id === turnConvId && activeConvId === id) {
+            closeSidebar(); hideListPage(); clearUnread(id);
+            try { renderChatList(); } catch (e) { }
+            scrollToBottom();
+            return;
+        }
         if (isGenerating) {
             clearTimeout(waifu.timer);
             waifu.timer = null;

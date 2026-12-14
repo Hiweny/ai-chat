@@ -973,7 +973,7 @@ html, body {
     border: none;
 }
 
-.bubble-content { overflow-wrap: break-word; -webkit-user-select: text; user-select: text; }
+.bubble-content { overflow-wrap: break-word; }
 .bubble-content p { margin: 4px 0; }
 .bubble-content p:first-child { margin-top: 0; }
 .bubble-content p:last-child { margin-bottom: 0; }

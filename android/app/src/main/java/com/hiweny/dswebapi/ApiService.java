@@ -642,43 +642,12 @@ public class ApiService extends Service {
         });
     }
 
-    /** ①→⑳ 之类的圈号，前端渲染成可点击的来源标记 */
-    private static String circledNum(int n) {
-        if (n < 1) n = 1;
-        if (n <= 20) return String.valueOf((char) (0x2775 + n));      // ❶..⑳
-        return "[" + n + "]";
-    }
-
-    /**
-     * DeepSeek 联网搜索的正文里用 [reference:0] 这样的标记引用来源，
-     * 这里按 refs 数组把它换成 Markdown 链接 [❶](url)，前端就能渲染成可点击的来源标记。
-     */
-    public static String applyRefs(String content, JSONArray refs) {
-        if (content == null || content.isEmpty() || content.indexOf("[reference:") < 0) return content;
+    /** 剥离 DeepSeek 联网搜索正文里的 [reference:N] / [citation:N] 来源标记（前端不做来源跳转） */
+    public static String stripCiteMarkers(String content) {
+        if (content == null || content.isEmpty()) return content;
+        if (content.indexOf("[reference:") < 0 && content.indexOf("[citation:") < 0) return content;
         try {
-            final java.util.regex.Pattern p = java.util.regex.Pattern.compile("\\[reference:(\\d+)\\]");
-            java.util.regex.Matcher m = p.matcher(content);
-            StringBuffer sb = new StringBuffer();
-            boolean any = false;
-            while (m.find()) {
-                int idx = -1;
-                try { idx = Integer.parseInt(m.group(1)); } catch (Exception ignored) {}
-                JSONObject ref = (refs != null && idx >= 0) ? refs.optJSONObject(idx) : null;
-                String url = ref == null ? "" : ref.optString("url", "");
-                String title = ref == null ? "" : ref.optString("title", "");
-                String label = circledNum(idx + 1);
-                String rep;
-                if (url != null && url.startsWith("http")) {
-                    rep = "[" + label + "](" + url + ")";
-                } else {
-                    rep = label;
-                }
-                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
-                any = true;
-            }
-            if (!any) return content;
-            m.appendTail(sb);
-            return sb.toString();
+            return content.replaceAll("\\s*\\[(?:citation|reference):\\d+\\]", "");
         } catch (Throwable t) {
             return content;
         }
@@ -689,7 +658,7 @@ public class ApiService extends Service {
         int timeout = Util.prefs(this).getInt("timeout", 300);
         JSONObject r = DeepSeekController.get().sendPrompt(pb.text, null, timeout);
         String thinking = r.optString("thinking");
-        String content = applyRefs(r.optString("content"), r.optJSONArray("refs"));
+        String content = stripCiteMarkers(r.optString("content"));
 
         // 上下文超限 / 附件数量超限 → 自动新开对话并重试一次（此时还没写任何响应，重试是安全的）
         String err0 = r.optString("error", "");
@@ -701,7 +670,7 @@ public class ApiService extends Service {
             if (nc.optBoolean("ok")) { try { Thread.sleep(500); } catch (InterruptedException ignored) {} }
             r = DeepSeekController.get().sendPrompt(pb.text, null, timeout);
             thinking = r.optString("thinking");
-            content = applyRefs(r.optString("content"), r.optJSONArray("refs"));
+            content = stripCiteMarkers(r.optString("content"));
         }
 
         if (content.isEmpty() && thinking.isEmpty()) {
@@ -776,7 +745,7 @@ public class ApiService extends Service {
                     finished[0] = true;
                     if (ping[0] != null) ping[0].cancel(false);
                     try {
-                        String content = applyRefs(r.optString("content"), r.optJSONArray("refs"));
+                        String content = stripCiteMarkers(r.optString("content"));
                         boolean ok = r.optBoolean("ok") || !content.isEmpty() || !r.optString("thinking").isEmpty();
                         if (!ok) {
                             // 错误：发一条错误内容后正常收尾

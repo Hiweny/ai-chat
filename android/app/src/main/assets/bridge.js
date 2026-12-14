@@ -248,75 +248,6 @@
     return lastLen + cut + 1;
   }
 
-  // 收集联网搜索的引用来源。结构来自 DeepSeek 官方前端（chat.deepseek.com main.js）：
-  //   response.fragments[] 中 type === 'RESPONSE' 的 fragment 带 references: [{ id, type, urls:[...] }]
-  //   正文里的 [reference:N] 就是 references[N]（0 起），urls[0] 是目标链接；
-  //   references[N].id 指向 type === 'SEARCH'/'TOOL_SEARCH' 的 fragment（含 results[]，带 url/title）。
-  function collectRefs(fields) {
-    var out = [];
-    var resp = (fields && fields.response) || {};
-    var frags = resp.fragments || [];
-    var byId = {};
-    var refList = null;
-    for (var i = 0; i < frags.length; i++) {
-      var f = frags[i] || {};
-      if (f.id !== undefined && f.id !== null) byId[f.id] = f;
-      if (Array.isArray(f.references) && f.references.length) refList = f.references;
-    }
-    if (!refList && Array.isArray(resp.references) && resp.references.length) refList = resp.references;
-    function titleOf(frag, url) {
-      if (!frag || !Array.isArray(frag.results)) return '';
-      for (var j = 0; j < frag.results.length; j++) {
-        var it = frag.results[j] || {};
-        if (it.url && it.url === url) return it.title || it.site_name || it.name || '';
-      }
-      return '';
-    }
-    if (refList) {
-      for (var k = 0; k < refList.length; k++) {
-        var r = refList[k] || {};
-        var url = (Array.isArray(r.urls) && r.urls[0]) || r.url || '';
-        var fr = byId[r.id];
-        if (!url && fr && Array.isArray(fr.results)) {
-          for (var m = 0; m < fr.results.length; m++) { if (fr.results[m] && fr.results[m].url) { url = fr.results[m].url; break; } }
-        }
-        var title = r.title || titleOf(fr, url);
-        out.push({ url: url || '', title: title || '' });
-      }
-    }
-    var hasUrl = false;
-    for (var q = 0; q < out.length; q++) if (out[q].url) { hasUrl = true; break; }
-    if (!hasUrl) {
-      // 兜底：直接按 SEARCH / TOOL_SEARCH fragment 的 results 顺序取
-      out = [];
-      for (var a = 0; a < frags.length; a++) {
-        var g = frags[a] || {};
-        if ((g.type === 'SEARCH' || g.type === 'TOOL_SEARCH') && Array.isArray(g.results)) {
-          for (var b = 0; b < g.results.length; b++) {
-            var it2 = g.results[b] || {};
-            if (it2.url) out.push({ url: it2.url, title: it2.title || it2.site_name || '' });
-          }
-        }
-      }
-    }
-    if (!out.length) {
-      // 最后兜底：全字段递归找 url（顺序不可靠，仅当上面都拿不到时用）
-      var seen = {};
-      (function walk(o, depth) {
-        if (!o || depth > 7) return;
-        if (Array.isArray(o)) { for (var x = 0; x < o.length; x++) walk(o[x], depth + 1); return; }
-        if (typeof o !== 'object') return;
-        var u = o.url || o.link || o.href;
-        if (typeof u === 'string' && /^https?:\/\//.test(u) && !seen[u]) {
-          seen[u] = 1; out.push({ url: u, title: o.title || o.name || '' });
-        }
-        for (var key in o) { if (Object.prototype.hasOwnProperty.call(o, key)) walk(o[key], depth + 1); }
-      })(fields, 0);
-    }
-    try { console.log('DSWB refs=' + out.length + ' ' + out.slice(0, 3).map(function (x) { return x.url; }).join(' | ')); } catch (e) {}
-    return out;
-  }
-
   /* ================= XHR 钩子：回复流 + 附件 + 请求改写 ================= */
   function isCompletionUrl(url) {
     return url.indexOf('/api/v0/chat/completion') !== -1 ||
@@ -452,11 +383,10 @@
           type: 'reply', reqId: rid, ok: !!(content || thinking), via: 'dom',
           content: content, thinking: thinking, recalled: state.recalled,
           messageId: state.messageId(), sessionId: sessId,
-          refs: collectRefs(state.fields),
           error: errMsg || ((content || thinking) ? '' : 'EMPTY')
         });
       } else {
-        emit({ type: 'pageReply', sessionId: sessId, content: content, thinking: thinking, recalled: state.recalled, refs: collectRefs(state.fields) });
+        emit({ type: 'pageReply', sessionId: sessId, content: content, thinking: thinking, recalled: state.recalled });
       }
     }
 
