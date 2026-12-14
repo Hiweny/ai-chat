@@ -2417,6 +2417,65 @@ select:focus:not(:focus-visible) {
 
 #image-viewer.active { display: flex; }
 
+#image-viewer .iv-tip {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    text-align: center;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: 12px;
+    pointer-events: none;
+}
+
+/* ---- 图片长按菜单（看大图 / 复制链接 / 下载） ---- */
+#img-actions {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 460;
+    display: none;
+    align-items: flex-end;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.45);
+}
+#img-actions.active { display: flex; }
+#img-actions .ia-sheet {
+    width: 100%;
+    max-width: 560px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border-radius: 16px 16px 0 0;
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.25);
+}
+#img-actions .ia-url {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    padding: 4px 6px 8px;
+    word-break: break-all;
+    border-bottom: 1px solid var(--border-color);
+}
+#img-actions button {
+    -webkit-appearance: none;
+    appearance: none;
+    border: none;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-size: 15px;
+    padding: 12px 10px;
+    border-radius: 12px;
+    cursor: pointer;
+}
+#img-actions button.ia-cancel { background: transparent; color: var(--text-secondary); }
+#img-actions button:active { opacity: 0.7; }
+.bubble-content img { cursor: zoom-in; }
+
 #image-viewer img {
     max-width: 100%;
     max-height: 100%;

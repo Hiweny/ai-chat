@@ -745,7 +745,10 @@ public class ApiService extends Service {
                     finished[0] = true;
                     if (ping[0] != null) ping[0].cancel(false);
                     try {
-                        String content = stripCiteMarkers(r.optString("content"));
+                        // 注意：流式期间 emitted 记录的是「原始正文」的字符下标（含 [reference:N] 标记），
+                        // 收尾补发尾段时必须拿原始正文比长度；用剥离后的 content 去比会把最后一段吞掉。
+                        String rawContent = r.optString("content");
+                        String content = stripCiteMarkers(rawContent);
                         boolean ok = r.optBoolean("ok") || !content.isEmpty() || !r.optString("thinking").isEmpty();
                         if (!ok) {
                             String errStr = r.optString("error", "UNKNOWN");
@@ -786,8 +789,8 @@ public class ApiService extends Service {
                         } else {
                             // 非有效工具调用：补发剩余正文。**必须先剥掉标记残片**，
                             // 否则「静默期之后」的残片会在这里逃逸成正文。
-                            String tailText = content.length() > emitted[0] ? content.substring(emitted[0]) : "";
-                            tailText = ToolMarkup.stripStray(tailText);
+                            String tailText = rawContent.length() > emitted[0] ? rawContent.substring(emitted[0]) : "";
+                            tailText = ToolMarkup.stripStray(stripCiteMarkers(tailText));
                             if (!tailText.isEmpty()) {
                                 writeChunk(res, lock, OpenAiAdapter.chunk(id, model, created, delta("content", tailText), null));
                             }

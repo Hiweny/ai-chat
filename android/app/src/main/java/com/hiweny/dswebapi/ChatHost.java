@@ -417,6 +417,43 @@ public final class ChatHost {
             if (a instanceof ShellActivity && s != null) ((ShellActivity) a).toastPublic(s);
         }
 
+        /** 下载图片（交给系统 DownloadManager，完成后通知栏可见，保存在「下载」目录） */
+        @android.webkit.JavascriptInterface
+        public void saveImage(String url) {
+            try {
+                if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) { toast("图片地址无效"); return; }
+                Activity a = sActivity;
+                if (a == null) return;
+                android.app.DownloadManager dm = (android.app.DownloadManager) a.getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm == null) { toast("当前设备不支持下载"); return; }
+                String name = "aichat_" + System.currentTimeMillis() + ".jpg";
+                try {
+                    String p = android.net.Uri.parse(url).getLastPathSegment();
+                    if (p != null && p.length() > 0) {
+                        int q = p.indexOf('?');
+                        if (q > 0) p = p.substring(0, q);
+                        if (p.length() > 60) p = p.substring(p.length() - 60);
+                        String clean = p.replaceAll("[^A-Za-z0-9._-]", "_");
+                        if (clean.length() > 4) name = "aichat_" + clean;
+                    }
+                } catch (Throwable ignored) {}
+                if (!name.matches("(?i).*\\.(jpg|jpeg|png|webp|gif|bmp)$")) name = name + ".jpg";
+                android.app.DownloadManager.Request req = new android.app.DownloadManager.Request(android.net.Uri.parse(url));
+                req.setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    req.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, name);
+                } else {
+                    req.setDestinationInExternalFilesDir(a, android.os.Environment.DIRECTORY_DOWNLOADS, name);
+                }
+                req.addRequestHeader("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
+                dm.enqueue(req);
+                toast("开始下载图片，完成后在「下载」里查看");
+            } catch (Throwable t) {
+                Util.log("saveImage 失败: " + t.getMessage());
+                toast("下载失败：" + t.getMessage());
+            }
+        }
+
         @android.webkit.JavascriptInterface
         public boolean isForeground() { return ShellActivity.sForeground; }
 

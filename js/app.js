@@ -2013,9 +2013,37 @@ Example structure:
         root.querySelectorAll('img').forEach((img) => {
             if (img.dataset.mddeco === '1') return;
             img.dataset.mddeco = '1';
-            img.loading = 'lazy';
+            img.loading = 'lazy';                 // 长对话里多张图懒加载，不拖渲染
+            img.decoding = 'async';
             img.referrerPolicy = 'no-referrer';   // 图床防盗链会拦掉带 referer 的请求
             img.addEventListener('error', () => { img.classList.add('img-broken'); });
+            // 点图看大图（如果图片是可点击链接的一部分，交给链接）
+            if (!img.closest || !img.closest('a')) {
+                img.addEventListener('click', (ev) => {
+                    try {
+                        if (Date.now() - (img._lpAt || 0) < 700) { ev.preventDefault(); return; }
+                        const src = img.currentSrc || img.src || '';
+                        if (!src) return;
+                        ev.preventDefault();
+                        openImageViewer(src);
+                    } catch (e) { }
+                });
+            }
+            // 长按（contextmenu / 触摸计时）→ 大图 / 复制链接 / 下载
+            img.addEventListener('contextmenu', (ev) => {
+                try { ev.preventDefault(); ev.stopPropagation(); showImageActions(img.currentSrc || img.src || ''); } catch (e) { }
+            });
+            img.addEventListener('touchstart', (ev) => {
+                if (ev.touches && ev.touches.length > 1) return;
+                clearTimeout(img._lpTimer);
+                img._lpTimer = setTimeout(() => {
+                    img._lpAt = Date.now();
+                    showImageActions(img.currentSrc || img.src || '');
+                }, 550);
+            }, { passive: true });
+            img.addEventListener('touchmove', () => clearTimeout(img._lpTimer), { passive: true });
+            img.addEventListener('touchend', () => clearTimeout(img._lpTimer), { passive: true });
+            img.addEventListener('touchcancel', () => clearTimeout(img._lpTimer), { passive: true });
         });
         // 同一个段落里有多张图 → 横向滑动
         root.querySelectorAll('p').forEach((p) => {
@@ -2136,6 +2164,8 @@ Example structure:
         requestAnimationFrame(() => {
             const cleaned = filterAd(text);
             aiContent.innerHTML = renderMarkdown(cleaned);
+            // 边输出边装饰：代码块头部、多图横排要立刻跟上，不能等生成结束
+            try { decorateCodeBlocks(aiContent); decorateMarkdownImages(aiContent); } catch (e) { }
             scrollToBottom();
             rafPending = false;
         });
@@ -2753,16 +2783,122 @@ Example structure:
         }
     }
 
+    // 图片长按菜单：查看大图 / 复制链接 / 下载图片
+    function ensureImageActions() {
+        let m = document.getElementById('img-actions');
+        if (m) return m;
+        m = document.createElement('div');
+        m.id = 'img-actions';
+        m.innerHTML = '<div class="ia-sheet">'
+            + '<div class="ia-url" id="ia-url"></div>'
+            + '<button type="button" data-ia="view">查看大图</button>'
+            + '<button type="button" data-ia="copy">复制图片链接</button>'
+            + '<button type="button" data-ia="save">下载图片</button>'
+            + '<button type="button" data-ia="close" class="ia-cancel">取消</button>'
+            + '</div>';
+        m.addEventListener('click', (ev) => {
+            const url = m.dataset.url || '';
+            if (ev.target === m) { closeImageActions(); return; }
+            const b = ev.target && ev.target.closest ? ev.target.closest('[data-ia]') : null;
+            if (!b) return;
+            const act = b.getAttribute('data-ia');
+            closeImageActions();
+            if (act === 'view') openImageViewer(url);
+            else if (act === 'copy') copyPlain(url).then(ok => showToast(ok ? '已复制图片链接' : '复制失败', ok ? 'success' : 'error', 1500));
+            else if (act === 'save') saveImageUrl(url);
+        });
+        document.body.appendChild(m);
+        return m;
+    }
+    let _iaShownAt = 0;
+    function showImageActions(url) {
+        if (!url) return;
+        const now = Date.now();
+        if (now - _iaShownAt < 260) return;          // contextmenu + touch 长按双触发去重
+        _iaShownAt = now;
+        try { if (navigator.vibrate) navigator.vibrate(8); } catch (e) { }
+        const m = ensureImageActions();
+        m.dataset.url = url;
+        const u = document.getElementById('ia-url');
+        if (u) u.textContent = url.length > 66 ? url.slice(0, 62) + '…' : url;
+        m.classList.add('active');
+    }
+    function closeImageActions() {
+        const m = document.getElementById('img-actions');
+        if (m) m.classList.remove('active');
+    }
+    function copyPlain(text) {
+        return new Promise((resolve) => {
+            const fallback = () => {
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    const ok = document.execCommand('copy');
+                    ta.remove();
+                    resolve(!!ok);
+                } catch (e) { resolve(false); }
+            };
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(text).then(() => resolve(true)).catch(fallback);
+                    return;
+                }
+            } catch (e) { }
+            fallback();
+        });
+    }
+    function saveImageUrl(url) {
+        if (!url) return;
+        try {
+            if (IS_APP && window.AIChatNative && window.AIChatNative.saveImage) {
+                window.AIChatNative.saveImage(url);
+                return;
+            }
+        } catch (e) { }
+        try {
+            const a = document.createElement('a');
+            a.href = url; a.download = ''; a.target = '_blank'; a.rel = 'noopener';
+            document.body.appendChild(a); a.click(); a.remove();
+            showToast('已开始下载；若浏览器未保存，可长按图片选择「图片另存为」', 'info', 2600);
+        } catch (e) { showToast('下载失败', 'error'); }
+    }
+
     function openImageViewer(src) {
         let v = document.getElementById('image-viewer');
         if (!v) {
             v = document.createElement('div');
             v.id = 'image-viewer';
             const img = document.createElement('img');
+            img.alt = '图片';
             v.appendChild(img);
-            v.addEventListener('click', () => v.classList.remove('active'));
+            const tip = document.createElement('div');
+            tip.className = 'iv-tip';
+            tip.textContent = '长按图片：复制链接 / 下载 · 点击空白关闭';
+            v.appendChild(tip);
+            const openMenu = () => {
+                v._lpAt = Date.now();
+                showImageActions(v.dataset.url || img.src || '');
+            };
+            img.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openMenu(); });
+            img.addEventListener('touchstart', (ev) => {
+                if (ev.touches && ev.touches.length > 1) return;
+                clearTimeout(v._lpTimer);
+                v._lpTimer = setTimeout(openMenu, 550);
+            }, { passive: true });
+            img.addEventListener('touchmove', () => clearTimeout(v._lpTimer), { passive: true });
+            img.addEventListener('touchend', () => clearTimeout(v._lpTimer), { passive: true });
+            img.addEventListener('touchcancel', () => clearTimeout(v._lpTimer), { passive: true });
+            v.addEventListener('click', () => {
+                if (Date.now() - (v._lpAt || 0) < 700) return;   // 长按刚弹过菜单，别顺手关掉大图
+                v.classList.remove('active');
+            });
             document.body.appendChild(v);
         }
+        v.dataset.url = src;
         v.querySelector('img').src = src;
         v.classList.add('active');
     }
