@@ -1557,8 +1557,14 @@ Example structure:
             copyBtn.title = '复制';
             copyBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const txt = msg.content || '';
-                navigator.clipboard.writeText(filterAd(txt)).then(() => {
+                let txt = msg.content || '';
+                // 优先复制用户选中的那一段，没有选区才复制整条
+                try {
+                    const live = String(window.getSelection ? window.getSelection() : '').trim();
+                    if (live) txt = live;
+                    else if (_lastSelText && _lastSelMsgId && msg.id && _lastSelMsgId === msg.id) txt = _lastSelText;
+                } catch (e) { }
+                navigator.clipboard.writeText(txt).then(() => {
                     copyBtn.innerHTML = '\u2705';
                     copyBtn.classList.add('copied');
                     setTimeout(() => { copyBtn.innerHTML = '\u{1f4cb}'; copyBtn.classList.remove('copied'); }, 1500);
@@ -3440,6 +3446,20 @@ Example structure:
     }
 
     // ========== 消息编辑 ==========
+    let _lastSelText = '', _lastSelMsgId = '';
+    if (typeof document !== 'undefined') {
+        document.addEventListener('selectionchange', () => {
+            try {
+                const sel = window.getSelection ? window.getSelection() : null;
+                const t = sel ? String(sel.toString() || '') : '';
+                if (!t || !t.trim()) return;            // 选区被清掉时保留上一次的记录
+                let el = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+                const row = el && el.closest ? el.closest('.msg-row') : null;
+                _lastSelText = t;
+                _lastSelMsgId = row ? (row.dataset.msgId || '') : '';
+            } catch (e) { }
+        });
+    }
     function showEditDialog(msg) {
         if (isGenerating) return;
         contextMenuTarget = msg;

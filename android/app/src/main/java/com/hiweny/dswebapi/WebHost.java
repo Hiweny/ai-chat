@@ -297,6 +297,43 @@ public final class WebHost {
         });
     }
 
+    /**
+     * DeepSeek 页面里点到外部网站：留在 WebView 会跳走且回不来（还会影响本机 API 抓取），
+     * 所以只放行 deepseek.com 自己的域名，其它链接一律用系统浏览器打开。
+     */
+    static boolean handleNav(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            android.net.Uri u = android.net.Uri.parse(url);
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                return !("about".equals(scheme) || "javascript".equals(scheme) || "data".equals(scheme));
+            }
+            if (host.equals("deepseek.com") || host.endsWith(".deepseek.com")) return false;   // 自己的页面：留在 WebView
+            openExternal(url);
+            return true;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private static void openExternal(String url) {
+        try {
+            Activity a = sActivity;
+            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (a != null) a.startActivity(i);
+            else if (sActivity == null) {
+                // 没有 Activity 时用应用上下文
+                try {
+                    android.content.Context c = sWebView != null ? sWebView.getContext().getApplicationContext() : null;
+                    if (c != null) c.startActivity(i);
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /* ================= 内部 ================= */
 
     private static void configure(WebView wv) {
@@ -341,8 +378,12 @@ public final class WebHost {
                 MAIN.postDelayed(WebHost::applyTheme, 1800L);   // React 渲染完可能覆盖 class，补一次
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
-                String u = req.getUrl().toString();
-                return !(u.startsWith("http://") || u.startsWith("https://"));
+                return handleNav(req.getUrl() == null ? "" : req.getUrl().toString());
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleNav(url);
             }
         });
         wv.setWebChromeClient(new WebChromeClient() {

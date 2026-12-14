@@ -248,6 +248,33 @@
     return lastLen + cut + 1;
   }
 
+  // 从回复状态里尽力收集引用来源（联网搜索的结果通常放在 search_results / web_search 之类的字段里）
+  function collectRefs(fields) {
+    var out = [];
+    var seen = {};
+    function push(u, title) {
+      if (!u || typeof u !== 'string' || !/^https?:\/\//.test(u) || seen[u]) return;
+      seen[u] = 1;
+      out.push({ url: u, title: typeof title === 'string' ? title : '' });
+    }
+    function walk(o, depth) {
+      if (!o || depth > 7) return;
+      if (Array.isArray(o)) { for (var i = 0; i < o.length; i++) walk(o[i], depth + 1); return; }
+      if (typeof o !== 'object') return;
+      var u = o.url || o.link || o.href || o.source_url || o.reference_url;
+      if (typeof u === 'string') push(u, o.title || o.name || o.site_name || '');
+      for (var k in o) { if (Object.prototype.hasOwnProperty.call(o, k)) walk(o[k], depth + 1); }
+    }
+    try {
+      for (var key in fields) {
+        if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
+        if (/search|result|ref|cite|source/i.test(key)) walk(fields[key], 0);
+      }
+    } catch (e) {}
+    try { walk(fields, 0); } catch (e) {}
+    return out;
+  }
+
   /* ================= XHR 钩子：回复流 + 附件 + 请求改写 ================= */
   function isCompletionUrl(url) {
     return url.indexOf('/api/v0/chat/completion') !== -1 ||
@@ -383,10 +410,11 @@
           type: 'reply', reqId: rid, ok: !!(content || thinking), via: 'dom',
           content: content, thinking: thinking, recalled: state.recalled,
           messageId: state.messageId(), sessionId: sessId,
+          refs: collectRefs(state.fields),
           error: errMsg || ((content || thinking) ? '' : 'EMPTY')
         });
       } else {
-        emit({ type: 'pageReply', sessionId: sessId, content: content, thinking: thinking, recalled: state.recalled });
+        emit({ type: 'pageReply', sessionId: sessId, content: content, thinking: thinking, recalled: state.recalled, refs: collectRefs(state.fields) });
       }
     }
 

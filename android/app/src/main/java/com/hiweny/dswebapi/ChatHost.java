@@ -190,13 +190,33 @@ public final class ChatHost {
 
     private static boolean handleUrl(String url) {
         if (url == null) return true;
-        if (url.startsWith("file://") || url.startsWith("about:") || url.startsWith("http://127.0.0.1")) return false;
-        if (url.startsWith("http://") || url.startsWith("https://")) return false;
+        try {
+            android.net.Uri u = Uri.parse(url);
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
+            if ("file".equals(scheme) || "about".equals(scheme) || "javascript".equals(scheme) || "data".equals(scheme)) return false;
+            if ("aichat.local".equals(host) || "127.0.0.1".equals(host) || "localhost".equals(host)) return false;
+            // 其它网页（外链）一律交给系统浏览器：别在 App 的 WebView 里跑，否则一进就回不来了
+            openWithBrowser(url);
+            return true;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private static void openWithBrowser(String url) {
         try {
             Activity a = sActivity;
-            if (a != null) a.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)));
+            if (a != null) {
+                android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url));
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                a.startActivity(i);
+            } else if (sAppCtx != null) {
+                android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url));
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                sAppCtx.startActivity(i);
+            }
         } catch (Throwable ignored) {}
-        return true;
     }
 
     /** 用 App 自己的深浅色弹原生对话框，替代 WebView 默认不实现的 alert/confirm/prompt。 */
