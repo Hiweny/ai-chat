@@ -387,6 +387,22 @@ public final class WebHost {
             }
         });
         wv.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                try {
+                    WebView temp = new WebView(view.getContext());
+                    temp.setWebViewClient(new WebViewClient() {
+                        @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { openExternal(url); return true; }
+                        @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                            openExternal(r.getUrl() == null ? "" : r.getUrl().toString());
+                            return true;
+                        }
+                    });
+                    WebView.WebViewTransport tr = (WebView.WebViewTransport) resultMsg.obj;
+                    tr.setWebView(temp);
+                    resultMsg.sendToTarget();
+                    return true;
+                } catch (Throwable t) { return false; }
+            }
             @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> cb, FileChooserParams params) {
                 FileChooserHandler h = sFileChooser;
                 if (h != null) { try { return h.onShow(cb, params); } catch (Throwable ignored) {} }

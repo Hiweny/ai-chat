@@ -654,7 +654,7 @@ public class ApiService extends Service {
      * 这里按 refs 数组把它换成 Markdown 链接 [❶](url)，前端就能渲染成可点击的来源标记。
      */
     public static String applyRefs(String content, JSONArray refs) {
-        if (content == null || content.isEmpty() || refs == null || refs.length() == 0) return content;
+        if (content == null || content.isEmpty() || content.indexOf("[reference:") < 0) return content;
         try {
             final java.util.regex.Pattern p = java.util.regex.Pattern.compile("\\[reference:(\\d+)\\]");
             java.util.regex.Matcher m = p.matcher(content);
@@ -663,7 +663,7 @@ public class ApiService extends Service {
             while (m.find()) {
                 int idx = -1;
                 try { idx = Integer.parseInt(m.group(1)); } catch (Exception ignored) {}
-                JSONObject ref = idx >= 0 ? refs.optJSONObject(idx) : null;
+                JSONObject ref = (refs != null && idx >= 0) ? refs.optJSONObject(idx) : null;
                 String url = ref == null ? "" : ref.optString("url", "");
                 String title = ref == null ? "" : ref.optString("title", "");
                 String label = circledNum(idx + 1);

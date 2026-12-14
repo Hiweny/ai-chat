@@ -149,6 +149,22 @@ public final class ChatHost {
                     }
                 });
                 wv.setWebChromeClient(new WebChromeClient() {
+                    @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                        try {
+                            WebView temp = new WebView(view.getContext());
+                            temp.setWebViewClient(new WebViewClient() {
+                                @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { openWithBrowser(url); return true; }
+                                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                                    openWithBrowser(r.getUrl() == null ? "" : r.getUrl().toString());
+                                    return true;
+                                }
+                            });
+                            WebView.WebViewTransport tr = (WebView.WebViewTransport) resultMsg.obj;
+                            tr.setWebView(temp);
+                            resultMsg.sendToTarget();
+                            return true;
+                        } catch (Throwable t) { return false; }
+                    }
                     @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, WebChromeClient.FileChooserParams params) {
                         Activity a = sActivity;
                         if (a instanceof ShellActivity) return ((ShellActivity) a).showFileChooser(cb, params);
