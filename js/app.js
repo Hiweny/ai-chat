@@ -758,14 +758,26 @@ Example structure:
      * 能力清单：所有"模型可以调用的东西"只在这一个地方判定，
      * 避免出现「开关关了但协议还在 prompt 里」「两套协议同时出现」这类互相打架的问题。
      */
+    /** 本机 webapi 是否启用了 DeepSeek 自带联网（控制面板「搜索策略」开） */
+    function localSearchEnabled() {
+        try {
+            if (currentProvider().id !== 'local') return false;
+            const st = localApiState();
+            return !!(st && st.searchOn);
+        } catch (e) { return false; }
+    }
+
     function capabilityProfile(opts) {
         const o = opts || {};
         const p = currentProvider();
         const idle = !!o.idle;
+        // 本机网页 API：控制面板的「搜索策略」开着时，联网由 DeepSeek 自带能力完成，
+        // 前端就不再提供搜索工具/协议（两套搜索同时存在才会打架）
+        const localSearch = localSearchEnabled();
         return {
-            // 主动消息也保留「多条短消息」和「生图」；联网检索在主动消息里没有意义，故不给
-            nativeTools: !idle && !!settings.searchEnabled && p.type === 'openai' && p.tools !== false,
-            textSearch: !idle && !!settings.searchEnabled && p.type !== 'openai',
+            localSearch: localSearch && !idle,
+            nativeTools: !idle && !localSearch && !!settings.searchEnabled && p.type === 'openai' && p.tools !== false,
+            textSearch: !idle && !localSearch && !!settings.searchEnabled && p.type !== 'openai',
             image: !o.noImage && !!settings.imageGenEnabled && hasImageKey(),
             waifu: isWaifuMode(),
             idle: idle,
@@ -774,13 +786,14 @@ Example structure:
 
     function capabilityBlock(caps) {
         const on = [];
+        if (caps.localSearch) on.push('联网搜索已开启（服务端自动完成）：需要实时信息时直接正常回答即可，不要输出任何标记，也不要说自己不能联网');
         if (caps.nativeTools) on.push('联网搜索：直接调用 web_search 工具（这是原生工具调用，不要输出任何文本标记）');
         if (caps.textSearch) on.push('联网搜索：只能输出 @@search@@ {"query":"关键词"} 和 @@end@@ 两行');
         if (caps.image) on.push('生图：在正文后另起一行输出 <genimg prompt="英文画面描述" />');
         if (caps.waifu) on.push('一条回复可以拆成多条短消息，用 ||| 分隔');
         if (caps.idle) on.push('主动消息：只输出 @@idle@@ skip 或 @@idle@@ send: 要说的话');
         if (!on.length) {
-            return '【本次可用能力】\n这次只是一次普通聊天：没有任何工具、没有生图、没有联网。不要输出任何标记或调用格式，就像普通聊天一样直接说话。';
+            return '【本次可用能力】\n这次只是一次普通聊天：没有额外工具，也没有生图。不要输出任何标记或调用格式，直接说话即可。';
         }
         return '【本次可用能力】\n' + on.map(x => '- ' + x).join('\n')
             + '\n\n除上面列出的用法外，不要输出任何其它标记，也不要自己发明工具名或调用格式；这些标记不要出现在给用户看的正文里。';
@@ -2165,7 +2178,7 @@ Example structure:
 
         try {
             let fullText = '';
-            const useNativeTools = settings.searchEnabled && currentProvider().type === 'openai';
+            const useNativeTools = settings.searchEnabled && !localSearchEnabled() && currentProvider().type === 'openai';
             let chatMessages = buildMessages(userMsg, undefined, regenOpts);
 
             const turn = await callChatRetry({
@@ -2226,7 +2239,7 @@ Example structure:
                 }
             }
 
-            if (settings.searchEnabled && !didNativeSearch) {
+            if (settings.searchEnabled && !localSearchEnabled() && !didNativeSearch) {
                 const sq = parseSearchCall(fullText);
                 if (sq) {
                     try {
@@ -2500,7 +2513,7 @@ Example structure:
 
         try {
             let fullText = '';
-            const useNativeTools = settings.searchEnabled && currentProvider().type === 'openai';
+            const useNativeTools = settings.searchEnabled && !localSearchEnabled() && currentProvider().type === 'openai';
             let chatMessages = buildMessages(userMsg, undefined, opts);
 
             const turn = await callChatRetry({
@@ -2561,7 +2574,7 @@ Example structure:
                 }
             }
 
-            if (settings.searchEnabled && !didNativeSearch) {
+            if (settings.searchEnabled && !localSearchEnabled() && !didNativeSearch) {
                 const sq = parseSearchCall(fullText);
                 if (sq) {
                     try {
@@ -3289,7 +3302,7 @@ Example structure:
             }
             const wPrompt = fitPrompt(buildPrompt(last.content, undefined, wOpts));
             const wMessages = buildMessages(last.content, undefined, wOpts);
-            const wNative = settings.searchEnabled && currentProvider().type === 'openai';
+            const wNative = settings.searchEnabled && !localSearchEnabled() && currentProvider().type === 'openai';
             const wTurn = await callChatRetry({
                 promptText: wPrompt,
                 messages: wMessages,
@@ -3330,7 +3343,7 @@ Example structure:
                 }
             }
 
-            if (settings.searchEnabled && !wDidSearch) {
+            if (settings.searchEnabled && !localSearchEnabled() && !wDidSearch) {
                 const sq = parseSearchCall(fullText);
                 if (sq) {
                     try {

@@ -424,6 +424,7 @@ public final class ChatHost {
                 o.put("running", ApiService.instance() != null);
                 o.put("webReady", WebHost.isReady());
                 o.put("loggedIn", ApiService.isLoggedInText().startsWith("已登录"));
+                o.put("searchOn", "on".equals(Util.prefs(sAppCtx).getString("search_mode", "on")));
                 return o.toString();
             } catch (Throwable t) {
                 return "{}";
