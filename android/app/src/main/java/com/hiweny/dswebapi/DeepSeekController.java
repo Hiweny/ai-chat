@@ -126,7 +126,7 @@ public class DeepSeekController {
                         + (o.optBoolean("ok") ? "" : " err=" + o.optString("error")));
                 return;
             }
-            if ("newChat".equals(type)) { Util.log("新建对话: " + (o.optBoolean("ok") ? "成功" : "失败")); return; }
+            if ("newChat".equals(type)) { Util.log("新建对话: " + (o.optBoolean("ok") ? "点击成功" : "未找到按钮") + " changed=" + o.optBoolean("changed", true) + " url=" + o.optString("url", "")); return; }
             if ("pageReply".equals(type)) {
                 Util.log("页面手动回复 正文=" + o.optString("content").length() + "字"
                         + (o.optBoolean("recalled") ? " [撤回已拦截]" : ""));

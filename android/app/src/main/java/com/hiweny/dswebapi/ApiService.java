@@ -449,7 +449,14 @@ public class ApiService extends Service {
                     return;
                 }
                 JSONObject n = DeepSeekController.get().newChat();
-                Util.log("切换会话 → 新建官网对话: " + (n.optBoolean("ok") ? "ok" : n.optString("error")));
+                boolean ok = n.optBoolean("ok") && n.optBoolean("changed", true);
+                if (!ok) {
+                    // 没点中按钮 / 点完页面没切走（比如点到了同名的旧会话）→ 再试一次
+                    Util.log("切换会话 → 新建官网对话第一次未成功（ok=" + n.optBoolean("ok") + " changed=" + n.optBoolean("changed", true) + "），重试");
+                    n = DeepSeekController.get().newChat();
+                    ok = n.optBoolean("ok") && n.optBoolean("changed", true);
+                }
+                Util.log("切换会话 → 新建官网对话: " + (ok ? "ok" : ("失败 " + n.optString("error", ""))) + " url=" + n.optString("url", ""));
                 sTrackedSessionId = "";
                 sSessionTokens = 0;
             } catch (Throwable t) {
@@ -463,7 +470,9 @@ public class ApiService extends Service {
         chatExec.submit(() -> {
             try {
                 JSONObject n = DeepSeekController.get().newChat();
-                Util.log("自动新建对话: " + (n.optBoolean("ok") ? "成功" : "失败(" + n.optString("error") + ")"));
+                boolean ok = n.optBoolean("ok") && n.optBoolean("changed", true);
+                if (!ok) { n = DeepSeekController.get().newChat(); ok = n.optBoolean("ok") && n.optBoolean("changed", true); }
+                Util.log("自动新建对话: " + (ok ? "成功" : "失败(" + n.optString("error") + ")"));
             } catch (Exception e) {
                 Util.log("自动新建对话异常: " + e.getMessage());
             }

@@ -644,25 +644,40 @@
   }
 
   function clickNewChat() {
-    var target = null;
-    var candidates = document.querySelectorAll('div, a, button, span');
-    for (var i = 0; i < candidates.length; i++) {
-      var el = candidates[i];
-      if (el.children.length > 3) continue;
-      var txt = (el.textContent || '').trim();
-      if (txt === 'New chat' || txt === '开启新对话' || txt === '新对话' || txt === '新建对话') {
-        target = el;
-        if (el.tagName === 'A' || el.getAttribute('role') === 'button' || (el.className || '').indexOf('cursor') !== -1) break;
-      }
+    // 注意：DeepSeek 未命名会话的标题就叫「新对话」(untitledChat)，以前按文本严格匹配
+    // 会点到侧栏里那条叫「新对话」的历史会话，结果「新开对话」变成打开旧会话。
+    function textOf(el) { return ((el && el.textContent) || '').replace(/\s+/g, ' ').trim(); }
+    function sigOf(el) {
+      try { return ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).toLowerCase(); } catch (e) { return ''; }
     }
-    if (!target) {
-      var bs = document.querySelectorAll('button, a, [role="button"]');
-      for (var j = 0; j < bs.length; j++) {
-        var sig = ((bs[j].getAttribute('aria-label') || '') + ' ' + (bs[j].getAttribute('title') || '')).toLowerCase();
-        if (sig.indexOf('new chat') !== -1 || sig.indexOf('新对话') !== -1 || sig.indexOf('新建对话') !== -1) { target = bs[j]; break; }
-      }
+    function inSessionList(el) {
+      try {
+        if (el.closest && el.closest('a[href*="/a/chat/s/"]')) return true;
+        var a = el.closest ? el.closest('a[href]') : null;
+        if (a && (a.getAttribute('href') || '').indexOf('/a/chat/s/') >= 0) return true;
+        if (el.closest && el.closest('[data-session-id], [data-testid*="session-item"], [class*="session-item"]')) return true;
+      } catch (e) {}
+      return false;
     }
-    if (target) { try { target.click(); return true; } catch (e) {} }
+    var cands = document.querySelectorAll('button, a, [role="button"], div, span');
+    var best = null, bestScore = 0;
+    for (var i = 0; i < cands.length; i++) {
+      var el = cands[i];
+      if (el.children && el.children.length > 4) continue;
+      if (inSessionList(el)) continue;
+      var t = textOf(el);
+      if (!t || t.length > 20) continue;
+      var sig = sigOf(el);
+      var isBtn = el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button';
+      var leftish = false;
+      try { var r = el.getBoundingClientRect(); leftish = r.width > 0 && r.left < window.innerWidth * 0.4; } catch (e) {}
+      var score = 0;
+      if (t === '开启新对话' || t === 'New chat' || t === '新建对话') score = (leftish || isBtn) ? 5 : 2;
+      else if (sig.indexOf('new chat') >= 0 || sig.indexOf('开启新对话') >= 0 || sig.indexOf('新建对话') >= 0) score = leftish ? 4 : (isBtn ? 2 : 0);
+      else if (t === '新对话' && el.tagName !== 'A') score = leftish ? 3 : 1;
+      if (score > bestScore) { bestScore = score; best = el; }
+    }
+    if (best) { try { best.click(); log('clickNewChat -> ' + textOf(best).slice(0, 12)); return true; } catch (e) {} }
     return false;
   }
 
@@ -762,8 +777,20 @@
     attachFile: function (o) { domAttachFile(o || {}); },
     newChat: function (o) {
       o = o || {};
-      var ok = clickNewChat();
-      emit({ type: 'newChat', reqId: o.reqId || '', ok: ok, sessionId: currentSessionId() });
+      var beforePath = location.pathname;
+      var beforeSid = currentSessionId();
+      var clicked = clickNewChat();
+      // 点完等页面真的切走（路由变化 / sessionId 变化），最多等 2.4 秒；不校验的话
+      // 「点到了旧会话 / 没点动」都会被当成新开成功
+      var tries = 0;
+      var check = function () {
+        var afterPath = location.pathname;
+        var sid = currentSessionId();
+        var changed = (afterPath !== beforePath) || (!!sid && sid !== beforeSid);
+        if (!changed && tries < 15) { tries++; setTimeout(check, 160); return; }
+        emit({ type: 'newChat', reqId: o.reqId || '', ok: clicked, changed: changed, url: afterPath, sessionId: sid });
+      };
+      check();
     },
     sessionId: function () { return currentSessionId(); },
     inputText: function () { var el = findInput(); return el ? (el.value || el.textContent || '') : ''; }

@@ -94,24 +94,33 @@ public final class PromptBuilder {
             return r;
         }
 
-        // 会话模式：定位 delta 起点（最后一条 assistant 之后）
+        StringBuilder sb = new StringBuilder();
+        StringBuilder sysBuf = new StringBuilder();
+        StringBuilder body = new StringBuilder();
+
+        // system 指令（人设 / 能力声明 / 工具协议 / 联网说明 / 排版提示）每轮都要带上，
+        // 不能跟着历史一起被 delta 起点裁掉（以前放在 delta 循环里，增量模式会整段丢掉）
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject m = messages.optJSONObject(i);
+            if (m != null && "system".equals(m.optString("role"))) {
+                String t = contentToText(m.opt("content"), r, false);
+                if (!t.isEmpty()) { if (sysBuf.length() > 0) sysBuf.append("\n\n"); sysBuf.append(t); }
+            }
+        }
+
+        // 会话模式：定位 delta 起点（最后一条 assistant 之后），历史交给官网会话记忆
         int deltaStart = 0;
         for (int i = messages.length() - 1; i >= 0; i--) {
             JSONObject m = messages.optJSONObject(i);
             if (m != null && "assistant".equals(m.optString("role"))) { deltaStart = i + 1; break; }
         }
 
-        StringBuilder sb = new StringBuilder();
-        StringBuilder sysBuf = new StringBuilder();
-        StringBuilder body = new StringBuilder();
-
         for (int i = deltaStart; i < messages.length(); i++) {
             JSONObject m = messages.optJSONObject(i);
             if (m == null) continue;
             String role = m.optString("role");
             if ("system".equals(role)) {
-                String t = contentToText(m.opt("content"), r, false);
-                if (!t.isEmpty()) { if (sysBuf.length() > 0) sysBuf.append("\n\n"); sysBuf.append(t); }
+                continue;
             } else if ("user".equals(role)) {
                 String t = contentToText(m.opt("content"), r, true);
                 if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append("[\u7528\u6237]\uff1a").append(stripDupRole(t)); }
