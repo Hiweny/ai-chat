@@ -1,3 +1,12 @@
+/* 数学/花体符号字体：系统缺字时不再显示成 "?"（只覆盖数学相关码位） */
+@font-face {
+    font-family: 'AIChat Math';
+    src: url('fonts/NotoSansMath.woff2') format('woff2');
+    font-display: swap;
+    unicode-range: U+0370-03FF, U+2000-206F, U+2100-214F, U+2190-21FF, U+2200-22FF,
+                   U+2300-23FF, U+25A0-25FF, U+27C0-27EF, U+2980-2AFF, U+1D400-1D7FF;
+}
+
 /* ============================================================
    AI Chat - Style System v2.0
    Elegant, Modern, Responsive
@@ -158,7 +167,7 @@
 html, body {
     height: 100%;
     overflow: hidden;
-    font-family: var(--font-body);
+    font-family: var(--font-body), 'AIChat Math', 'Noto Color Emoji', 'Apple Color Emoji', sans-serif;
     font-size: 16px;
     line-height: 1.6;
     color: var(--text-primary);
@@ -3630,3 +3639,21 @@ body.is-app #edit-panel.active {
     padding: 4px 2px 2px;
 }
 .provider-editor .pe-check input { width: 16px; height: 16px; }
+
+/* markdown：任务列表与脚注 */
+.bubble-content input[type="checkbox"] {
+    margin: 0 6px 0 0;
+    vertical-align: -1px;
+    width: 14px;
+    height: 14px;
+    accent-color: var(--accent);
+}
+.bubble-content ul.contains-task-list { padding-left: 6px; list-style: none; }
+.bubble-content .footnotes {
+    margin-top: 10px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-color);
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+.bubble-content sup a { text-decoration: none; }

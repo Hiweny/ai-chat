@@ -1076,8 +1076,33 @@ Example structure:
     // ========== Markdown 渲染 ==========
     function renderMarkdown(text) {
         if (!converter) return escapeHTML(text);
-        // 代码块头部/复制按钮统一在 decorateCodeBlocks 里生成，这里保持干净的 HTML
-        return converter.makeHtml(text);
+        // 先把公式挖出来做占位：否则 showdown 会把 \[ \] \( \) 里的反斜杠当转义吃掉，
+        // 导致公式到 KaTeX 那里已经残缺、渲染不出来
+        const prot = protectMath(text);
+        let html = converter.makeHtml(prot.text);
+        return restoreMath(html, prot.store);
+    }
+
+    const MATH_RE = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\\begin\{[a-zA-Z*]+\}[\s\S]+?\\end\{[a-zA-Z*]+\}|\$[^\$\n]{1,300}?\$/g;
+
+    function protectMath(src) {
+        const store = [];
+        const text = String(src || '').replace(MATH_RE, (m) => {
+            let tex = m;
+            // 裸的 \begin{x}...\end{x} 补上 $$ 交给 KaTeX
+            if (/^\\begin\{/.test(tex)) tex = '$$' + tex + '$$';
+            store.push(tex);
+            return '\u0001M' + (store.length - 1) + '\u0001';
+        });
+        return { text, store };
+    }
+
+    function restoreMath(html, store) {
+        if (!store.length) return html;
+        return String(html).replace(/\u0001M(\d+)\u0001/g, (m, i) => {
+            const tex = store[Number(i)];
+            return tex == null ? '' : escapeHTML(tex);
+        });
     }
 
     window.__copyCode = function (btn) {
@@ -3164,6 +3189,12 @@ Example structure:
                     '行内公式 $a^2+b^2=c^2$，块级公式：',
                     '',
                     '$$E = mc^2$$',
+                    '',
+                    '括号写法 \\(\\alpha+\\beta=\\gamma\\)，花体 \\(\\mathscr{F}(x)\\)：',
+                    '',
+                    '\\[\\begin{aligned} a &= b + c \\\\ d &= e^{i\\pi}+1 \\end{aligned}\\]',
+                    '',
+                    'Unicode 花体：𝓗𝓮𝓵𝓵𝓸 𝒜𝓑𝒞 𝔸𝔹ℂ 𝟙𝟚𝟛，emoji：😀🎉👍',
                     '',
                     '```js',
                     'const n = 42;',
@@ -5716,6 +5747,8 @@ ${chunkText}
             simplifiedAutoLink: true,
             strikethrough: true,
             tasklists: true,
+            footnotes: true,
+            literalMidWordUnderscores: true,
             openLinksInNewWindow: true,
         });
 
