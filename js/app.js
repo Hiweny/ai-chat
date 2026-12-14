@@ -3899,6 +3899,9 @@ ${chunkText}
             const keys = Object.keys(conversations).sort((a, b) =>
                 (conversations[b].updatedAt || 0) - (conversations[a].updatedAt || 0));
             activeConvId = keys.length > 0 ? keys[0] : null;
+            // 删掉的是当前对话：选中顺位换到了别的对话，本机 webapi 的官网会话也要跟着换，
+            // 否则会继续沿用被删对话对应的那个 DeepSeek 网页会话
+            if (activeConvId) notifyLocalSessionSwitch();
         }
         saveAll();
         renderChatList();
