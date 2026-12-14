@@ -416,6 +416,20 @@ public final class ChatHost {
             try { return Theme.systemDark(sAppCtx); } catch (Throwable t) { return false; }
         }
 
+        /** 本机服务状态：前端用它判断「服务是否已就绪」，没就绪就先等，别让第一条消息直接失败。 */
+        @android.webkit.JavascriptInterface
+        public String localApiState() {
+            try {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("running", ApiService.instance() != null);
+                o.put("webReady", WebHost.isReady());
+                o.put("loggedIn", ApiService.isLoggedInText().startsWith("已登录"));
+                return o.toString();
+            } catch (Throwable t) {
+                return "{}";
+            }
+        }
+
         /** 本机网页 API：消息列表切换对话时，新建一个 DeepSeek 官网会话，避免官网记忆串人格。 */
         @android.webkit.JavascriptInterface
         public void newDeepSeekChat() {

@@ -1645,12 +1645,41 @@ Example structure:
     }
 
     /** 只有当前用「本机网页 API」时才让原生保持 DeepSeek 引擎运行，否则释放。 */
+    /** 本机服务（DeepSeek 页面）是否已经能用了 */
+    function localApiState() {
+        try {
+            if (IS_APP && window.AIChatNative && window.AIChatNative.localApiState) {
+                return JSON.parse(window.AIChatNative.localApiState() || '{}');
+            }
+        } catch (e) { }
+        return {};
+    }
+
+    async function waitLocalApiReady(maxMs) {
+        const t0 = Date.now();
+        while (Date.now() - t0 < maxMs) {
+            const st = localApiState();
+            if (st && st.webReady) { setBusyHint(''); return true; }
+            setBusyHint('本机服务启动中，请稍候…');
+            await new Promise(r => setTimeout(r, 700));
+        }
+        setBusyHint('');
+        return false;
+    }
+
     function syncApiEngine() {
         if (!IS_APP) return;
         try {
             const p = currentProvider();
             const on = !!(p && p.id === 'local');
             if (window.AIChatNative && window.AIChatNative.setApiEnabled) window.AIChatNative.setApiEnabled(on);
+            if (on) {
+                showToast('正在启动本机服务…', 'info', 1800);
+                waitLocalApiReady(20000).then((ok) => {
+                    if (ok) showToast('本机服务已就绪', 'success', 1400);
+                    else showToast('本机服务启动较慢，可去控制面板查看状态', 'warning', 2400);
+                });
+            }
         } catch (e) { }
     }
 
@@ -2268,6 +2297,15 @@ Example structure:
         const hasImgs = pendingImages.length > 0;
         if (!typed && !hasImgs) return;
 
+        const _p0 = currentProvider();
+        // 本机接口：页面还没拉起来（刚切过来/刚启动服务）时先等一会儿，避免第一次消息直接失败
+        if (_p0 && _p0.id === 'local') {
+            const ok = await waitLocalApiReady(12000);
+            if (!ok) {
+                showToast('本机服务还没启动完成，稍等几秒再发', 'error', 3000);
+                return;
+            }
+        }
         const directVision = hasImgs && providerCanSeeImages();
         if (hasImgs && !directVision && (!settings.visionEnabled || !hasVisionKey())) {
             showToast('识图未启用或没填 Key，先去设置里配一下', 'error', 2800);
@@ -3715,6 +3753,7 @@ ${chunkText}
             createdAt: Date.now(), updatedAt: Date.now(),
         };
         activeConvId = id;
+        notifyLocalSessionSwitch();
         saveAll();
         renderChatList();
         updateChatTitle();
@@ -3726,14 +3765,16 @@ ${chunkText}
         return id;
     }
 
-    function switchConversation(id) {
-        // 本机网页 API：每次切换对话都新建一个官网会话，
-        // 否则官网记忆会和消息列表的对话串在一起（人格/上下文互相污染）
+    /** 本机网页 API：当前选中的对话真的换了，才新建官网会话（只是回列表看一眼不算换） */
+    function notifyLocalSessionSwitch() {
         try {
             if (IS_APP && currentProvider().id === 'local' && window.AIChatNative && window.AIChatNative.newDeepSeekChat) {
                 window.AIChatNative.newDeepSeekChat();
             }
         } catch (e) { }
+    }
+
+    function switchConversation(id) {
         if (isGenerating) {
             clearTimeout(waifu.timer);
             waifu.timer = null;
@@ -3744,8 +3785,9 @@ ${chunkText}
             closeSidebar(); hideListPage(); clearUnread(id);
             // 后台期间新增的消息不会渲染过，点回来要补上
             if (!isGenerating) { try { rebuildMessagesUI(); scrollToBottom(); } catch (e) { } }
-            return;
+            return;                       // 同一个对话：不新建官网会话
         }
+        notifyLocalSessionSwitch();       // 真正换了选中对话，才通知本机 API 开新会话
         // 待发图片属于上一条对话，切走就清掉，避免串到别的对话里
         if (pendingImages.length) { pendingImages.splice(0); renderAttachPreview(); }
         stopIdle();
