@@ -583,9 +583,11 @@ public class ApiService extends Service {
         final String model = body.optString("model", "deepseek");
         final boolean stream = body.optBoolean("stream", false);
         final boolean stateless = Util.prefs(this).getBoolean("stateless", true);
+        // 控制面板「搜索策略」默认开启：交给 DeepSeek 网页自带的联网搜索（服务端完成）
+        final boolean webSearchOn = "on".equals(Util.prefs(this).getString("search_mode", "on"));
 
         final PromptBuilder.Result pb;
-        try { pb = PromptBuilder.build(body, stateless, maxPromptChars(), maxRefImages()); }
+        try { pb = PromptBuilder.build(body, stateless, maxPromptChars(), maxRefImages(), webSearchOn); }
         catch (Exception e) { try { res.sendJson(400, errJson("Bad request: " + e.getMessage(), "invalid_request_error")); } catch (Exception ignored) {} return; }
 
         // 上限保护提示（超长 prompt 中段截断 / 图片附件超出数量上限只保留最近 N 张）
@@ -604,7 +606,7 @@ public class ApiService extends Service {
 
         // 思考/搜索策略
         String thinking = Util.prefs(this).getString("thinking_mode", "on");
-        String search = Util.prefs(this).getString("search_mode", "off");
+        String search = Util.prefs(this).getString("search_mode", "on");
         String re = body.optString("reasoning_effort", "");
         if ("none".equalsIgnoreCase(re)) thinking = "off";
         else if (!re.isEmpty()) thinking = "on";

@@ -768,7 +768,7 @@ public class ShellActivity extends Activity {
         set.addView(makeRow("API Key", "apikey"));
         set.addView(makeRow("超时（秒）", "timeout"));
         set.addView(makeRowCycle("思考策略", "thinking_mode", new String[]{"auto", "on", "off"}, "跟随/强制开/强制关"));
-        set.addView(makeRowCycle("搜索策略", "search_mode", new String[]{"auto", "on", "off"}, "跟随/强制开/强制关"));
+        set.addView(makeRowCycle("搜索策略", "search_mode", new String[]{"auto", "on", "off"}, "DeepSeek 自带的联网搜索：默认开（服务端完成，优先于 AIChat 的联网）"));
         set.addView(makeSwitch("无状态模式", "每次发送完整对话（不依赖官网会话记忆）", "stateless"));
         set.addView(makeSwitch("自动新开对话", "上下文达阈值时自动新建对话，并尽力删除旧会话", "auto_newchat"));
         set.addView(makeRow("上下文上限（tokens）", "context_tokens"));
@@ -960,7 +960,7 @@ public class ShellActivity extends Activity {
             case "apikey": return sp.getString("api_key", "sk-deepseek");
             case "timeout": return sp.getInt("timeout", 300);
             case "thinking_mode": return sp.getString("thinking_mode", "on");
-            case "search_mode": return sp.getString("search_mode", "off");
+            case "search_mode": return sp.getString("search_mode", "on");
             case "context_tokens": return sp.getInt("context_tokens", 1000000);
             case "newchat_threshold": return sp.getInt("newchat_threshold", 70);
             case "max_prompt_chars": return sp.getInt("max_prompt_chars", 38000);

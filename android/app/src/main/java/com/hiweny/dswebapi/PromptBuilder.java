@@ -45,6 +45,19 @@ public final class PromptBuilder {
 
     private PromptBuilder() {}
 
+    /**
+     * 本机网页 API 的联网搜索说明：当控制面板的「搜索策略」开启时，
+     * DeepSeek 网页自带的联网搜索（服务端完成，不需要客户端执行任何工具）是首选，
+     * 要明确告诉模型「你有这项能力」，否则它会因为外壳没给搜索工具而自称不能联网。
+     */
+    private static final String WEB_SEARCH_NOTE =
+            "\u3010\u8054\u7f51\u641c\u7d22\uff08\u672c\u6761\u4f18\u5148\u4e8e\u4e0a\u6587\u4efb\u4f55\u5173\u4e8e\u8054\u7f51\u6216\u5de5\u5177\u7684\u8bf4\u660e\uff09\u3011\n"
+            + "\u4f60\u7684\u8054\u7f51\u641c\u7d22\u80fd\u529b\u5df2\u7ecf\u5f00\u542f\uff08\u548c DeepSeek \u7f51\u9875\u7248/App \u91cc\u6253\u5f00\u300c\u8054\u7f51\u641c\u7d22\u300d\u662f\u540c\u4e00\u5957\u670d\u52a1\u7aef\u80fd\u529b\uff0c\u4e0d\u9700\u8981\u4f60\u8f93\u51fa\u4efb\u4f55\u6807\u8bb0\u6216\u8c03\u7528\u5de5\u5177\uff09\u3002\n"
+            + "- \u9047\u5230\u9700\u8981\u5b9e\u65f6\u4fe1\u606f\u3001\u6700\u65b0\u6570\u636e\u3001\u8fd1\u671f\u4e8b\u4ef6\u6216\u4f60\u4e0d\u786e\u5b9a\u7684\u4e8b\u5b9e\u65f6\uff0c\u76f4\u63a5\u6b63\u5e38\u4f5c\u7b54\u5373\u53ef\uff0c\u7cfb\u7edf\u4f1a\u81ea\u52a8\u4e3a\u4f60\u8054\u7f51\u68c0\u7d22\u5e76\u628a\u8d44\u6599\u4ea4\u7ed9\u4f60\uff1b\n"
+            + "- \u4e0d\u8981\u8bf4\u81ea\u5df1\u65e0\u6cd5\u8054\u7f51\u3001\u4e0d\u80fd\u641c\u7d22\uff1b\n"
+            + "- \u4e0d\u8981\u8f93\u51fa\u4efb\u4f55\u641c\u7d22\u6807\u8bb0\uff08\u4f8b\u5982 @@search@@ \u4e4b\u7c7b\uff09\uff0c\u4e5f\u4e0d\u8981\u8c03\u7528\u5916\u90e8 web_search \u5de5\u5177\uff1b\u5982\u679c\u4e0a\u6587\u5199\u7740\u300c\u6ca1\u6709\u8054\u7f51\u300d\u6216\u63d0\u4f9b\u4e86\u5176\u5b83\u641c\u7d22\u5de5\u5177\uff0c\u4e00\u5f8b\u5ffd\u7565\uff0c\u4ee5\u672c\u6761\u4e3a\u51c6\uff1b\n"
+            + "- \u56de\u7b54\u65f6\u76f4\u63a5\u4f7f\u7528\u68c0\u7d22\u5230\u7684\u4fe1\u606f\uff0c\u4e0d\u9700\u8981\u89e3\u91ca\u4f60\u662f\u600e\u4e48\u67e5\u7684\u3002";
+
     public static Result build(JSONObject req, boolean stateless) { return build(req, stateless, 0, 0); }
 
     /**
@@ -54,12 +67,16 @@ public final class PromptBuilder {
      * 目的是避免前端把超长工具结果塞进下一轮，撞上网页端「输入上限 / 附件数量上限」而报调用错误。
      */
     public static Result build(JSONObject req, boolean stateless, int maxChars, int maxRefImages) {
-        Result r = buildCore(req, stateless);
+        return build(req, stateless, maxChars, maxRefImages, false);
+    }
+
+    public static Result build(JSONObject req, boolean stateless, int maxChars, int maxRefImages, boolean webSearchOn) {
+        Result r = buildCore(req, stateless, webSearchOn);
         fit(r, maxChars, maxRefImages);
         return r;
     }
 
-    private static Result buildCore(JSONObject req, boolean stateless) {
+    private static Result buildCore(JSONObject req, boolean stateless, boolean webSearchOn) {
         Result r = new Result();
         JSONArray messages = req.optJSONArray("messages");
         if (messages == null || messages.length() == 0) { r.text = ""; return r; }
@@ -69,10 +86,11 @@ public final class PromptBuilder {
         collectToolNames(tools, r.toolNames);
 
         String toolBlock = r.hasTools ? buildToolBlock(tools, req) : "";
+        if (webSearchOn) toolBlock = "";   // 网页自带联网优先：不再向模型描述外部搜索工具，避免两套搜索打架
         String formatBlock = responseFormatBlock(req.optJSONObject("response_format"));
 
         if (stateless) {
-            r.text = buildStateless(messages, toolBlock, formatBlock, r);
+            r.text = buildStateless(messages, toolBlock, formatBlock, r, webSearchOn ? WEB_SEARCH_NOTE : "");
             return r;
         }
 
@@ -106,6 +124,10 @@ public final class PromptBuilder {
             }
         }
 
+        if (webSearchOn) {
+            if (sysBuf.length() > 0) sysBuf.append("\n\n");
+            sysBuf.append(WEB_SEARCH_NOTE);
+        }
         boolean hasSysContent = sysBuf.length() > 0;
         if (hasSysContent || !toolBlock.isEmpty() || !formatBlock.isEmpty()) {
             sb.append("\u3010系统指令\u3011\n");
@@ -198,7 +220,7 @@ public final class PromptBuilder {
         return sb.toString();
     }
 
-    private static String buildStateless(JSONArray messages, String toolBlock, String formatBlock, Result r) {
+    private static String buildStateless(JSONArray messages, String toolBlock, String formatBlock, Result r, String webNote) {
         StringBuilder sb = new StringBuilder();
         StringBuilder sys = new StringBuilder();
         for (int i = 0; i < messages.length(); i++) {
@@ -212,6 +234,10 @@ public final class PromptBuilder {
         String sysAll = sys.toString().trim();
         StringBuilder body = new StringBuilder();
         if (!sysAll.isEmpty()) body.append("\u3010系统指令\u3011\n").append(sysAll);
+        if (webNote != null && !webNote.isEmpty()) {
+            if (body.length() > 0) body.append("\n\n");
+            body.append(webNote);
+        }
         if (!toolBlock.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append(toolBlock); }
         if (!formatBlock.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append(formatBlock); }
         if (body.length() > 0) body.append("\n\n");
