@@ -123,6 +123,12 @@ runjs 'window.__AICHAT_DEBUG__.log("md-diag",window.__AICHAT_DEBUG__.mdDiag())'
 sleep 2
 adb shell screencap -p /sdcard/e8.png && adb pull /sdcard/e8.png out/e8.png
 adb shell uiautomator dump /sdcard/u8.xml >/dev/null 2>&1 && adb pull /sdcard/u8.xml out/u8.xml || true
+# 滚到底部：验证图片（圆角、气泡内、多图横排）
+adb shell input swipe 540 1700 540 500 260
+sleep 1
+adb shell input swipe 540 1700 540 500 260
+sleep 2
+adb shell screencap -p /sdcard/e9.png && adb pull /sdcard/e9.png out/e9.png
 # 启动页：杀掉进程重进，应该落在消息列表（不是上次打开的对话）
 adb shell am force-stop com.hiweny.aichat
 sleep 2
