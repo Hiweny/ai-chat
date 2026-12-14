@@ -609,6 +609,12 @@ html, body {
     transform: scale(0.9);
 }
 
+/* 会话绑定：已绑定状态高亮 */
+.bar-btn.bind-btn.on {
+    color: var(--accent);
+    background: var(--accent-light);
+}
+
 .chat-title {
     flex: 1;
     min-width: 0;

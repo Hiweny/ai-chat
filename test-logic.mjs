@@ -73,7 +73,8 @@ src = src.replace(/\}\)\(\);\s*$/, `
         setActive: (id) => { activeConvId = id; }, getMessages, MAX_PROMPT_CHARS, waifu, fitPrompt,
         parseSearchCall, stripSearchCall, searchKeyList, PUBLIC_TAVILY_KEYS,
         stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle, formatTime, scheduleIdle, resetIdleClock, idleActive,
-        longIdle, longIdleSilent, longIdlePlan, longIdleActiveConv };
+        longIdle, longIdleSilent, longIdlePlan, longIdleActiveConv,
+        dsBindOf, dsBindFieldForRequest, dsCompressibleCount, fmtWan, dsBindAvailable };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -397,6 +398,32 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     T.conversations[cidL].messages = [];
     ok('没说过话的对话不长期主动', T.longIdleActiveConv() === null);
     delete T.conversations[cidL];
+    T.setActive(cid);
+}
+
+// ========== 会话绑定：纯增量工具的边界 ==========
+{
+    // 默认未绑定：请求体不带绑定标记（等同旧行为）
+    const c0 = { id: 'bindA', title: 'b', summary: '', messages: [], createdAt: 1, updatedAt: 1 };
+    T.conversations.bindA = c0;
+    T.setActive('bindA');
+    ok('未绑定对话：请求不带绑定标记', T.dsBindFieldForRequest(c0) === '');
+    ok('dsBindOf 空对话返回 null', T.dsBindOf(null) === null && T.dsBindOf({}) === null);
+    ok('dsBindOf 能取到绑定对象', T.dsBindOf({ dsBind: { sid: 'abc' } }).sid === 'abc');
+    // 非 APP 环境不暴露绑定标记（普通网页/其它接口不受影响）
+    ok('非 APP 环境不启用会话绑定', T.dsBindAvailable() === false && T.dsBindFieldForRequest(c0) === '');
+
+    // 可压缩条数：保留最近 N 轮，之前的才算可压缩
+    const mk = n => Array.from({ length: n }, (_, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', content: 'm' + i }));
+    const prevRounds = T.settings.recentRounds;
+    T.settings.recentRounds = 10;
+    ok('20 条（10 轮）不足 10 轮之外 → 无可压缩', T.dsCompressibleCount({ messages: mk(20) }) === 0);
+    ok('27 条（14 轮）可压缩 8 条', T.dsCompressibleCount({ messages: mk(27) }) === 8, String(T.dsCompressibleCount({ messages: mk(27) })));
+    ok('空消息可压缩 0 条', T.dsCompressibleCount({ messages: [] }) === 0 && T.dsCompressibleCount(null) === 0);
+    T.settings.recentRounds = prevRounds;
+
+    ok('fmtWan 万位格式', T.fmtWan(123456) === '12万' && T.fmtWan(12345) === '1.2万' && T.fmtWan(1000000) === '100万' && T.fmtWan(9500) === '9500');
+    delete T.conversations.bindA;
     T.setActive(cid);
 }
 

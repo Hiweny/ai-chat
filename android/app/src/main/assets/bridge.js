@@ -377,16 +377,17 @@
       }
       var content = state.content(), thinking = state.thinking();
       var rid = currentReqId();
+      var liveSid = sessId || currentSessionId();
       if (rid) {
         releaseReqId(rid);
         emit({
           type: 'reply', reqId: rid, ok: !!(content || thinking), via: 'dom',
           content: content, thinking: thinking, recalled: state.recalled,
-          messageId: state.messageId(), sessionId: sessId,
+          messageId: state.messageId(), sessionId: liveSid,
           error: errMsg || ((content || thinking) ? '' : 'EMPTY')
         });
       } else {
-        emit({ type: 'pageReply', sessionId: sessId, content: content, thinking: thinking, recalled: state.recalled });
+        emit({ type: 'pageReply', sessionId: liveSid, content: content, thinking: thinking, recalled: state.recalled });
       }
     }
 
@@ -409,6 +410,15 @@
             var data = json && json.data && json.data.biz_data;
             if (!data || !data.chat_messages) return raw;
             var sid = (data.chat_session && data.chat_session.id) || '';
+            // 顺手把官方累计上下文用量（accumulated_token_usage 的最大值）报给原生侧
+            try {
+              var maxTok = 0;
+              for (var u = 0; u < data.chat_messages.length; u++) {
+                var tv = +data.chat_messages[u].accumulated_token_usage || 0;
+                if (tv > maxTok) maxTok = tv;
+              }
+              if (maxTok > 0) emit({ type: 'usage', sessionId: sid || currentSessionId(), tokens: maxTok });
+            } catch (e2) {}
             var modified = false;
             for (var i = 0; i < data.chat_messages.length; i++) {
               var msg = data.chat_messages[i];
@@ -643,42 +653,79 @@
     }, 240000);
   }
 
-  function clickNewChat() {
-    // 注意：DeepSeek 未命名会话的标题就叫「新对话」(untitledChat)，以前按文本严格匹配
-    // 会点到侧栏里那条叫「新对话」的历史会话，结果「新开对话」变成打开旧会话。
-    function textOf(el) { return ((el && el.textContent) || '').replace(/\s+/g, ' ').trim(); }
-    function sigOf(el) {
-      try { return ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).toLowerCase(); } catch (e) { return ''; }
-    }
-    function inSessionList(el) {
-      try {
-        if (el.closest && el.closest('a[href*="/a/chat/s/"]')) return true;
-        var a = el.closest ? el.closest('a[href]') : null;
-        if (a && (a.getAttribute('href') || '').indexOf('/a/chat/s/') >= 0) return true;
-        if (el.closest && el.closest('[data-session-id], [data-testid*="session-item"], [class*="session-item"]')) return true;
-      } catch (e) {}
-      return false;
-    }
+  /* ============ 新建对话（v2）：只认明确文案 + 排除旧会话行 + 落地校验 ============
+   * 旧版把文本恰为「新对话」的元素也当候选（score 3），而侧栏里的旧会话行在窄屏
+   * 又不是 <a>、inSessionList() 判不出来 —— 只要有个会话标题叫「新对话」，
+   * 点「新对话」就会直接跳到那条旧会话里。v2 的约定：
+   *   1) 只认「开启新对话 / 新建对话 / 新建会话 / New chat」，绝不把「新对话」当按钮
+   *   2) 落在会话行（href 含 /a/chat/s/、data-session、session-item 祖先）里的一律排除
+   *   3) 点完必须校验「真的落到了不含 sessionId 的新对话页」，否则换下一个候选
+   * ============================================================================ */
+  function textOfEl(el) { return ((el && el.textContent) || '').replace(/\s+/g, ' ').trim(); }
+  function sigOfEl(el) {
+    try { return (((el.getAttribute && el.getAttribute('aria-label')) || '') + ' ' + ((el.getAttribute && el.getAttribute('title')) || '')).toLowerCase(); }
+    catch (e) { return ''; }
+  }
+  function inScrollArea(el) {
+    try {
+      var p = el.parentElement;
+      for (var i = 0; i < 10 && p && p !== document.body && p !== document.documentElement; i++, p = p.parentElement) {
+        var cs = getComputedStyle(p);
+        var oy = cs.overflowY || cs.overflow || '';
+        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function inSessionRow(el) {
+    try {
+      var p = el;
+      for (var i = 0; i < 9 && p && p !== document.body; i++, p = p.parentElement) {
+        var tag = (p.tagName || '').toUpperCase();
+        var href = (p.getAttribute && p.getAttribute('href')) || '';
+        if (href.indexOf('/a/chat/s/') >= 0) return true;
+        var any = '';
+        try {
+          var attrs = p.attributes || [];
+          for (var a = 0; a < attrs.length; a++) any += ' ' + attrs[a].name + '=' + attrs[a].value;
+        } catch (e) {}
+        if (/data-session|session-item|session_id|sessionId/i.test(any)) return true;
+        if (tag === 'A' && href) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  var NEW_CHAT_TEXTS = ['开启新对话', '新建对话', '新建会话', 'new chat'];
+  function newChatCandidatesV2() {
+    var out = [];
     var cands = document.querySelectorAll('button, a, [role="button"], div, span');
-    var best = null, bestScore = 0;
     for (var i = 0; i < cands.length; i++) {
       var el = cands[i];
       if (el.children && el.children.length > 4) continue;
-      if (inSessionList(el)) continue;
-      var t = textOf(el);
-      if (!t || t.length > 20) continue;
-      var sig = sigOf(el);
-      var isBtn = el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button';
-      var leftish = false;
-      try { var r = el.getBoundingClientRect(); leftish = r.width > 0 && r.left < window.innerWidth * 0.4; } catch (e) {}
-      var score = 0;
-      if (t === '开启新对话' || t === 'New chat' || t === '新建对话') score = (leftish || isBtn) ? 5 : 2;
-      else if (sig.indexOf('new chat') >= 0 || sig.indexOf('开启新对话') >= 0 || sig.indexOf('新建对话') >= 0) score = leftish ? 4 : (isBtn ? 2 : 0);
-      else if (t === '新对话' && el.tagName !== 'A') score = leftish ? 3 : 1;
-      if (score > bestScore) { bestScore = score; best = el; }
+      var t = textOfEl(el);
+      if (!t || t.length > 24) continue;
+      var tl = t.toLowerCase();
+      var sig = sigOfEl(el);
+      var exact = NEW_CHAT_TEXTS.indexOf(t) >= 0 || NEW_CHAT_TEXTS.indexOf(tl) >= 0;
+      var sigHit = sig.indexOf('new chat') >= 0 || sig.indexOf('开启新对话') >= 0 || sig.indexOf('新建对话') >= 0;
+      if (!exact && !sigHit) continue;
+      if (inSessionRow(el)) continue;          // 旧会话行永远不当按钮点
+      var r = null;
+      try { r = el.getBoundingClientRect(); } catch (e) {}
+      var visible = !!(r && r.width > 0 && r.height > 0);
+      var isBtn = el.tagName === 'BUTTON' || el.tagName === 'A' || (el.getAttribute && el.getAttribute('role') === 'button');
+      var inScroll = inScrollArea(el);
+      var leftish = visible && r.left < Math.max(window.innerWidth * 0.45, 260);
+      var score = 10 + (exact ? 3 : 0) + (visible ? 6 : 0) + (isBtn ? 4 : 0) + (leftish ? 3 : 0)
+        - (inScroll ? 8 : 0) + (visible && r.top < 140 ? 2 : 0);
+      out.push({ el: el, score: score, text: t.slice(0, 16) });
     }
-    if (best) { try { best.click(); log('clickNewChat -> ' + textOf(best).slice(0, 12)); return true; } catch (e) {} }
-    return false;
+    out.sort(function (a, b) { return b.score - a.score; });
+    return out;
+  }
+  function isBlankNewChat() {
+    // 不在任何 /a/chat/s/<sid> 里 = 空白新对话页（点错到旧会话时 sid 非空，判失败）
+    return !currentSessionId();
   }
 
   /* ================= 主题 ================= */
@@ -777,20 +824,61 @@
     attachFile: function (o) { domAttachFile(o || {}); },
     newChat: function (o) {
       o = o || {};
+      var reqId = o.reqId || '';
       var beforePath = location.pathname;
       var beforeSid = currentSessionId();
-      var clicked = clickNewChat();
-      // 点完等页面真的切走（路由变化 / sessionId 变化），最多等 2.4 秒；不校验的话
-      // 「点到了旧会话 / 没点动」都会被当成新开成功
-      var tries = 0;
-      var check = function () {
-        var afterPath = location.pathname;
-        var sid = currentSessionId();
-        var changed = (afterPath !== beforePath) || (!!sid && sid !== beforeSid);
-        if (!changed && tries < 15) { tries++; setTimeout(check, 160); return; }
-        emit({ type: 'newChat', reqId: o.reqId || '', ok: clicked, changed: changed, url: afterPath, sessionId: sid });
-      };
-      check();
+      function finish(extra) {
+        var res = {
+          type: 'newChat', reqId: reqId, url: location.pathname, sessionId: currentSessionId(),
+          ok: !!extra.ok, changed: !!extra.changed, alreadyNew: !!extra.alreadyNew
+        };
+        if (extra.via) res.via = extra.via;
+        if (extra.tried) res.tried = extra.tried;
+        if (extra.candidates) res.candidates = extra.candidates;
+        emit(res);
+      }
+      // 已经在空白新对话页（没有 sid）：不用点，直接算成功（旧版这里会误判 changed=false 当失败重试）
+      if (!beforeSid && beforePath === '/') { finish({ ok: true, changed: false, alreadyNew: true, via: 'noop' }); return; }
+      var cands = newChatCandidatesV2();
+      var tried = [];
+      var idx = 0, maxTries = Math.min(cands.length, 4);
+      function next() {
+        if (idx >= maxTries) {
+          log('clickNewChat 全部候选失败 tried=' + tried.join('|'));
+          finish({ ok: false, changed: false, via: 'none', tried: tried, candidates: cands.slice(0, 4).map(function (c) { return c.text + ':' + c.score; }) });
+          return;
+        }
+        var c = cands[idx++];
+        tried.push(c.text + ':' + c.score);
+        try { c.el.click(); } catch (e) { log('newChat click fail: ' + e.message); }
+        var t0 = Date.now();
+        (function check() {
+          // 必须真的落到「无 sid 的新对话页」才算成功：点进标题叫「新对话」的旧会话会有 sid
+          if (isBlankNewChat()) { finish({ ok: true, changed: true, via: 'click', tried: tried }); return; }
+          if (Date.now() - t0 < 1500) { setTimeout(check, 120); return; }
+          next();
+        })();
+      }
+      next();
+    },
+
+    /** 页面状态快照（原生侧 evalRaw 同步取用） */
+    state: function () {
+      var input = findInput();
+      var loggedIn = location.href.indexOf('sign_in') === -1 && location.href.indexOf('login') === -1 && !!input;
+      return JSON.stringify({
+        ready: loggedIn, sid: currentSessionId(), path: location.pathname, href: location.href,
+        title: document.title, hasInput: !!input
+      });
+    },
+
+    /** 新建对话诊断：候选列表（排查用） */
+    newChatDiag: function () {
+      return JSON.stringify(newChatCandidatesV2().slice(0, 8).map(function (c) {
+        var d = null;
+        try { var r = c.el.getBoundingClientRect(); d = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }; } catch (e) {}
+        return { text: c.text, score: c.score, tag: c.el.tagName || '', cls: (typeof c.el.className === 'string' ? c.el.className : '').slice(0, 80), rect: d };
+      }));
     },
     sessionId: function () { return currentSessionId(); },
     inputText: function () { var el = findInput(); return el ? (el.value || el.textContent || '') : ''; }

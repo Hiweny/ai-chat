@@ -241,4 +241,45 @@ public class DeepSeekController {
     }
 
     public JSONObject newChat() { return callJs("newChat", new JSONObject(), 20); }
+
+    /**
+     * 同步求值 JS 表达式并取回字符串结果（evaluateJavascript 的回调给的是 JSON 编码字符串）。
+     * 用于读 bridge 的状态快照，不走事件协议。
+     */
+    public String evalRaw(final String js, int timeoutMs) {
+        final WebView v = webView;
+        if (v == null) return "";
+        final CountDownLatch latch = new CountDownLatch(1);
+        final String[] out = {""};
+        main.post(() -> {
+            try {
+                v.evaluateJavascript(js, value -> {
+                    try {
+                        if (value != null && !"null".equals(value) && !"undefined".equals(value)) {
+                            if (value.length() >= 2 && value.charAt(0) == '"') {
+                                Object u = new org.json.JSONTokener(value).nextValue();
+                                out[0] = u == null ? "" : String.valueOf(u);
+                            } else {
+                                out[0] = value;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    latch.countDown();
+                });
+            } catch (Throwable t) { latch.countDown(); }
+        });
+        try { latch.await(Math.max(100, timeoutMs), TimeUnit.MILLISECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        return out[0] == null ? "" : out[0];
+    }
+
+    /** 读取 bridge 的页面状态快照（sid / ready / title 等）；取不到时返回空对象。 */
+    public JSONObject evalState() {
+        JSONObject out = new JSONObject();
+        try {
+            String s = evalRaw("(function(){try{return (window.DSKB && window.DSKB.state) ? DSKB.state() : '';}catch(e){return '';}})()", 1500);
+            if (s != null && !s.isEmpty()) out = new JSONObject(s);
+        } catch (Throwable ignored) {}
+        return out;
+    }
 }

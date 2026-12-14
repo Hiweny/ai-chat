@@ -58,6 +58,12 @@ public class ApiService extends Service {
     private static final Object ctxLock = new Object();
     private static volatile long sSessionTokens = 0L;
     private static volatile String sTrackedSessionId = "";
+    /** 当前被「会话绑定」的官网会话 id（空 = 未绑定）。绑定会话不做自动轮换、超限也不悄悄换会话。 */
+    private static volatile String sBoundSessionId = "";
+    /** 正在切换/恢复官网会话（前端可显示「切换中」）。 */
+    private static volatile boolean sSwitching = false;
+    /** 会话切换/恢复串行锁：快速来回切对话时避免多个切换线程互相打架。 */
+    private static final Object switchLock = new Object();
     private static volatile String sContextInfo = "—";
     private static final long DEFAULT_CONTEXT_TOKENS = 1000000L;
     /** 最近一次请求声明的工具名：部分客户端只在部分请求里带 tools，用它兜底校验。 */
@@ -275,9 +281,27 @@ public class ApiService extends Service {
                 synchronized (ctxLock) {
                     if (!sid.equals(sTrackedSessionId)) {
                         sTrackedSessionId = sid;
-                        sSessionTokens = 0;
-                        sContextInfo = "新会话 · 0";
-                        Util.log("会话切换 → 上下文计数重置" + (sid.isEmpty() ? "" : " (" + shortId(sid) + ")"));
+                        sSessionTokens = tokensForSid(sid);     // 绑定/历史会话：恢复它的累计用量
+                        long lim = contextLimitTokens();
+                        sContextInfo = (sSessionTokens <= 0L) ? "新会话 · 0"
+                                : (fmtTokens(sSessionTokens) + " / " + fmtTokens(lim) + "（" + (lim > 0 ? sSessionTokens * 100 / lim : 0) + "%）");
+                        Util.log("会话切换 → " + (sid.isEmpty() ? "上下文计数重置" : ("恢复会话 " + shortId(sid) + " 用量≈" + sSessionTokens)));
+                    }
+                }
+            } else if ("usage".equals(type)) {
+                // 官网历史接口自带的官方累计用量（accumulated_token_usage）：有就以它为准
+                String sid = o.optString("sessionId", "");
+                long tk = o.optLong("tokens", 0L);
+                if (tk > 0) {
+                    synchronized (ctxLock) {
+                        if (!sid.isEmpty() && !sid.equals(sTrackedSessionId)) sTrackedSessionId = sid;
+                        if (tk > sSessionTokens) {
+                            sSessionTokens = tk;
+                            long lim = contextLimitTokens();
+                            sContextInfo = fmtTokens(tk) + " / " + fmtTokens(lim) + "（" + (lim > 0 ? tk * 100 / lim : 0) + "%）";
+                            rememberTokens(sTrackedSessionId, tk);
+                            Util.log("官方用量刷新: " + fmtTokens(tk) + " (" + shortId(sTrackedSessionId) + ")");
+                        }
                     }
                 }
             }
@@ -303,8 +327,9 @@ public class ApiService extends Service {
         }
     }
 
-    private long contextLimitTokens() {
-        int v = Util.prefs(this).getInt("context_tokens", (int) DEFAULT_CONTEXT_TOKENS);
+    private static long contextLimitTokens() {
+        Context c = sCtx;
+        int v = (c != null) ? Util.prefs(c).getInt("context_tokens", (int) DEFAULT_CONTEXT_TOKENS) : (int) DEFAULT_CONTEXT_TOKENS;
         if (v < 8000) v = 8000;
         return v;
     }
@@ -408,6 +433,49 @@ public class ApiService extends Service {
         return sid.length() <= 8 ? sid : sid.substring(0, 8);
     }
 
+    /* ============ 按官网会话记住上下文用量（绑定会话切回来时恢复） ============ */
+    private static final Object tokensMapLock = new Object();
+    private static JSONObject sTokensMap;
+
+    private static JSONObject tokensMapLocked() {
+        if (sTokensMap == null) {
+            sTokensMap = new JSONObject();
+            try {
+                Context c = sCtx;
+                if (c != null) {
+                    String raw = Util.prefs(c).getString("session_tokens_map", "{}");
+                    if (raw != null && !raw.isEmpty()) sTokensMap = new JSONObject(raw);
+                }
+            } catch (Exception ignored) {}
+        }
+        return sTokensMap;
+    }
+
+    private static long tokensForSid(String sid) {
+        if (sid == null || sid.isEmpty()) return 0L;
+        synchronized (tokensMapLock) {
+            try { return tokensMapLocked().optLong(sid, 0L); } catch (Exception e) { return 0L; }
+        }
+    }
+
+    private static void rememberTokens(String sid, long tokens) {
+        if (sid == null || sid.isEmpty()) return;
+        synchronized (tokensMapLock) {
+            try {
+                JSONObject m = tokensMapLocked();
+                if (tokens <= 0) m.remove(sid); else m.put(sid, tokens);
+                if (m.length() > 80) {
+                    java.util.ArrayList<String> keys = new java.util.ArrayList<>();
+                    java.util.Iterator<String> it = m.keys();
+                    while (it.hasNext()) keys.add(it.next());
+                    for (int i = 0; i < keys.size() - 80; i++) m.remove(keys.get(i));
+                }
+                Context c = sCtx;
+                if (c != null) Util.prefs(c).edit().putString("session_tokens_map", m.toString()).apply();
+            } catch (Exception ignored) {}
+        }
+    }
+
     /** 每轮回复结束后累计会话上下文；达到阈值则自动新建对话并尽力删除旧会话。 */
     private void afterReply(JSONObject r, String promptText) {
         try {
@@ -417,62 +485,171 @@ public class ApiService extends Service {
             long used, limit;
             int pct;
             boolean rotate = false;
+            boolean boundHere = false;
             synchronized (ctxLock) {
-                if (!sid.isEmpty() && !sid.equals(sTrackedSessionId)) { sTrackedSessionId = sid; sSessionTokens = 0; }
+                if (sid.isEmpty()) sid = sTrackedSessionId;
+                if (!sid.isEmpty() && !sid.equals(sTrackedSessionId)) { sTrackedSessionId = sid; sSessionTokens = tokensForSid(sid); }
                 sSessionTokens += promptTok + replyTok;
                 used = sSessionTokens;
                 limit = contextLimitTokens();
                 pct = newChatThresholdPct();
                 long threshold = limit * pct / 100;
-                if (autoNewChat() && threshold > 0 && used >= threshold && inflight.get() <= 1) {
+                boundHere = !sid.isEmpty() && sid.equals(sBoundSessionId);
+                if (autoNewChat() && !boundHere && threshold > 0 && used >= threshold && inflight.get() <= 1) {
+                    rememberTokens(sid, used);
                     rotate = true;
                     sSessionTokens = 0;
                     sTrackedSessionId = "";
+                } else if (!sid.isEmpty()) {
+                    rememberTokens(sid, used);
                 }
                 sContextInfo = fmtTokens(used) + " / " + fmtTokens(limit) + "（" + (limit > 0 ? used * 100 / limit : 0) + "%）";
             }
-            Util.log("会话上下文 ≈ " + used + " tokens / " + limit + "（阈值 " + pct + "%）" + (rotate ? " → 自动新建对话" : ""));
+            Util.log("会话上下文 ≈ " + used + " tokens / " + limit + "（阈值 " + pct + "%）" + (rotate ? " → 自动新建对话" : "") + (boundHere ? " [绑定会话·不自动轮换]" : ""));
             if (rotate) rotateSession();
             updateNotification();
         } catch (Exception ignored) {}
     }
 
     /**
-     * 消息列表切换对话时调用：新建一个官网对话。
+     * 消息列表切换对话时调用（未绑定对话）：新建一个官网对话。
      * 官网会话自带记忆，如果不新建，切到 AIChat 的另一个对话时会被上一段记忆污染。
      */
     public static void rotateDeepSeekSession() {
+        switchDeepSeekSession("");
+    }
+
+    /**
+     * 切换当前 AIChat 对话对应的官网会话（会话绑定用）：
+     *   sid 为空  → 新建官网对话（未绑定 / 解绑后，等同旧行为）
+     *   sid 非空  → 恢复（打开）这条绑定的官网会话，后续消息续在同一条会话里
+     * 纯增量：不传 / 传空时与旧行为完全一致。
+     */
+    public static void switchDeepSeekSession(final String sid) {
+        final String want = sid == null ? "" : sid.trim();
         new Thread(() -> {
             try {
-                if (WebHost.get() == null) {
-                    Util.log("切换会话：DeepSeek 页面还没就绪，跳过新建对话");
-                    return;
+                // 服务可能刚启动，WebView 还没建好：最多等 30 秒
+                long t0 = System.currentTimeMillis();
+                while (WebHost.get() == null && System.currentTimeMillis() - t0 < 30000) {
+                    try { Thread.sleep(400); } catch (InterruptedException e) { return; }
                 }
-                JSONObject n = DeepSeekController.get().newChat();
-                boolean ok = n.optBoolean("ok") && n.optBoolean("changed", true);
-                if (!ok) {
-                    // 没点中按钮 / 点完页面没切走（比如点到了同名的旧会话）→ 再试一次
-                    Util.log("切换会话 → 新建官网对话第一次未成功（ok=" + n.optBoolean("ok") + " changed=" + n.optBoolean("changed", true) + "），重试");
-                    n = DeepSeekController.get().newChat();
-                    ok = n.optBoolean("ok") && n.optBoolean("changed", true);
+                if (WebHost.get() == null) { Util.log("切换会话：DeepSeek 页面还没就绪，跳过（" + (want.isEmpty() ? "新开" : shortId(want)) + "）"); return; }
+                sSwitching = true;
+                synchronized (switchLock) {
+                    if (want.isEmpty()) {
+                        sBoundSessionId = "";
+                        boolean ok = newChatWithFallbackLocked();
+                        Util.log("切换会话 → 新建官网对话: " + (ok ? "ok" : "失败"));
+                    } else {
+                        sBoundSessionId = want;
+                        boolean ok = resumeSessionLocked(want);
+                        Util.log("切换会话 → 恢复绑定会话(" + shortId(want) + "): " + (ok ? "ok" : "失败/超时"));
+                    }
                 }
-                Util.log("切换会话 → 新建官网对话: " + (ok ? "ok" : ("失败 " + n.optString("error", ""))) + " url=" + n.optString("url", ""));
-                sTrackedSessionId = "";
-                sSessionTokens = 0;
             } catch (Throwable t) {
-                Util.log("新建官网对话失败: " + t.getMessage());
+                Util.log("切换会话异常: " + t.getMessage());
+            } finally {
+                sSwitching = false;
+                try { ApiService si = sInstance; if (si != null) si.updateNotification(); } catch (Throwable ignored) {}
             }
         }, "rotate-deepseek").start();
+    }
+
+    /** 新建官网对话：点击「开启新对话」（v2 候选 + 落地校验），失败则整页重载到官网首页兜底。 */
+    private static boolean newChatWithFallback() {
+        synchronized (switchLock) { return newChatWithFallbackLocked(); }
+    }
+
+    private static boolean newChatWithFallbackLocked() {
+        if (WebHost.get() == null) return false;
+        JSONObject n = DeepSeekController.get().newChat();
+        boolean ok = n.optBoolean("ok");
+        if (!ok) {
+            Util.log("新建官网对话第一次未成功（" + n.optString("error", "") + "），重试");
+            try { Thread.sleep(300); } catch (InterruptedException ignored) {}
+            n = DeepSeekController.get().newChat();
+            ok = n.optBoolean("ok");
+        }
+        if (!ok) {
+            Util.log("新建官网对话未成功（tried=" + n.optString("tried", "") + "），兜底重载官网首页");
+            WebHost.gotoNewChatHome();
+            return false;
+        }
+        synchronized (ctxLock) {
+            sTrackedSessionId = "";
+            sSessionTokens = 0;
+            sContextInfo = "新会话 · 0";
+        }
+        return true;
+    }
+
+    /** 恢复（打开）指定官网会话：导航到 /a/chat/s/<sid>，等页面就绪且 URL 上的 sid 对上。 */
+    private static boolean resumeSession(String sid) {
+        synchronized (switchLock) { return resumeSessionLocked(sid); }
+    }
+
+    private static boolean resumeSessionLocked(String sid) {
+        if (sid == null || sid.isEmpty()) return false;
+        if (WebHost.get() == null) return false;
+        if (sid.equals(WebHost.currentSessionId()) && WebHost.isReady()) {
+            restoreSessionUsage(sid);
+            return true;
+        }
+        WebHost.loadUrl("https://chat.deepseek.com/a/chat/s/" + sid);
+        long t0 = System.currentTimeMillis();
+        while (System.currentTimeMillis() - t0 < 20000) {
+            try { Thread.sleep(250); } catch (InterruptedException e) { return false; }
+            if (!WebHost.isReady()) continue;
+            if (!sid.equals(WebHost.currentSessionId())) continue;
+            try {
+                JSONObject st = DeepSeekController.get().evalState();
+                String gotSid = st.optString("sid", "");
+                if (st.optBoolean("ready", false) && gotSid.equals(sid)) {
+                    DeepSeekController.get().probe();
+                    restoreSessionUsage(sid);
+                    return true;
+                }
+            } catch (Exception ignored) {}
+        }
+        return false;
+    }
+
+    /** 把某个官网会话的累计用量恢复到跟踪状态（按 sid 从本地记忆里取）。 */
+    private static void restoreSessionUsage(String sid) {
+        synchronized (ctxLock) {
+            sTrackedSessionId = sid == null ? "" : sid;
+            sSessionTokens = tokensForSid(sTrackedSessionId);
+            long lim = contextLimitTokens();
+            sContextInfo = (sSessionTokens <= 0L) ? "新会话 · 0"
+                    : (fmtTokens(sSessionTokens) + " / " + fmtTokens(lim) + "（" + (lim > 0 ? sSessionTokens * 100 / lim : 0) + "%）");
+        }
+    }
+
+    /** 会话绑定状态快照（前端上下文用量展示 / 解绑判断用）。 */
+    public static String sessionStateJson() {
+        try {
+            JSONObject o = new JSONObject();
+            long used, lim; String sid;
+            synchronized (ctxLock) { used = sSessionTokens; lim = contextLimitTokens(); sid = sTrackedSessionId; }
+            o.put("sid", sid);
+            o.put("bound", sBoundSessionId);
+            o.put("tokens", used);
+            o.put("limit", lim);
+            o.put("pct", lim > 0 ? Math.min(100, used * 100 / lim) : 0);
+            o.put("switching", sSwitching);
+            o.put("ready", WebHost.isReady());
+            o.put("pageSid", WebHost.currentSessionId());
+            return o.toString();
+        } catch (Throwable t) { return "{}"; }
     }
 
     /** 自动轮换：上下文达阈值时点击「新建对话」（旧会话不自动删除，由用户自行处理）。 */
     private void rotateSession() {
         chatExec.submit(() -> {
             try {
-                JSONObject n = DeepSeekController.get().newChat();
-                boolean ok = n.optBoolean("ok") && n.optBoolean("changed", true);
-                if (!ok) { n = DeepSeekController.get().newChat(); ok = n.optBoolean("ok") && n.optBoolean("changed", true); }
-                Util.log("自动新建对话: " + (ok ? "成功" : "失败(" + n.optString("error") + ")"));
+                boolean ok = newChatWithFallback();
+                Util.log("自动新建对话: " + (ok ? "成功" : "失败"));
             } catch (Exception e) {
                 Util.log("自动新建对话异常: " + e.getMessage());
             }
@@ -591,7 +768,15 @@ public class ApiService extends Service {
 
         final String model = body.optString("model", "deepseek");
         final boolean stream = body.optBoolean("stream", false);
-        final boolean stateless = Util.prefs(this).getBoolean("stateless", true);
+        // 会话绑定标记（前端请求体带）：'' 不绑定；'pending' 绑定待落定（本次仍发完整上下文做种子）；
+        // '<sid>' 已绑定到该官网会话（本次走增量模式，历史交给官网会话记忆）
+        final String bindRaw = body.optString("ds_session_bind", "").trim();
+        final boolean bindPending = "pending".equals(bindRaw);
+        final String bindSid = bindPending ? "" : bindRaw;
+        final boolean bindMode = bindPending || !bindSid.isEmpty();
+        // pending（绑定刚开启、官网会话还没落定）：这次要发完整上下文把旧对话「种」进新官网会话；
+        // 已绑定（sid）：走增量模式，只带新消息，历史交给官网会话记忆
+        final boolean stateless = bindPending ? true : (bindMode ? false : Util.prefs(this).getBoolean("stateless", true));
         // 控制面板「搜索策略」默认开启：交给 DeepSeek 网页自带的联网搜索（服务端完成）
         final boolean webSearchOn = "on".equals(Util.prefs(this).getString("search_mode", "on"));
 
@@ -629,13 +814,29 @@ public class ApiService extends Service {
 
         chatExec.submit(() -> {
             try {
+                // 绑定会话：先把页面切到/确认在该会话上，再发消息（增量模式只带新消息）
+                if (bindMode && !bindSid.isEmpty()) {
+                    if (!bindSid.equals(sBoundSessionId)) sBoundSessionId = bindSid;
+                    if (!bindSid.equals(WebHost.currentSessionId()) || !WebHost.isReady()) {
+                        boolean okRes = resumeSession(bindSid);
+                        if (!okRes) Util.log("绑定会话恢复未完成(" + shortId(bindSid) + ")，直接尝试发送");
+                    }
+                    long usedNow, limNow;
+                    synchronized (ctxLock) { usedNow = sSessionTokens; limNow = contextLimitTokens(); }
+                    if (limNow > 0 && usedNow * 100 / limNow >= 98) {
+                        String msg = "绑定的官网会话上下文已满（" + (usedNow * 100 / limNow) + "%）：请关闭会话绑定，或先总结对话后再继续";
+                        res.sendJson(400, errJson(msg, "context_length_exceeded"));
+                        lastCallInfo = "绑定会话已满";
+                        return;
+                    }
+                }
                 // 附件：逐个注入官网，等待上传/解析
                 for (PromptBuilder.Attachment a : pb.attachments) {
                     JSONObject r = DeepSeekController.get().attachFile(a.name, a.mime, a.base64, 150);
                     if (!r.optBoolean("ok")) Util.log("附件挂载失败: " + a.name + " " + r.optString("error"));
                 }
-                if (stream) runStream(model, pb, res, toolNames, toolDefs);
-                else runBlocking(model, pb, res, toolNames, toolDefs);
+                if (stream) runStream(model, pb, res, toolNames, toolDefs, bindMode);
+                else runBlocking(model, pb, res, toolNames, toolDefs, bindMode);
                 long cost = System.currentTimeMillis() - t0;
                 okCalls.incrementAndGet();
                 lastCallInfo = "成功 · " + (cost / 1000.0) + "s · " + (pb.attachments.size() > 0 ? pb.attachments.size() + "附件 · " : "");
@@ -663,7 +864,7 @@ public class ApiService extends Service {
     }
 
     private void runBlocking(String model, PromptBuilder.Result pb, HttpBridgeServer.Response res,
-                             java.util.Set<String> toolNames, JSONArray toolDefs) throws Exception {
+                             java.util.Set<String> toolNames, JSONArray toolDefs, boolean bindMode) throws Exception {
         int timeout = Util.prefs(this).getInt("timeout", 300);
         JSONObject r = DeepSeekController.get().sendPrompt(pb.text, null, timeout);
         String thinking = r.optString("thinking");
@@ -674,6 +875,12 @@ public class ApiService extends Service {
         boolean hitLimit = lookContextLimit(err0) || lookContextLimitText(content, thinking);
         boolean hitRef = lookTooManyRefFiles(err0);
         if (hitLimit || hitRef) {
+            if (bindMode) {
+                Util.log((hitRef ? "绑定会话命中附件数量上限" : "绑定会话命中上下文上限") + " → 不自动新开对话，返回错误");
+                res.sendJson(400, errJson("绑定的官网会话" + (hitRef ? "附件过多" : "上下文已满") + "：请关闭会话绑定，或先总结对话后再继续", "context_length_exceeded"));
+                lastCallInfo = "绑定会话已满";
+                return;
+            }
             Util.log((hitRef ? "命中附件数量上限" : "命中上下文上限") + " → 自动新开对话并重试（" + (err0.isEmpty() ? content : err0) + "）");
             JSONObject nc = DeepSeekController.get().newChat();
             if (nc.optBoolean("ok")) { try { Thread.sleep(500); } catch (InterruptedException ignored) {} }
@@ -703,7 +910,7 @@ public class ApiService extends Service {
 
     private static final int HOLD = 32;
 
-    private void runStream(String model, PromptBuilder.Result pb, HttpBridgeServer.Response res, final java.util.Set<String> toolNames, final JSONArray toolDefs) {
+    private void runStream(String model, PromptBuilder.Result pb, HttpBridgeServer.Response res, final java.util.Set<String> toolNames, final JSONArray toolDefs, final boolean bindMode) {
         int timeout = Util.prefs(this).getInt("timeout", 300);
         final String id = OpenAiAdapter.newId();
         final long created = System.currentTimeMillis() / 1000;
@@ -761,6 +968,9 @@ public class ApiService extends Service {
                         boolean ok = r.optBoolean("ok") || !content.isEmpty() || !r.optString("thinking").isEmpty();
                         if (!ok) {
                             String errStr = r.optString("error", "UNKNOWN");
+                            if (bindMode && lookContextLimit(errStr)) {
+                                errStr = "绑定的官网会话上下文已满：请关闭会话绑定，或先总结对话后再继续";
+                            }
                             if ("TIMEOUT".equals(errStr) && emitted[0] > 0) {
                                 // 上游超时但已经输出了一部分：保留正文直接收尾，别在末尾追加一行 [错误]
                                 Util.log("上游超时，已输出 " + emitted[0] + " 字，直接收尾");

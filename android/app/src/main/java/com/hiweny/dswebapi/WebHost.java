@@ -34,6 +34,8 @@ public final class WebHost {
     private static volatile String sBridgeJs = "";
     private static volatile boolean sDark = false;
     private static volatile boolean sPageLoaded = false;
+    /** 当前页面地址（onPageFinished / SPA pushState 都会更新），用于判断页面停在哪个官网会话上。 */
+    private static volatile String sCurrentUrl = "";
     /** 每次 onPageFinished 自增，切换账号时用它确认「确实重新加载过」，而不是复用了旧页面。 */
     private static volatile long sLoadSeq = 0L;
     private static volatile Activity sActivity;
@@ -59,6 +61,24 @@ public final class WebHost {
     public static WebView get() { return sWebView; }
     public static boolean isReady() { return sWebView != null && sPageLoaded; }
     public static long loadSeq() { return sLoadSeq; }
+    /** 当前页面地址（含 SPA 路由变化）。 */
+    public static String currentUrl() { return sCurrentUrl; }
+    /** 从当前页面 URL 解析官网会话 id（/a/chat/s/<sid>）；不在会话页时返回空串。 */
+    public static String currentSessionId() {
+        String u = sCurrentUrl;
+        if (u == null || u.isEmpty()) return "";
+        int i = u.indexOf("/a/chat/s/");
+        if (i < 0) return "";
+        String rest = u.substring(i + "/a/chat/s/".length());
+        int e = rest.length();
+        for (int k = 0; k < rest.length(); k++) {
+            char c = rest.charAt(k);
+            if (c == '/' || c == '?' || c == '#') { e = k; break; }
+        }
+        return rest.substring(0, e);
+    }
+    /** 兜底：整页重载到空白新对话首页。 */
+    public static void gotoNewChatHome() { loadUrl(DS_URL); }
     public static void setActivity(Activity a) { sActivity = a; }
     public static void setFileChooser(FileChooserHandler h) { sFileChooser = h; }
 
@@ -285,6 +305,7 @@ public final class WebHost {
         final WebView wv = sWebView;
         sWebView = null;
         sPageLoaded = false;
+        sCurrentUrl = "";
         if (wv == null) return;
         runOnMain(() -> {
             try {
@@ -364,9 +385,14 @@ public final class WebHost {
         wv.setBackgroundColor(sDark ? 0xFF0E1116 : 0xFFFFFFFF);
         wv.addJavascriptInterface(new JsBridge(), "DSB");
         wv.setWebViewClient(new WebViewClient() {
+            @Override public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                super.doUpdateVisitedHistory(view, url, isReload);
+                try { if (url != null) sCurrentUrl = url; } catch (Throwable ignored) {}
+            }
             @Override public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 Util.log("页面加载完成: " + url);
+                try { if (url != null) sCurrentUrl = url; } catch (Throwable ignored) {}
                 sPageLoaded = true;
                 sLoadSeq++;
                 DeepSeekController.get().injectBridge();

@@ -510,6 +510,18 @@ public final class ChatHost {
             try { ApiService.rotateDeepSeekSession(); } catch (Throwable t) { Util.log("newDeepSeekChat 失败: " + t.getMessage()); }
         }
 
+        /** 会话绑定：切到当前 AIChat 对话对应的官网会话（sid 为空 = 新建官网对话；非空 = 恢复该绑定会话）。 */
+        @android.webkit.JavascriptInterface
+        public void dsSwitchSession(String sid) {
+            try { ApiService.switchDeepSeekSession(sid == null ? "" : sid); } catch (Throwable t) { Util.log("dsSwitchSession 失败: " + t.getMessage()); }
+        }
+
+        /** 会话绑定状态快照：当前官网会话 sid / 绑定 sid / 累计用量 / 上限 / 是否正在切换。 */
+        @android.webkit.JavascriptInterface
+        public String dsSessionState() {
+            try { return ApiService.sessionStateJson(); } catch (Throwable t) { return "{}"; }
+        }
+
         /** 前端初始化完成（含会话数据读盘），放行排队中的跳转指令。 */
         @android.webkit.JavascriptInterface
         public void jsReady() { markReady(); }
