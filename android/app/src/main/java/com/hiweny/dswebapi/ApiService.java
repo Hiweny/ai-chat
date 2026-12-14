@@ -480,6 +480,7 @@ public class ApiService extends Service {
     private void afterReply(JSONObject r, String promptText) {
         try {
             long promptTok = estTokens(promptText);
+            long accTok = r == null ? 0L : r.optLong("accTokens", 0L);
             String sid = r == null ? "" : r.optString("sessionId", "");
             long replyTok = r == null ? 0 : (estTokens(r.optString("content", "")) + estTokens(r.optString("thinking", "")));
             long used, limit;
@@ -490,6 +491,8 @@ public class ApiService extends Service {
                 if (sid.isEmpty()) sid = sTrackedSessionId;
                 if (!sid.isEmpty() && !sid.equals(sTrackedSessionId)) { sTrackedSessionId = sid; sSessionTokens = tokensForSid(sid); }
                 sSessionTokens += promptTok + replyTok;
+                // 官方流里带了累计用量（accumulated_token_usage）时，以官方值为准
+                if (accTok > sSessionTokens) sSessionTokens = accTok;
                 used = sSessionTokens;
                 limit = contextLimitTokens();
                 pct = newChatThresholdPct();

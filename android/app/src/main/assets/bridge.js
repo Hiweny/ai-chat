@@ -93,11 +93,14 @@
     var _origFetch = window.fetch.bind(window);
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : ((input && input.url) || '');
-      var up = isFileUploadUrl(url), ff = isFileFetchUrl(url);
+      var up = isFileUploadUrl(url), ff = isFileFetchUrl(url), hist = isHistoryUrl(url);
       if (up) uploads.active++;
       var p = _origFetch(input, init);
-      if (up || ff) {
+      if (up || ff || hist) {
         p.then(function (resp) {
+          if (hist && resp && resp.ok) {
+            try { resp.clone().text().then(function (t) { tryHistoryUsage(t, url); }).catch(function () {}); } catch (e) {}
+          }
           if (up) {
             uploads.active = Math.max(0, uploads.active - 1);
             if (resp.ok) uploads.lastOkAt = Date.now();
@@ -152,6 +155,7 @@
     this.recalledRaw = null;
     this._updatePath = '';
     this._updateMode = 'SET';
+    this.accTokens = 0;
   }
   DSState.prototype.preCheck = function (data) {
     // 在 setField 之前执行：此刻 fragments 仍是真实内容（防撤回关键时机）
@@ -176,6 +180,10 @@
   };
   DSState.prototype.update = function (data) {
     this.preCheck(data);
+    try {
+      var _u = findKeyNum(data, 'accumulated_token_usage', 4);
+      if (_u > this.accTokens) this.accTokens = _u;
+    } catch (e) {}
     if (data.p !== undefined) this._updatePath = data.p;
     if (data.o !== undefined) this._updateMode = data.o;
     var value = data.v;
@@ -259,6 +267,38 @@
   function isHistoryUrl(url) {
     return url.indexOf('/api/v0/chat_session/fetch_page') !== -1 ||
            url.indexOf('/api/v0/chat/history_messages') !== -1;
+  }
+
+  /* ---- 官方用量（accumulated_token_usage）提取：历史接口 / SSE 流都可能带 ---- */
+  function findKeyNum(obj, key, depth) {
+    var best = 0;
+    try {
+      (function walk(o, d) {
+        if (!o || typeof o !== 'object' || d > (depth || 6)) return;
+        if (Array.isArray(o)) { for (var i = 0; i < o.length; i++) walk(o[i], d + 1); return; }
+        for (var k in o) {
+          if (!o.hasOwnProperty(k)) continue;
+          var v = o[k];
+          if (k === key) { var n = +v || 0; if (n > best) best = n; }
+          else if (v && typeof v === 'object') walk(v, d + 1);
+        }
+      })(obj, 0);
+    } catch (e) {}
+    return best;
+  }
+  function sidFromUrl(u) {
+    try { var m = String(u || '').match(/chat_session_id=([^&#]+)/); return m ? decodeURIComponent(m[1]) : ''; } catch (e) { return ''; }
+  }
+  /** 解析历史接口返回：取最大 accumulated_token_usage 上报给原生侧（不改动响应） */
+  function tryHistoryUsage(text, urlHint) {
+    try {
+      if (!text || text.indexOf('accumulated_token_usage') < 0) return;
+      var json = JSON.parse(text);
+      var data = json && json.data && json.data.biz_data;
+      var sid = (data && data.chat_session && data.chat_session.id) || sidFromUrl(urlHint) || currentSessionId();
+      var maxTok = findKeyNum(json, 'accumulated_token_usage', 5);
+      if (maxTok > 0) emit({ type: 'usage', sessionId: sid || '', tokens: maxTok });
+    } catch (e) {}
   }
 
   var _origOpen = XMLHttpRequest.prototype.open;
@@ -383,7 +423,7 @@
         emit({
           type: 'reply', reqId: rid, ok: !!(content || thinking), via: 'dom',
           content: content, thinking: thinking, recalled: state.recalled,
-          messageId: state.messageId(), sessionId: liveSid,
+          messageId: state.messageId(), sessionId: liveSid, accTokens: state.accTokens || 0,
           error: errMsg || ((content || thinking) ? '' : 'EMPTY')
         });
       } else {
@@ -412,11 +452,7 @@
             var sid = (data.chat_session && data.chat_session.id) || '';
             // 顺手把官方累计上下文用量（accumulated_token_usage 的最大值）报给原生侧
             try {
-              var maxTok = 0;
-              for (var u = 0; u < data.chat_messages.length; u++) {
-                var tv = +data.chat_messages[u].accumulated_token_usage || 0;
-                if (tv > maxTok) maxTok = tv;
-              }
+              var maxTok = findKeyNum(json, 'accumulated_token_usage', 5);
               if (maxTok > 0) emit({ type: 'usage', sessionId: sid || currentSessionId(), tokens: maxTok });
             } catch (e2) {}
             var modified = false;
@@ -719,6 +755,13 @@
       var score = 10 + (exact ? 3 : 0) + (visible ? 6 : 0) + (isBtn ? 4 : 0) + (leftish ? 3 : 0)
         - (inScroll ? 8 : 0) + (visible && r.top < 140 ? 2 : 0);
       out.push({ el: el, score: score, text: t.slice(0, 16) });
+    }
+    // 外层包裹容器（里面还套着同文案候选）点了不生效：优先点最内层元素（内层点击会冒泡到按钮的 onClick）
+    for (var a = 0; a < out.length; a++) {
+      for (var b = 0; b < out.length; b++) {
+        if (a === b) continue;
+        try { if (out[a].el !== out[b].el && out[a].el.contains(out[b].el)) { out[a].score -= 4; out[a].outer = true; } } catch (e) {}
+      }
     }
     out.sort(function (a, b) { return b.score - a.score; });
     return out;
