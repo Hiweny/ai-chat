@@ -786,7 +786,7 @@ Example structure:
 
     function capabilityBlock(caps) {
         const on = [];
-        if (caps.localSearch) on.push('联网搜索已开启（服务端自动完成）：需要实时信息时直接正常回答即可，不要输出任何标记，也不要说自己不能联网');
+        if (caps.localSearch) on.push('联网能力已开启（服务端自动完成，含联网搜索与阅读链接）：需要实时信息或对方给了网址时直接正常回答即可；不要输出任何标记或工具名，也不要说自己没有联网、不能打开网页');
         if (caps.nativeTools) on.push('联网搜索：直接调用 web_search 工具（这是原生工具调用，不要输出任何文本标记）');
         if (caps.textSearch) on.push('联网搜索：只能输出 @@search@@ {"query":"关键词"} 和 @@end@@ 两行');
         if (caps.image) on.push('生图：在正文后另起一行输出 <genimg prompt="英文画面描述" />');
