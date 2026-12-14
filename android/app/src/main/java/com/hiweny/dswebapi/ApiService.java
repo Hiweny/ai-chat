@@ -437,6 +437,27 @@ public class ApiService extends Service {
         } catch (Exception ignored) {}
     }
 
+    /**
+     * 消息列表切换对话时调用：新建一个官网对话。
+     * 官网会话自带记忆，如果不新建，切到 AIChat 的另一个对话时会被上一段记忆污染。
+     */
+    public static void rotateDeepSeekSession() {
+        new Thread(() -> {
+            try {
+                if (WebHost.get() == null) {
+                    Util.log("切换会话：DeepSeek 页面还没就绪，跳过新建对话");
+                    return;
+                }
+                JSONObject n = DeepSeekController.get().newChat();
+                Util.log("切换会话 → 新建官网对话: " + (n.optBoolean("ok") ? "ok" : n.optString("error")));
+                sTrackedSessionId = "";
+                sSessionTokens = 0;
+            } catch (Throwable t) {
+                Util.log("新建官网对话失败: " + t.getMessage());
+            }
+        }, "rotate-deepseek").start();
+    }
+
     /** 自动轮换：上下文达阈值时点击「新建对话」（旧会话不自动删除，由用户自行处理）。 */
     private void rotateSession() {
         chatExec.submit(() -> {

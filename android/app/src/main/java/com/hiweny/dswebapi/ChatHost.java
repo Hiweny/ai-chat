@@ -416,6 +416,12 @@ public final class ChatHost {
             try { return Theme.systemDark(sAppCtx); } catch (Throwable t) { return false; }
         }
 
+        /** 本机网页 API：消息列表切换对话时，新建一个 DeepSeek 官网会话，避免官网记忆串人格。 */
+        @android.webkit.JavascriptInterface
+        public void newDeepSeekChat() {
+            try { ApiService.rotateDeepSeekSession(); } catch (Throwable t) { Util.log("newDeepSeekChat 失败: " + t.getMessage()); }
+        }
+
         /** 前端初始化完成（含会话数据读盘），放行排队中的跳转指令。 */
         @android.webkit.JavascriptInterface
         public void jsReady() { markReady(); }

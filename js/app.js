@@ -35,8 +35,6 @@
         // 新增规则
         /免费使用.*?(?:推广|推荐|注册|下载)/gi,
         /公益.*?(?:站|平台|服务)/gi,
-        /https?:\/\/[a-zA-Z0-9\-._~:/?#\[\]@!$&'()*+,;=%]{10,}/gi,
-        /<(?:a|div|span|p|b|i|font|img|iframe)[^>]*>[\s\S]*?<\/\1>/gi,
         /<(?:br|hr)\s*\/?>/gi,
         // 上游没有有效回答时的兜底文案
         /【系统提示：暂无有效回答】/g,
@@ -734,6 +732,14 @@ Example structure:
     }
 
     /** 历史里曾经出现过的协议标记要剥掉，否则模型会照着模仿，开关关了也照样"调用工具" */
+    /** 流式渲染时把 <genimg> 标签藏起来（含还没写完的半截），避免提示词先漏出来再变成"正在生图" */
+    function stripGenimgStreaming(t) {
+        let s = String(t || '').replace(/<\s*genimg\b[^>]*\/?\s*>/gi, ' ');
+        const i = s.search(/<\s*genimg\b/i);
+        if (i >= 0) s = s.slice(0, i);
+        return s;
+    }
+
     function stripProtocolMarkers(t) {
         return String(t || '')
             .replace(/@@[A-Za-z_]+@@[\s\S]*?@@end@@/g, ' ')
@@ -1070,13 +1076,8 @@ Example structure:
     // ========== Markdown 渲染 ==========
     function renderMarkdown(text) {
         if (!converter) return escapeHTML(text);
-        let html = converter.makeHtml(text);
-        // 代码块包装 + 复制按钮
-        html = html.replace(/<pre><code([^>]*)>/g, (match, attrs) => {
-            return `<div class="code-block-wrapper"><button class="code-copy-btn" onclick="window.__copyCode(this)" title="复制代码">\u{1f4cb}</button><pre><code${attrs}>`;
-        });
-        html = html.replace(/<\/code><\/pre>/g, '</code></pre></div>');
-        return html;
+        // 代码块头部/复制按钮统一在 decorateCodeBlocks 里生成，这里保持干净的 HTML
+        return converter.makeHtml(text);
     }
 
     window.__copyCode = function (btn) {
@@ -1824,13 +1825,21 @@ Example structure:
         return _scriptCache[src];
     }
 
+    const _cssCache = {};
     function loadCssOnce(href) {
-        if (document.querySelector('link[data-dyn="' + href + '"]')) return;
-        const l = document.createElement('link');
-        l.rel = 'stylesheet';
-        l.href = href;
-        l.setAttribute('data-dyn', href);
-        document.head.appendChild(l);
+        if (_cssCache[href]) return _cssCache[href];
+        _cssCache[href] = new Promise((resolve) => {
+            const exist = document.querySelector('link[data-dyn="' + href + '"]');
+            if (exist) { resolve(true); return; }
+            const l = document.createElement('link');
+            l.rel = 'stylesheet';
+            l.href = href;
+            l.setAttribute('data-dyn', href);
+            l.onload = () => resolve(true);
+            l.onerror = () => resolve(true);
+            document.head.appendChild(l);
+        });
+        return _cssCache[href];
     }
 
     // 流式输出时每来一小段都会重渲染，富文本（公式/图表）很贵，等停下来再渲染
@@ -1846,8 +1855,8 @@ Example structure:
     function renderMath(root) {
         const text = root.textContent || '';
         if (!/(\$\$|\\\(|\\\[)/.test(text)) return;
-        loadCssOnce(V.katexCss);
-        loadScriptOnce(V.katexJs)
+        loadCssOnce(V.katexCss)
+            .then(() => loadScriptOnce(V.katexJs))
             .then(() => loadScriptOnce(V.katexAuto))
             .then(() => {
                 if (!window.renderMathInElement) return;
@@ -1915,6 +1924,7 @@ Example structure:
             if (img.dataset.mddeco === '1') return;
             img.dataset.mddeco = '1';
             img.loading = 'lazy';
+            img.referrerPolicy = 'no-referrer';   // 图床防盗链会拦掉带 referer 的请求
             img.addEventListener('error', () => { img.classList.add('img-broken'); });
         });
         // 同一个段落里有多张图 → 横向滑动
@@ -2112,7 +2122,7 @@ Example structure:
                 onDelta: (d) => {
                     try{bumpTimeout();}catch(e){}
                     fullText += d;
-                    const visible = stripSearchCall(fullText);
+                    const visible = stripGenimgStreaming(stripSearchCall(fullText));
                     if (!visible && /@@search@@/.test(fullText)) {
                         aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
                         return;
@@ -2157,7 +2167,7 @@ Example structure:
                         messages: chatMessages,
                         signal: abortController.signal,
                         tools: null,
-                        onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, fullText); },
+                        onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                     });
                 }
             }
@@ -2182,7 +2192,7 @@ Example structure:
                             promptText: fitPrompt(secondPrompt),
                             messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
                             signal: abortController.signal,
-                            onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, fullText); },
+                            onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                         });
                     } catch (e) {
                         console.error('联网搜索失败', e);
@@ -2438,7 +2448,7 @@ Example structure:
                 onDelta: (d) => {
                     try{bumpTimeout();}catch(e){}
                     fullText += d;
-                    const visible = stripSearchCall(fullText);
+                    const visible = stripGenimgStreaming(stripSearchCall(fullText));
                     if (!visible && /@@search@@/.test(fullText)) {
                         aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
                         return;
@@ -2483,7 +2493,7 @@ Example structure:
                         messages: chatMessages,
                         signal: abortController.signal,
                         tools: null,
-                        onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, fullText); },
+                        onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                     });
                 }
             }
@@ -2508,7 +2518,7 @@ Example structure:
                             promptText: fitPrompt(secondPrompt),
                             messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
                             signal: abortController.signal,
-                            onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, fullText); },
+                            onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                         });
                     } catch (e) {
                         console.error('联网搜索失败', e);
@@ -3717,6 +3727,13 @@ ${chunkText}
     }
 
     function switchConversation(id) {
+        // 本机网页 API：每次切换对话都新建一个官网会话，
+        // 否则官网记忆会和消息列表的对话串在一起（人格/上下文互相污染）
+        try {
+            if (IS_APP && currentProvider().id === 'local' && window.AIChatNative && window.AIChatNative.newDeepSeekChat) {
+                window.AIChatNative.newDeepSeekChat();
+            }
+        } catch (e) { }
         if (isGenerating) {
             clearTimeout(waifu.timer);
             waifu.timer = null;
@@ -4154,6 +4171,7 @@ ${chunkText}
             el.addEventListener('click', () => {
                 settings.chatProviderId = p.id;
                 saveAll();
+                syncApiEngine();   // 切到/切走本机 API 时，服务跟着启停，不用再去控制面板点
                 renderProviderList();
                 renderProviderSelects();
                 refreshCtxInputs();
@@ -5448,19 +5466,44 @@ ${chunkText}
         });
 
         // 头像上传
+        function compressImageFile(file, maxSide, quality) {
+            return new Promise((resolve, reject) => {
+                const fr = new FileReader();
+                fr.onload = () => {
+                    const img = new Image();
+                    img.onload = () => {
+                        try {
+                            const side = Math.max(img.width, img.height) || 1;
+                            const scale = Math.min(1, maxSide / side);
+                            const w = Math.max(1, Math.round(img.width * scale));
+                            const h = Math.max(1, Math.round(img.height * scale));
+                            const cv = document.createElement('canvas');
+                            cv.width = w; cv.height = h;
+                            const ctx = cv.getContext('2d');
+                            ctx.drawImage(img, 0, 0, w, h);
+                            resolve(cv.toDataURL('image/jpeg', quality));
+                        } catch (err) { reject(err); }
+                    };
+                    img.onerror = () => reject(new Error('无法读取这张图片'));
+                    img.src = fr.result;
+                };
+                fr.onerror = () => reject(new Error('读取文件失败'));
+                fr.readAsDataURL(file);
+            });
+        }
+
         function setupAvatarUpload(inputId, profileKey, urlInputId) {
             const input = $(inputId);
             if (!input) return;
-            input.addEventListener('change', (e) => {
+            input.addEventListener('change', async (e) => {
                 const file = e.target.files[0];
                 if (!file) return;
-                if (file.size > 2 * 1024 * 1024) {
-                    showToast('图片较大(>2MB)，建议使用URL', 'warning');
-                    return;
-                }
-                const reader = new FileReader();
-                reader.onload = (ev) => {
-                    const dataUrl = ev.target.result;
+                if (!/^image\//.test(file.type)) { showToast('请选择图片文件', 'warning'); return; }
+                if (file.size > 20 * 1024 * 1024) { showToast('图片太大（>20MB），建议用图片链接', 'warning'); return; }
+                showToast('正在处理头像…', 'info', 900);
+                try {
+                    // 头像显示尺寸很小，统一压到 256px：既清晰又不会把存储撑爆（网页版 localStorage 只有 5MB）
+                    const dataUrl = await compressImageFile(file, 256, 0.82);
                     if (profileKey === 'user') {
                         userProfile.avatar = dataUrl;
                         $(urlInputId).value = dataUrl;
@@ -5470,9 +5513,10 @@ ${chunkText}
                     }
                     saveAll();
                     rebuildMessagesUI();
-                    showToast('头像已更新', 'success', 1500);
-                };
-                reader.readAsDataURL(file);
+                    showToast('头像已更新（已压缩到 256px）', 'success', 1800);
+                } catch (err) {
+                    showToast('头像处理失败：' + (err.message || '未知错误'), 'error', 2600);
+                }
             });
         }
 
