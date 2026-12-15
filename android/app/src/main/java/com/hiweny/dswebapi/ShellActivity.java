@@ -1085,7 +1085,10 @@ public class ShellActivity extends Activity {
     private void doNewChat() {
         ApiService.resetContext();
         new Thread(() -> {
-            JSONObject r = DeepSeekController.get().newChat();
+            ApiService.lockWeb();
+            JSONObject r;
+            try { r = DeepSeekController.get().newChat(); }
+            finally { ApiService.unlockWeb(); }
             handler.post(() -> toast(r.optBoolean("ok") ? "已新建对话（上下文计数已重置）" : "新建对话失败（请在对话页手动操作）"));
         }).start();
     }

@@ -1103,6 +1103,9 @@ public class ApiService extends Service {
             synchronized (lock) { try { res.sseComment("ping"); } catch (Exception ignored) {} }
         }, 15, 15, TimeUnit.SECONDS);
 
+        // 流式回复期间持续锁住 DeepSeek 网页，直到流结束（onFinish / 超时收尾）才释放
+        final boolean[] webReleased = {false};
+        lockWeb();
         DeepSeekController.get().sendPromptStream(pb.text, null, timeout, new DeepSeekController.StreamListener() {
             @Override public void onDelta(String th, String ct, boolean recalled) {
                 synchronized (lock) {
@@ -1129,6 +1132,7 @@ public class ApiService extends Service {
             }
 
             @Override public void onFinish(JSONObject r) {
+                try {
                 synchronized (lock) {
                     if (finished[0]) return;
                     finished[0] = true;
@@ -1197,8 +1201,22 @@ public class ApiService extends Service {
                         try { finishSse(res, lock); } catch (Exception ignored) {}
                     }
                 }
+                } finally {
+                    // 无论成功失败/超时，onFinish 只解锁一次（释放流式阶段持有的网页锁）
+                    synchronized (lock) {
+                        if (!webReleased[0]) { webReleased[0] = true; unlockWeb(); }
+                    }
+                }
             }
         });
+        if (!webReleased[0]) {
+            // sendPromptStream 在同步阶段就失败（未进入监听）时也要释放
+            try {
+                if (WebHost.get() == null || !DeepSeekController.get().isAttached()) {
+                    synchronized (lock) { if (!webReleased[0]) { webReleased[0] = true; unlockWeb(); } }
+                }
+            } catch (Throwable ignored) {}
+        }
     }
 
     private void finishSse(HttpBridgeServer.Response res, Object lock) {

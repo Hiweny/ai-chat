@@ -534,6 +534,17 @@ public final class ChatHost {
             try { return String.valueOf(ApiService.tokensForSidPublic(sid)); } catch (Throwable t) { return "0"; }
         }
 
+        /** 前端驱动的多步自动化（如超长历史分块总结）：整段过程持续锁住 DeepSeek 网页，成对调用。 */
+        @android.webkit.JavascriptInterface
+        public void webLock() {
+            try { ApiService.lockWeb(); } catch (Throwable t) { }
+        }
+
+        @android.webkit.JavascriptInterface
+        public void webUnlock() {
+            try { ApiService.unlockWeb(); } catch (Throwable t) { }
+        }
+
         /** 按需刷新某条绑定会话的官方累计用量 / 失效状态（后台线程）。 */
         @android.webkit.JavascriptInterface
         public void dsProbeUsage(String sid) {

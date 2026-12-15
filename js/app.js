@@ -2711,6 +2711,7 @@ Example structure:
             saveAll();
             updateContextUsage();
             updateStats();
+            flushPendingLocalSessionSwitch();
         }
     }
 
@@ -3084,6 +3085,7 @@ Example structure:
             updateContextUsage();
             updateStats();
             cleanupOldDOMNodes();
+            flushPendingLocalSessionSwitch();
         }
     }
 
@@ -4339,6 +4341,9 @@ ${chunkBlock}
         const boundCtx = (IS_APP && providerOf(conv).id === 'local' && !!dsBindOf(conv))
             ? { keepRounds, keepCount: keep.length, oldCount: toCompress.length }
             : null;
+        // 本机 webapi 总结要多次调用 DeepSeek 网页：整个分块过程持续锁住网页（请求之间也不解锁）
+        const lockWebPage = !!(IS_APP && providerOf(conv).id === 'local' && window.AIChatNative && window.AIChatNative.webLock);
+        if (lockWebPage) { try { window.AIChatNative.webLock(); } catch (e) { } }
         try {
             let summary = conv.summary || '';
             const wasBound = !!dsBindOf(conv);
@@ -4379,6 +4384,7 @@ ${chunkBlock}
             if (!silent) renderSystemMessage('\u26A0\ufe0F 压缩失败：' + (e.message || '请重试'));
             return false;
         } finally {
+            if (lockWebPage) { try { window.AIChatNative.webUnlock(); } catch (e) { } }
             isGenerating = false;
             updateInputState();
         }
@@ -4811,6 +4817,14 @@ ${chunkBlock}
     }
 
     /** 本机网页 API：当前选中的对话真的换了，才新建官网会话（只是回列表看一眼不算换）；绑定对话则恢复对应官网会话 */
+    let pendingLocalSessionSwitch = false;
+
+    function flushPendingLocalSessionSwitch() {
+        if (!pendingLocalSessionSwitch) return;
+        pendingLocalSessionSwitch = false;
+        try { notifyLocalSessionSwitch(currentConv()); } catch (e) { }
+    }
+
     function notifyLocalSessionSwitch(conv) {
         try {
             if (!IS_APP) return;
@@ -4835,7 +4849,12 @@ ${chunkBlock}
             scrollToBottom();
             return;
         }
-        if (isGenerating) {
+        // 两个都用本机 webapi 的对话：前一个还在生成时切走，不打断生成，
+        // 排队等它生成完，再按切会话规则给新对话恢复/新建 DeepSeek 官网会话
+        const _srcConv = turnConvId ? conversations[turnConvId] : null;
+        const _deferLocalSwitch = !!(isGenerating && _srcConv && !isWaifuMode()
+            && providerOf(_srcConv).id === 'local' && providerOf(conversations[id]).id === 'local');
+        if (isGenerating && !_deferLocalSwitch) {
             clearTimeout(waifu.timer);
             waifu.timer = null;
             waifu.interrupted = true;   // 让正在逐条播放的回复停下来，别串到新对话
@@ -4847,7 +4866,11 @@ ${chunkBlock}
             if (!isGenerating) { try { rebuildMessagesUI(); scrollToBottom(); } catch (e) { } }
             return;                       // 同一个对话：不新建官网会话
         }
-        notifyLocalSessionSwitch(conversations[id]);   // 真正换了选中对话，才通知本机 API 开新会话（绑定对话→恢复对应官网会话）
+        if (_deferLocalSwitch) {
+            pendingLocalSessionSwitch = true;   // 等生成结束后由 finally 里补做切换
+        } else {
+            notifyLocalSessionSwitch(conversations[id]);   // 真正换了选中对话，才通知本机 API 开新会话（绑定对话→恢复对应官网会话）
+        }
         // 待发图片属于上一条对话，切走就清掉，避免串到别的对话里
         if (pendingImages.length) { pendingImages.splice(0); renderAttachPreview(); }
         stopIdle();
@@ -6002,6 +6025,7 @@ ${chunkBlock}
         if (hint) hint.textContent = wf ? 'Waifu 模式：可以连着发几句，AI 会等你说完再回' : 'Enter 发送 / Shift+Enter 换行';
         updateInputState();
         hideMsgNav(true);
+        updateDsBindBtn();       // 接口跟着对话走：切对话/新建对话后立刻校正绑定按钮显隐
         resetIdleClock(false);   // 切对话 / 切模式：重开短期窗口
     }
 

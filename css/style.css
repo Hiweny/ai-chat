@@ -3757,11 +3757,6 @@ body.is-app #edit-panel.active {
 }
 
 
-/* 深色主题：思考正文保持稍暗，只加一点阴影方便在浅色背景上看清 */
-html[data-theme="dark"] .think-body {
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-}
-
 /* ========== 普通模式消息导航按钮（四个统一） ========== */
 .msg-nav-btn {
     position: absolute;

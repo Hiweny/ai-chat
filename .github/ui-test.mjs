@@ -402,7 +402,8 @@ const tall = await page.evaluate(() => {
     for (const b of document.querySelectorAll('.bubble.assistant')) {
         const r = b.getBoundingClientRect();
         if (r.height > 40 && r.top > 55 && r.top < window.innerHeight * 0.62 && r.width > 80) {
-            if (!best || r.height > best.h) best = { x: r.x, y: r.y, w: r.width, h: r.height };
+            const maxH = Math.max(8, window.innerHeight - r.y - 8);
+            if (!best || r.height > best.h) best = { x: r.x, y: r.y, w: r.width, h: r.height, maxH };
         }
     }
     return best;
@@ -410,7 +411,7 @@ const tall = await page.evaluate(() => {
 if (tall) {
     await page.screenshot({
         path: path.join(OUT, 'bubble-strip.png'),
-        clip: { x: Math.round(tall.x + 4), y: Math.round(tall.y + 6), width: 10, height: Math.round(tall.h - 12) },
+        clip: { x: Math.round(tall.x + 4), y: Math.round(tall.y + 6), width: 10, height: Math.max(8, Math.min(Math.round(tall.h - 12), Math.round(tall.maxH))) },
     });
     ok('截到气泡竖条用于色带检测', true, `h=${Math.round(tall.h)}`);
 } else {
