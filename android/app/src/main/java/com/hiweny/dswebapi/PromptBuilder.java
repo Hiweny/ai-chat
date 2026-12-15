@@ -123,7 +123,7 @@ public final class PromptBuilder {
                 continue;
             } else if ("user".equals(role)) {
                 String t = contentToText(m.opt("content"), r, true);
-                if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append("[\u7528\u6237]\uff1a").append(stripDupRole(t)); }
+                if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append("\u2014 \u5bf9\u65b9\u8bf4 \u2014\n").append(stripDupRole(t)); }
             } else if ("assistant".equals(role)) {
                 appendAssistant(m, body, r);
             } else if ("tool".equals(role) || "function".equals(role)) {
@@ -173,7 +173,9 @@ public final class PromptBuilder {
         if (text.startsWith("\u3010系统指令\u3011")) {
             // 尽量完整保留「系统指令」段（人设 / 能力 / 历史摘要 / 排版提示 / 工具协议），
             // 一直取到对话正文开始之前，避免超长截断把【历史摘要】当中间内容抽样掉。
-            int cut = text.indexOf("\n\n\u3010\u5bf9\u8bdd\u5386\u53f2\u5199\u6cd5\u3011");
+            int cut = text.indexOf("\n\n\u3010\u5bf9\u8bdd\u8bb0\u5f55\u3011");
+            if (cut <= 0) cut = text.indexOf("\n\n\u2014 \u5bf9\u65b9\u8bf4 \u2014");
+            if (cut <= 0) cut = text.indexOf("\n\n\u3010\u5bf9\u8bdd\u5386\u53f2\u5199\u6cd5\u3011");
             if (cut <= 0) cut = text.indexOf("\n\n[\u7528\u6237]\uff1a");
             if (cut <= 0) cut = text.indexOf("\n\n[\u5de5\u5177\u7ed3\u679c]\uff1a");
             if (cut <= 0) cut = text.indexOf("\n\n", 6);
@@ -255,22 +257,26 @@ public final class PromptBuilder {
         if (!toolBlock.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append(toolBlock); }
         if (!formatBlock.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append(formatBlock); }
         if (body.length() > 0) body.append("\n\n");
-        body.append("\u3010\u5bf9\u8bdd\u5386\u53f2\u5199\u6cd5\u3011\u4e0b\u9762\u6bcf\u6761\u6d88\u606f\u5f00\u5934\u7684 [\u7528\u6237] / [AI]\u6807\u660e\u8bf4\u8bdd\u4eba\uff0c\u987a\u5e8f\u4e0e\u5bf9\u8bdd\u754c\u9762\u5b8c\u5168\u4e00\u81f4\uff1b"
-                + "\u8fde\u7eed\u591a\u6761 [AI] \u662f\u540c\u4e00\u4e2a\u4eba\u8fde\u53d1\u7684\u591a\u6761\u6d88\u606f\uff0c\u4e0d\u8981\u5f53\u6210\u4e0d\u540c\u4eba\u3002\n\n");
+        body.append("\u3010\u5bf9\u8bdd\u8bb0\u5f55\u3011\u4e0b\u9762\u6309\u65f6\u95f4\u987a\u5e8f\u5217\u51fa\u5df2\u6709\u5bf9\u8bdd\uff08\u4ec5\u4f9b\u4e86\u89e3\u4e0a\u4e0b\u6587\uff09\uff1a\u6bcf\u6bb5\u4ee5\u300c\u2014 \u5bf9\u65b9\u8bf4 \u2014\u300d\u6216\u300c\u2014 \u4f60\u4e4b\u524d\u7684\u56de\u590d \u2014\u300d\u5f00\u5934\uff0c\u8fde\u7eed\u7684\u591a\u4e2a\u300c\u2014 \u4f60\u4e4b\u524d\u7684\u56de\u590d \u2014\u300d\u662f\u4f60\u4e4b\u524d\u8fde\u53d1\u7684\u591a\u6761\u6d88\u606f\u3002\n\u56de\u590d\u65f6\u53ea\u8f93\u51fa\u4f60\u8981\u8bf4\u7684\u5185\u5bb9\u672c\u8eab\uff0c\u4e0d\u8981\u52a0\u300c\u7528\u6237\uff1a\u300d\u300cAI\uff1a\u300d\u300c\u52a9\u624b\uff1a\u300d\u7b49\u8bf4\u8bdd\u4eba\u524d\u7f00\uff0c\u4e5f\u4e0d\u8981\u590d\u8ff0\u8fd9\u4e9b\u8bf4\u660e\u3002\n\n");
+
 
         for (int i = 0; i < messages.length(); i++) {
             JSONObject m = messages.optJSONObject(i);
             if (m == null) continue;
             String role = m.optString("role");
             if ("system".equals(role)) continue;
-            if ("assistant".equals(role)) appendAssistant(m, body, r);
+            if ("assistant".equals(role)) {
+                if (body.length() > 0) body.append("\n\n");
+                body.append("\u2014 \u4f60\u4e4b\u524d\u7684\u56de\u590d \u2014\n");
+                appendAssistant(m, body, r);
+            }
             else if ("tool".equals(role) || "function".equals(role)) {
                 String t = contentToText(m.opt("content"), r, false);
                 if (body.length() > 0) body.append("\n\n");
                 body.append("[\u5de5\u5177\u7ed3\u679c]\uff1a").append(TOOL_OUT_B).append(t).append(TOOL_OUT_E);
             } else {
                 String t = contentToText(m.opt("content"), r, true);
-                if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append("[\u7528\u6237]\uff1a").append(stripDupRole(t)); }
+                if (!t.isEmpty()) { if (body.length() > 0) body.append("\n\n"); body.append("\u2014 \u5bf9\u65b9\u8bf4 \u2014\n").append(stripDupRole(t)); }
             }
         }
         return body.toString().trim();

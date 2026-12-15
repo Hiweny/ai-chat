@@ -378,6 +378,7 @@
                     && c.messages.length && !c.messages.some(m => m && m.dsSid)) {
                     c.messages.forEach(m => { try { if (m) m.dsSid = c.dsBind.sid; } catch (e) { } });
                 }
+                if (c.dsBind && typeof c.dsBind === 'object') delete c.dsBind.dirty;   // 旧版「偏离」标记不再使用
                 conversations[c.id] = c;
             });
         } catch (e) {
@@ -862,6 +863,7 @@ Example structure:
         if (caps.textSearch) parts.push(getPrompt('search'));
         if (caps.idle) parts.push(getPrompt(o.idleReason === 'long' ? 'longIdle' : 'idle'));
         if (!caps.idle) {
+            parts.push('【回复格式】直接输出你要说的话本身：不要以「用户：」「AI：」「助手：」「对方：」等说话人标签开头，也不要复述或转写上面的对话记录。');
             const ib = interruptBlock();
             if (ib) parts.push(ib);
         }
@@ -889,17 +891,15 @@ Example structure:
         const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
         const parts = [headBlocks({ ...o, gapMs })];
         if (hist.length) {
-            parts.push('【对话历史】按聊天界面从上到下的顺序排列，每条开头的方括号标明说话人：\n'
-                + '[用户] 是对方说的话，[AI] 是你自己之前说的话（可能连着好几条）。\n\n'
-                + hist.map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n'));
+            parts.push('【对话记录】下面按时间顺序列出已有对话（仅供了解上下文）：\n\n'
+                + hist.map(m => (m.role === 'user' ? '— 对方说 —\n' : '— 你之前的回复 —\n') + msgText(m)).join('\n\n'));
         }
         if (userMsg) {
             const turn = [];
             if (o.hasImages) turn.push('（下面这条是对方【刚刚】发来的图片描述，请优先针对它回应；历史里更早的图片描述与它无关，不要混用）');
-            turn.push(`[用户]：${userMsg}`);
+            turn.push('— 对方刚刚发来 —\n' + userMsg);
             if (extra) turn.push(extra);
-            turn.push('[AI]：');
-            parts.push('【本轮】\n' + turn.join('\n'));
+            parts.push('【本轮】\n' + turn.join('\n\n') + '\n\n请直接给出回复正文（不要带任何说话人前缀）：');
         }
         return parts.join('\n\n');
     }
@@ -909,16 +909,13 @@ Example structure:
         const hist = historyMsgs(userMsg);
         const lastTs = hist.length ? hist[hist.length - 1].timestamp : null;
         const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
-        const sys = headBlocks({ ...(opts || {}), gapMs })
-            + '\n\n【历史消息写法】每条消息正文开头的 [用户] / [AI] 标明说话人，顺序与聊天界面完全一致；'
-            + '连续多条 [AI] 是同一个人的多条消息，不要把它们当成不同人。';
+        const sys = headBlocks({ ...(opts || {}), gapMs });
         const arr = [{ role: 'system', content: sys }];
         for (const m of hist) {
-            const isUser = m.role === 'user';
-            arr.push({ role: isUser ? 'user' : 'assistant', content: (isUser ? '[用户]：' : '[AI]：') + msgText(m) });
+            arr.push({ role: m.role === 'user' ? 'user' : 'assistant', content: msgText(m) });
         }
         if (userMsg) {
-            const txt = '[用户]：' + (extra ? userMsg + '\n\n' + extra : userMsg);
+            const txt = extra ? userMsg + '\n\n' + extra : userMsg;
             const imgs = (opts && opts.directImages) || null;
             if (imgs && imgs.length) {
                 const content = [{ type: 'text', text: txt }];
@@ -1018,7 +1015,7 @@ Example structure:
                 if (bf) body.ds_session_bind = bf;
                 // 已绑定增量：期间在其它接口新增的消息不重建官网会话，直接并入本轮用户消息「补回」
                 if (bf && bf !== 'pending') {
-                    const bfTxt = dsBackfillTextFor();
+                    const bfTxt = dsNotesTextFor() + dsBackfillTextFor();
                     if (bfTxt && Array.isArray(messages) && messages.length) {
                         sendMessages = messages.slice();
                         for (let i = sendMessages.length - 1; i >= 0; i--) {
@@ -1374,10 +1371,23 @@ Example structure:
     // 当前这一轮生成归属的对话（防止生成中切走对话后，回复串到新对话里）
     let turnConvId = null;
 
+    /** 模型偶尔会模仿记录格式输出「AI：/助手：/【回复】」前缀：落库前剥掉一层，避免以后越学越像 */
+    function stripSpeakerLead(t) {
+        let s = String(t == null ? '' : t);
+        for (let i = 0; i < 2; i++) {
+            const n = s.replace(/^\s*(?:[\[【(（]?\s*(?:AI|助手|Assistant|你之前的回复|回复)\s*[\]】)）]?\s*[:：])\s*/i, '');
+            if (n === s) break;
+            s = n;
+        }
+        return s;
+    }
     function pushToTurnConv(m) {
         const cid = turnConvId || activeConvId;
         const c = conversations[cid];
         if (c) {
+            if (m && m.role === 'assistant' && typeof m.content === 'string') {
+                try { m.content = stripSpeakerLead(m.content); } catch (e) { }
+            }
             try { dsTagMsg(c, m); } catch (e) { }
             c.messages.push(m);
             c.updatedAt = Date.now();
@@ -2273,8 +2283,8 @@ Example structure:
             return;
         }
 
-        // 重新生成会改写历史 → 绑定对话标记为偏离，下次发送在新官网会话重建上下文
-        markDsBindDirty(currentConv());
+        // 重新生成不改绑：记一条修订说明，随下一轮增量告诉模型以最新回复为准
+        addDsEditNote(currentConv(), '用户重新生成了上一条 AI 回复：本对话里最新那条回复才是有效的，更早那条已作废。');
         // 移除这条AI消息
         msgs.splice(idx, 1);
 
@@ -2297,7 +2307,6 @@ Example structure:
             ? { noImage: true, hasImages: true } : undefined;
         const noImage = !!(regenOpts && regenOpts.noImage);
 
-        try { await dsPrepareBindTurn(currentConv()); } catch (e) { }
         let prompt = fitPrompt(buildPrompt(userMsg, undefined, regenOpts));
 
         // 创建AI气泡 - 修复：aiRow 已有 position:relative
@@ -2412,7 +2421,7 @@ Example structure:
                         const secondPrompt = prompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制，必要时标注来源编号：\n'
-                            + evidence + '\n\n[AI]：';
+                            + evidence + '\n\n请直接给出最终回复正文（不要带任何说话人前缀）：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -2547,6 +2556,7 @@ Example structure:
             } catch (e) { console.warn('上传图入库失败', e); }
         }
         if (imageIds.length) userMsgObj.images = imageIds;
+        dsTagMsg(currentConv(), userMsgObj);   // 绑定已落定时：本机发出的消息直接视为属于该官网会话
         getMessages().push(userMsgObj);
         renderMessage(userMsgObj, true);
 
@@ -2637,8 +2647,6 @@ Example structure:
         turnConvId = activeConvId;
         const noImage = !!(opts && opts.noImage);
 
-        // 绑定准备（在构建提示词之前）：历史被改写→长先总结/短直接换绑；构建时会带上系统设定＋摘要＋最近对话
-        try { await dsPrepareBindTurn(currentConv()); } catch (e) { }
         let prompt = buildPrompt(userMsg, undefined, opts);
         const cap = providerMaxChars();
         const warnAt = providerWarnChars();
@@ -2765,7 +2773,7 @@ Example structure:
                         const secondPrompt = prompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制，必要时标注来源编号：\n'
-                            + evidence + '\n\n[AI]：';
+                            + evidence + '\n\n请直接给出最终回复正文（不要带任何说话人前缀）：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -3105,7 +3113,9 @@ Example structure:
         }
 
         waifu.playing = false;
-        if (emitted > 0) waifu.remainder = '';
+        // 被用户新消息打断时保留还没播完的部分（下一轮 prompt 的【刚才被打断】要用）；
+        // 只有正常播完才清空
+        if (!waifu.interrupted && emitted > 0) waifu.remainder = '';
     }
 
     // ========== 主动消息（仅 Waifu 模式 + 当前有内容的对话） ==========
@@ -3214,7 +3224,7 @@ Example structure:
         const gapMs = lastUser ? Math.max(0, Date.now() - (lastUser.timestamp || Date.now())) : 0;
         const gapTxt = gapMs < 60000 ? Math.round(gapMs / 1000) + ' 秒' : Math.round(gapMs / 60000) + ' 分钟';
         const hist = (conv.messages || [])
-            .map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
+            .map(m => (m.role === 'user' ? '— 对方说 —\n' : '— 你之前的回复 —\n') + msgText(m)).join('\n\n');
 
         const system = buildIdleSystem(gapMs, reason);
         const tail = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。`
@@ -3232,7 +3242,7 @@ Example structure:
             text = (r && r.text) || '';
         } else {
             await callChat({
-                promptText: system + '\n\n' + tail + '\n\n[AI]：',
+                promptText: system + '\n\n' + tail + '\n\n请直接输出你要说的话：',
                 onDelta: (d) => { text += d; },
                 signal: null,
             });
@@ -3558,7 +3568,6 @@ Example structure:
         const last = msgs[msgs.length - 1];
         if (!last || last.role !== 'user') return;
 
-        try { await dsPrepareBindTurn(conv); } catch (e) { }
         isGenerating = true;
         waifu.interrupted = false;
         updateInputState();
@@ -3651,7 +3660,7 @@ Example structure:
                         const secondPrompt = basePrompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n'
-                            + evidence + '\n\n[AI]：';
+                            + evidence + '\n\n请直接给出最终回复正文（不要带任何说话人前缀）：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -3764,8 +3773,11 @@ Example structure:
             return;
         }
 
-        // 编辑重发会改写历史 → 绑定对话标记为偏离
-        markDsBindDirty(currentConv());
+        // 编辑重发不改绑：记一条修订说明（含改后的内容），随下一轮增量同步给模型
+        {
+            const snip = newContent.length > 200 ? newContent.slice(0, 200) + '…' : newContent;
+            addDsEditNote(currentConv(), '用户编辑了历史里的一条消息，改后的内容是：「' + snip + '」，它后面原本的回复已作废。');
+        }
         // 更新消息内容
         contextMenuTarget.content = newContent;
         contextMenuTarget.timestamp = Date.now();
@@ -3916,7 +3928,11 @@ Example structure:
                 const idx = msgs.indexOf(msg);
                 if (idx >= 0) {
                     msgs.splice(idx, 1);
-                    markDsBindDirty(currentConv());
+                    {
+                        const delText = msgText(contextMenuTarget || msg || {});
+                        const snip = delText.length > 120 ? delText.slice(0, 120) + '…' : delText;
+                        addDsEditNote(currentConv(), '用户删除了一条历史消息（原内容摘要：' + snip + '），请不要在后续回复里再引用它。');
+                    }
                     saveAll();
                     rebuildMessagesUI();
                     updateStats();
@@ -4142,13 +4158,30 @@ ${chunkText}
         } catch (e) { }
     }
     /** 绑定对话是否偏离了官网会话（穿插了其它接口的消息 / 编辑重发 / 重新生成 / 总结 / 删除消息） */
-    /** 只有「历史被改写」（编辑重发 / 重新生成 / 删除消息 / 手动或外部改写）才需要换绑重建；
-     *  仅仅在其它接口发过消息（未标记 dsSid）不算偏离 —— 那些消息会在下一条本机消息里「补回」官网会话。 */
-    function dsBindNeedsReseed(conv) {
-        const c = conv || currentConv();
-        const b = dsBindOf(c);
-        if (!b || !b.sid) return false;
-        return !!b.dirty;
+    /** 历史被「用户修订」（编辑重发 / 重新生成 / 删除消息）：不换绑官网会话，
+     *  只记一条修订说明，随下一条增量消息一起告诉模型以本对话最新记录为准。 */
+    function addDsEditNote(conv, text) {
+        try {
+            const c = conv || currentConv();
+            if (!c || !text) return;
+            const b = dsBindOf(c);
+            if (!b || !b.sid) return;                 // 未绑定/待建立种子时无需记录（种子会带完整历史）
+            if (!Array.isArray(c.dsNotes)) c.dsNotes = [];
+            c.dsNotes.push({ at: Date.now(), text: String(text).slice(0, 600) });
+            if (c.dsNotes.length > 5) c.dsNotes = c.dsNotes.slice(-5);
+            saveAll();
+        } catch (e) { }
+    }
+    /** 拼「历史修订说明」文本（随下一条本机增量消息一起发出，送达后清空） */
+    function dsNotesTextFor(conv) {
+        try {
+            const c = conv || currentConv();
+            const notes = (c && Array.isArray(c.dsNotes)) ? c.dsNotes : [];
+            if (!notes.length) return '';
+            return '【历史修订说明】本对话的记录刚被用户改动过，官网会话里的旧记录已过时，请一律以本对话最新记录为准：\n'
+                + notes.map(n => '- ' + String(n.text || '')).join('\n')
+                + '\n（这只是同步说明，不需要逐条回应。）\n\n';
+        } catch (e) { return ''; }
     }
     /** 找出还没进过这条官网会话的消息（按时间顺序；排除正在发送的最后一条用户消息） */
     function dsBackfillMsgs(conv) {
@@ -4173,7 +4206,7 @@ ${chunkText}
             if (!c) return '';
             const missed = dsBackfillMsgs(c);
             if (!missed.length) return '';
-            const body = missed.map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
+            const body = missed.map(m => (m.role === 'user' ? '— 对方说 —\n' : '— 你之前的回复 —\n') + msgText(m)).join('\n\n');
             return '【补回历史】以下消息是在其它接口继续时新增的，属于同一段对话，请把它们当作已有上下文（不要复述、不要逐条回应），直接接在本轮用户消息后面回答：\n'
                 + body + '\n【补回历史结束】\n\n';
         } catch (e) { return ''; }
@@ -4189,14 +4222,8 @@ ${chunkText}
             const sid = String(b.sid);
             let changed = false;
             (c.messages || []).forEach(m => { try { if (m && m.dsSid !== sid) { m.dsSid = sid; changed = true; } } catch (e) { } });
+            if (Array.isArray(c.dsNotes) && c.dsNotes.length) { c.dsNotes = []; changed = true; }
             if (changed) saveAll();
-        } catch (e) { }
-    }
-    function markDsBindDirty(conv) {
-        try {
-            const c = conv || currentConv();
-            const b = dsBindOf(c);
-            if (b && b.sid) { b.dirty = true; saveAll(); }
         } catch (e) { }
     }
     /** 给消息打上「它属于哪条官网会话」的标记（只在绑定已落定且当前接口为本机时） */
@@ -4206,7 +4233,7 @@ ${chunkText}
             if (!msg || !c) return;
             if (!dsBindAvailableFor(c)) return;
             const b = dsBindOf(c);
-            if (b && b.sid && msg.role === 'assistant') msg.dsSid = String(b.sid);
+            if (b && b.sid) msg.dsSid = String(b.sid);
         } catch (e) { }
     }
     /** 换绑：退回 pending（下一条消息作为种子，带全部上下文：系统设定＋历史摘要＋最近对话，进入新的官网会话） */
@@ -4216,6 +4243,7 @@ ${chunkText}
         if (!b) return false;
         c.dsBind = { sid: '', since: b.since || Date.now(), boundAt: 0 };
         (c.messages || []).forEach(m => { try { delete m.dsSid; } catch (e) { } });
+        try { c.dsNotes = []; } catch (e) { }
         try { saveAll(); } catch (e) { }
         dsNativeSwitch('', c);
         syncBindModePref(c);
@@ -4231,28 +4259,6 @@ ${chunkText}
             const b = dsBindOf(c);
             if (!b) return false;
             return dsBindResetToSeed(c, '');
-        } catch (e) { return false; }
-    }
-    /**
-     * 每轮发送前的绑定准备（在构建提示词之前调用，保证种子/补回带上完整上下文）：
-     *  · 绑定已落定且历史被改写（dirty）：长对话先在当前对话总结再换绑；短对话直接换绑；
-     *  · 其它接口新增的消息不重建，走「补回」。
-     */
-    async function dsPrepareBindTurn(conv) {
-        try {
-            const c = conv || currentConv();
-            if (!IS_APP || !c) return false;
-            if (providerOf(c).id !== 'local') return false;
-            const b = dsBindOf(c);
-            if (!b || !b.sid) return false;
-            if (!b.dirty) return false;
-            if (dsPromptTooLong(c) && dsCompressibleCount(c) > 0 && !isGenerating) {
-                showToast('对话内容有改动且较长：先总结再换绑新的官网会话…', 'info', 3000);
-                const ok = await compactConversation({ manual: false, silent: false });
-                if (ok) return true;               // compactConversation 成功后已自动换绑
-            }
-            dsBindResetToSeed(c, '对话内容有改动');
-            return true;
         } catch (e) { return false; }
     }
     /** 请求体里的绑定标记：'' 不绑定 / 'pending' 绑定待首次落定（种子） / '<sid>' 已绑定（增量） */
@@ -4329,8 +4335,7 @@ ${chunkText}
         let tip = on ? '会话绑定：已绑定（点击关闭）' : '会话绑定：未绑定（点击开启）';
         if (on) {
             const b = dsBindOf(currentConv());
-            if (!b.sid) tip = '会话绑定：待建立（下一条消息会在新官网会话里种下完整上下文）';
-            else if (b.dirty) tip = '会话绑定：对话有改动（下一条消息会在新官网会话里重建上下文）';
+            if (!b.sid) tip = '会话绑定：待建立（下一条消息会把系统设定＋摘要＋全部历史种进新建的官网会话）';
         }
         btn.title = tip;
         btn.setAttribute('aria-label', tip);
@@ -4347,6 +4352,7 @@ ${chunkText}
                 b.boundAt = b.boundAt || Date.now();
                 delete b.dirty;
                 (c.messages || []).forEach(m => { try { m.dsSid = b.sid; } catch (e) { } });
+                try { c.dsNotes = []; } catch (e) { }
                 saveAll();
                 if (window.AIChatNative && window.AIChatNative.dsProbeUsage) {
                     try { window.AIChatNative.dsProbeUsage(b.sid); } catch (e) { }
@@ -4355,17 +4361,25 @@ ${chunkText}
         } catch (e) { }
     }
     async function enableDsBindForConv(conv) {
+        const histCount = ((conv && conv.messages) || []).filter(m => m && (m.role === 'user' || m.role === 'assistant')).length;
+        const hasHist = histCount > 0;
+        const hasSummary = !!(conv && (conv.summary || '').trim());
         const msg = '开启会话绑定？\n\n'
-            + '· 这个对话会绑定到一条 DeepSeek 官网会话，之后每次只发新消息，历史由官网会话记住\n'
-            + '· 上下文用量按官网会话的官方累计用量计算\n'
-            + '· 切换对话时回到这条官网会话继续；关闭绑定时可自动总结对话\n\n'
-            + '注意：「编辑重发 / 重新生成 / 总结」会改成在新官网会话里重建上下文（旧官网会话保留不动）。';
+            + '· 这个对话会绑定到一条新的 DeepSeek 官网会话：\n'
+            + (hasHist
+                ? '  当前对话已有 ' + histCount + ' 条历史消息' + (hasSummary ? '（另有历史摘要）' : '') + '——下一条消息会把「系统设定＋'
+                    + (hasSummary ? '摘要＋' : '') + '全部历史」一次性发进新官网会话作为初始上下文，之后每轮只发新消息\n'
+                : '  下一条消息会把「系统设定」发进新官网会话作为初始上下文，之后每轮只发新消息\n')
+            + '· 上下文用量按官网会话的官方累计用量统计，提醒阈值固定 70%（达到后自动总结并换绑新官网会话）\n'
+            + '· 切换对话回到这条官网会话；切到别的接口时绑定休眠，之后在别的接口新增的消息会在切回后补进官网会话\n'
+            + '· 编辑重发 / 重新生成 / 删除消息不改绑，只在下一条消息里附一段修订说明\n\n'
+            + '注意：关闭绑定时若用量不到 50% 且对话够长，会自动总结一次。';
         if (!confirm(msg)) return;
-        // 已有大量历史：种子要一次发出去，超过单次上限会被中段截断 → 建议先总结
+        // 已有大量历史：种子要一次发出去，超过单次建议上限会被压缩截断 → 建议先总结
         if (dsPromptTooLong(conv) && dsCompressibleCount(conv) > 0) {
             const len = buildPrompt('').length;
             const doSum = confirm('当前对话已有约 ' + len + ' 字符历史，超过绑定种子建议长度（' + DS_SEED_MAX_CHARS + ' 字符）。\n\n'
-                + '开启绑定后的第一条消息会把这整段上下文发给新官网会话，超长部分会被中段截断。\n'
+                + '开启绑定后的第一条消息会把这整段上下文发给新官网会话，超长部分会被中段压缩。\n'
                 + '建议先总结对话（把旧消息压成摘要＋保留最近 ' + (settings.recentRounds || 10) + ' 轮）再开启绑定。\n\n'
                 + '确定 = 先总结再绑定；取消 = 不总结直接绑定');
             if (doSum) {
@@ -4375,11 +4389,14 @@ ${chunkText}
         }
         conv.dsBind = { sid: '', since: Date.now(), boundAt: 0 };
         (conv.messages || []).forEach(m => { try { delete m.dsSid; } catch (e) { } });
+        try { conv.dsNotes = []; } catch (e) { }
         saveAll();
         dsNativeSwitch('', conv);            // 先新开一条官网会话，下一条消息作为种子把上下文带进去
         syncBindModePref(conv);
         updateDsBindBtn(); updateContextUsage();
-        showToast('已开启会话绑定，下一条消息将开启新的官网会话', 'success', 2400);
+        showToast(hasHist
+            ? '已开启会话绑定；下一条消息会把现有全部历史带进新建的官网会话'
+            : '已开启会话绑定；下一条消息将开启新的官网会话', 'success', 2800);
     }
     async function disableDsBindForConv(conv) {
         const st = dsNativeState() || {};
