@@ -884,8 +884,9 @@ public class ApiService extends Service {
         // 控制面板「搜索策略」默认开启：交给 DeepSeek 网页自带的联网搜索（服务端完成）
         final boolean webSearchOn = "on".equals(Util.prefs(this).getString("search_mode", "on"));
 
-        // 绑定模式（种子 / 增量）：官网会话容量远大于本机默认 3.8 万字符上限，上限放宽到 60 万字符（仍留足官网单次输入余量）
-        final int promptCap = bindMode ? Math.max(maxPromptChars(), 600000) : maxPromptChars();
+        // 绑定模式（种子 / 增量）：官网会话容量远大于本机默认 3.8 万字符上限，上限放宽到 22 万字符
+        // （前端装种前会在超 18 万字符时先总结；残留超长由 PromptBuilder 中段压缩，保留系统指令＋摘要＋最近对话）
+        final int promptCap = bindMode ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
         final PromptBuilder.Result pb;
         try { pb = PromptBuilder.build(body, stateless, promptCap, maxRefImages(), webSearchOn); }
         catch (Exception e) { try { res.sendJson(400, errJson("Bad request: " + e.getMessage(), "invalid_request_error")); } catch (Exception ignored) {} return; }

@@ -75,7 +75,8 @@ src = src.replace(/\}\)\(\);\s*$/, `
         stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle, formatTime, scheduleIdle, resetIdleClock, idleActive,
         longIdle, longIdleSilent, longIdlePlan, longIdleActiveConv,
         dsBindOf, dsBindFieldForRequest, dsCompressibleCount, fmtWan, dsBindAvailable,
-        providerOf, providerIdOf, providerMaxChars, anyConvUsesProvider, dsBindSettledFor, dsBindNeedsReseed };
+        providerOf, providerIdOf, providerMaxChars, anyConvUsesProvider, dsBindSettledFor, dsBindNeedsReseed,
+        dsBackfillMsgs, dsBackfillTextFor, freshSettings };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -456,11 +457,21 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('pending / 不可用：不抑制摘要', T.dsBindSettledFor({ dsBind: { sid: '' } }, true) === false && T.dsBindSettledFor({ dsBind: { sid: 's1' } }, false) === false);
     const tagged = { dsBind: { sid: 's1' }, messages: [{ role: 'user', content: 'a', dsSid: 's1' }, { role: 'assistant', content: 'b', dsSid: 's1' }] };
     ok('全部消息都属于该官网会话：无需重建', T.dsBindNeedsReseed(tagged) === false);
-    const mixed = { dsBind: { sid: 's1' }, messages: [{ role: 'user', content: 'a', dsSid: 's1' }, { role: 'user', content: 'b' }] };
-    ok('穿插了其它接口消息（无 dsSid）：需要重建', T.dsBindNeedsReseed(mixed) === true);
+    const mixed = { dsBind: { sid: 's1' }, messages: [
+        { role: 'user', content: 'a', dsSid: 's1' },
+        { role: 'assistant', content: 'b', dsSid: 's1' },
+        { role: 'user', content: 'c' },
+        { role: 'assistant', content: 'd' },
+        { role: 'user', content: '本轮' }
+    ] };
+    ok('穿插其它接口消息：不重建官网会话（走补回）', T.dsBindNeedsReseed(mixed) === false);
+    ok('补回列表只含缺失的两条历史，不含本轮用户消息', T.dsBackfillMsgs(mixed).length === 2 && T.dsBackfillMsgs(mixed)[0].content === 'c' && T.dsBackfillMsgs(mixed)[1].content === 'd');
+    ok('补回文本包含分隔标记与缺失历史', /【补回历史】/.test(T.dsBackfillTextFor(mixed)) && /\[AI\]：d/.test(T.dsBackfillTextFor(mixed)));
+    ok('全部已标记：无需补回', T.dsBackfillMsgs(tagged).length === 0 && T.dsBackfillTextFor(tagged) === '');
     const dirty = { dsBind: { sid: 's1', dirty: true }, messages: [{ role: 'user', content: 'a', dsSid: 's1' }] };
-    ok('编辑/重新生成/总结标记 dirty：需要重建', T.dsBindNeedsReseed(dirty) === true);
+    ok('编辑/重新生成/删除标记 dirty：需要换绑重建', T.dsBindNeedsReseed(dirty) === true);
     ok('pending 态不需要判定偏离', T.dsBindNeedsReseed({ dsBind: { sid: '' }, messages: [] }) === false);
+    ok('freshSettings 返回独立默认对象', T.freshSettings().colorScheme === 'auto' && T.freshSettings() !== T.freshSettings());
 }
 
 console.log('\n============ 结果 ============');

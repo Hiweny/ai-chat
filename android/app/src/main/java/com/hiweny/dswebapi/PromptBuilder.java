@@ -171,7 +171,12 @@ public final class PromptBuilder {
         String head = "";
         String body = text;
         if (text.startsWith("\u3010系统指令\u3011")) {
-            int cut = text.indexOf("\n\n", 6);
+            // 尽量完整保留「系统指令」段（人设 / 能力 / 历史摘要 / 排版提示 / 工具协议），
+            // 一直取到对话正文开始之前，避免超长截断把【历史摘要】当中间内容抽样掉。
+            int cut = text.indexOf("\n\n\u3010\u5bf9\u8bdd\u5386\u53f2\u5199\u6cd5\u3011");
+            if (cut <= 0) cut = text.indexOf("\n\n[\u7528\u6237]\uff1a");
+            if (cut <= 0) cut = text.indexOf("\n\n[\u5de5\u5177\u7ed3\u679c]\uff1a");
+            if (cut <= 0) cut = text.indexOf("\n\n", 6);
             if (cut > 0) { head = text.substring(0, cut); body = text.substring(cut + 2); }
         }
         long headBudget = Math.min(head.length(), (long) Math.floor(budget * 0.40));

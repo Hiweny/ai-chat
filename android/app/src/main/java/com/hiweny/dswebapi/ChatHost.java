@@ -540,6 +540,49 @@ public final class ChatHost {
             try { ApiService.asyncRefreshOfficialUsage(sid); } catch (Throwable t) { }
         }
 
+        /** 导出 APK 控制面板里可以迁移的设置项（不含 API Key / 端口等设备相关凭据）。 */
+        @android.webkit.JavascriptInterface
+        public String exportPrefs() {
+            try {
+                android.content.SharedPreferences sp = Util.prefs(sAppCtx);
+                org.json.JSONObject o = new org.json.JSONObject();
+                String[] keys = {"thinking_mode", "search_mode", "stateless", "auto_newchat", "context_tokens",
+                        "max_prompt_chars", "newchat_threshold", "keep_screen", "lan_enabled", "pre_switch", "floating_ball"};
+                java.util.Map<String, ?> all = sp.getAll();
+                for (String k : keys) {
+                    if (!all.containsKey(k)) continue;
+                    Object v = all.get(k);
+                    if (v instanceof Boolean || v instanceof Integer) o.put(k, v);
+                    else if (v instanceof Long) o.put(k, (Long) v);
+                    else if (v != null) o.put(k, String.valueOf(v));
+                }
+                return o.toString();
+            } catch (Throwable t) { return "{}"; }
+        }
+
+        /** 导入 APK 控制面板设置项（网页端导出的备份没有这些字段 → 保持当前/默认值）。 */
+        @android.webkit.JavascriptInterface
+        public boolean importPrefs(String json) {
+            try {
+                org.json.JSONObject o = new org.json.JSONObject(json == null ? "{}" : json);
+                android.content.SharedPreferences.Editor ed = Util.prefs(sAppCtx).edit();
+                java.util.Iterator<String> it = o.keys();
+                int n = 0;
+                while (it.hasNext()) {
+                    String k = it.next();
+                    Object v = o.opt(k);
+                    if (v instanceof Boolean) { ed.putBoolean(k, (Boolean) v); n++; }
+                    else if (v instanceof Integer) { ed.putInt(k, (Integer) v); n++; }
+                    else if (v instanceof Long) { ed.putInt(k, ((Long) v).intValue()); n++; }
+                    else if (v instanceof String) { ed.putString(k, (String) v); n++; }
+                }
+                // 绑定临时态不跟着备份走
+                ed.remove("stateless_before_bind").apply();
+                if (n > 0) Util.log("导入 APK 设置项 " + n + " 个");
+                return n > 0;
+            } catch (Throwable t) { return false; }
+        }
+
         /** 前端初始化完成（含会话数据读盘），放行排队中的跳转指令。 */
         @android.webkit.JavascriptInterface
         public void jsReady() { markReady(); }

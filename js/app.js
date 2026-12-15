@@ -89,6 +89,9 @@
         colorScheme: 'auto',
         showTimestamp: false,
     };
+    // 出厂默认快照（导入「没有的数据用默认值」时用）
+    const DEFAULT_SETTINGS_SNAPSHOT = JSON.parse(JSON.stringify(settings));
+    function freshSettings() { return JSON.parse(JSON.stringify(DEFAULT_SETTINGS_SNAPSHOT)); }
 
     // 智能滚动状态
     let userScrolledUp = false;
@@ -370,6 +373,11 @@
                 if (c.mode !== 'waifu') c.mode = 'normal';
                 // 旧对话没有记录接口：按迁移时的全局默认接口固化下来（之后各对话互不影响）
                 if (!c.providerId) c.providerId = settings.chatProviderId;
+                // 旧版绑定对话的消息没有 dsSid 标记：全部视为已在原官网会话里（避免升级后被误判成「待补回」）
+                if (c.dsBind && c.dsBind.sid && Array.isArray(c.messages)
+                    && c.messages.length && !c.messages.some(m => m && m.dsSid)) {
+                    c.messages.forEach(m => { try { if (m) m.dsSid = c.dsBind.sid; } catch (e) { } });
+                }
                 conversations[c.id] = c;
             });
         } catch (e) {
@@ -1002,10 +1010,27 @@ Example structure:
             const url = p.baseUrl.replace(/\/+$/, '') + '/chat/completions';
             const headers = { 'Content-Type': 'application/json' };
             if (p.apiKey) headers['Authorization'] = 'Bearer ' + p.apiKey;
-            const body = { model: p.model || 'gpt-3.5-turbo', messages, stream: true };
+            let sendMessages = messages;
+            const body = { model: p.model || 'gpt-3.5-turbo', messages: sendMessages, stream: true };
+            const doneLocal = () => { try { if (p.id === 'local' && !opts.noBind) dsMarkDelivered(); } catch (e) { } };
             if (p.id === 'local' && !opts.noBind) {
                 const bf = dsBindFieldForRequest();
                 if (bf) body.ds_session_bind = bf;
+                // 已绑定增量：期间在其它接口新增的消息不重建官网会话，直接并入本轮用户消息「补回」
+                if (bf && bf !== 'pending') {
+                    const bfTxt = dsBackfillTextFor();
+                    if (bfTxt && Array.isArray(messages) && messages.length) {
+                        sendMessages = messages.slice();
+                        for (let i = sendMessages.length - 1; i >= 0; i--) {
+                            const m = sendMessages[i];
+                            if (m && m.role === 'user' && typeof m.content === 'string') {
+                                sendMessages[i] = { ...m, content: bfTxt + m.content };
+                                break;
+                            }
+                        }
+                        body.messages = sendMessages;
+                    }
+                }
             }
             if (Array.isArray(tools) && tools.length) {
                 body.tools = tools;
@@ -1040,6 +1065,7 @@ Example structure:
                         });
                     });
                 }
+                doneLocal();
                 return out;
             }
             const reader = resp.body.getReader();
@@ -1073,6 +1099,7 @@ Example structure:
                     out.toolCalls.push({ id: c.id || ('call_' + i), name: c.name, arguments: c.arguments || '{}' });
                 }
             });
+            doneLocal();
             return out;
         }
 
@@ -2270,6 +2297,7 @@ Example structure:
             ? { noImage: true, hasImages: true } : undefined;
         const noImage = !!(regenOpts && regenOpts.noImage);
 
+        try { await dsPrepareBindTurn(currentConv()); } catch (e) { }
         let prompt = fitPrompt(buildPrompt(userMsg, undefined, regenOpts));
 
         // 创建AI气泡 - 修复：aiRow 已有 position:relative
@@ -2519,7 +2547,6 @@ Example structure:
             } catch (e) { console.warn('上传图入库失败', e); }
         }
         if (imageIds.length) userMsgObj.images = imageIds;
-        dsTagMsg(currentConv(), userMsgObj);
         getMessages().push(userMsgObj);
         renderMessage(userMsgObj, true);
 
@@ -2610,6 +2637,8 @@ Example structure:
         turnConvId = activeConvId;
         const noImage = !!(opts && opts.noImage);
 
+        // 绑定准备（在构建提示词之前）：历史被改写→长先总结/短直接换绑；构建时会带上系统设定＋摘要＋最近对话
+        try { await dsPrepareBindTurn(currentConv()); } catch (e) { }
         let prompt = buildPrompt(userMsg, undefined, opts);
         const cap = providerMaxChars();
         const warnAt = providerWarnChars();
@@ -3529,6 +3558,7 @@ Example structure:
         const last = msgs[msgs.length - 1];
         if (!last || last.role !== 'user') return;
 
+        try { await dsPrepareBindTurn(conv); } catch (e) { }
         isGenerating = true;
         waifu.interrupted = false;
         updateInputState();
@@ -4037,12 +4067,13 @@ ${chunkText}
             conv.compressedCount = (conv.compressedCount || 0) + toCompress.length;
             conv.messages = keep;
             conv.updatedAt = Date.now();
-            // 总结会清掉旧消息 → 绑定对话标记偏离：下次发送在新官网会话里用「摘要＋保留原文」重建
-            markDsBindDirty(conv);
+            // 绑定对话：总结后直接换绑一条新的官网会话（新会话种子=系统设定＋这份摘要＋保留的最近对话）
+            const wasBound = !!dsBindOf(conv);
+            if (wasBound) dsRebindAfterSummary(conv);
             saveAll();
             rebuildMessagesUI();
             updateStats();
-            if (!silent) showToast('对话已压缩，摘要已置顶', 'success');
+            if (!silent) showToast(wasBound ? '已总结，并换绑到新的官网会话（下条消息带上系统设定＋摘要＋最近对话）' : '对话已压缩，摘要已置顶', 'success', wasBound ? 3200 : 2500);
             return true;
         } catch (e) {
             console.error('压缩失败', e);
@@ -4111,19 +4142,55 @@ ${chunkText}
         } catch (e) { }
     }
     /** 绑定对话是否偏离了官网会话（穿插了其它接口的消息 / 编辑重发 / 重新生成 / 总结 / 删除消息） */
+    /** 只有「历史被改写」（编辑重发 / 重新生成 / 删除消息 / 手动或外部改写）才需要换绑重建；
+     *  仅仅在其它接口发过消息（未标记 dsSid）不算偏离 —— 那些消息会在下一条本机消息里「补回」官网会话。 */
     function dsBindNeedsReseed(conv) {
         const c = conv || currentConv();
         const b = dsBindOf(c);
         if (!b || !b.sid) return false;
+        return !!b.dirty;
+    }
+    /** 找出还没进过这条官网会话的消息（按时间顺序；排除正在发送的最后一条用户消息） */
+    function dsBackfillMsgs(conv) {
+        const c = conv || currentConv();
+        const b = dsBindOf(c);
+        if (!b || !b.sid) return [];
         const sid = String(b.sid);
-        if (b.dirty) return true;
         const msgs = (c && c.messages) || [];
-        for (let i = 0; i < msgs.length; i++) {
+        let end = msgs.length;
+        if (end > 0 && msgs[end - 1] && msgs[end - 1].role === 'user') end--;
+        const out = [];
+        for (let i = 0; i < end; i++) {
             const m = msgs[i];
-            if (!m) continue;
-            if (m.dsSid !== sid) return true;
+            if (m && m.dsSid !== sid) out.push(m);
         }
-        return false;
+        return out;
+    }
+    /** 把「其它接口新增的历史」拼成补回文本（原生增量只发本轮用户消息，这里把缺的历史并入本轮） */
+    function dsBackfillTextFor(conv) {
+        try {
+            const c = conv || currentConv();
+            if (!c) return '';
+            const missed = dsBackfillMsgs(c);
+            if (!missed.length) return '';
+            const body = missed.map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
+            return '【补回历史】以下消息是在其它接口继续时新增的，属于同一段对话，请把它们当作已有上下文（不要复述、不要逐条回应），直接接在本轮用户消息后面回答：\n'
+                + body + '\n【补回历史结束】\n\n';
+        } catch (e) { return ''; }
+    }
+    /** 请求成功后：把当前已发送的消息全部标记为「已进入这条官网会话」 */
+    function dsMarkDelivered(conv) {
+        try {
+            const c = conv || currentConv();
+            if (!c) return;
+            if (providerOf(c).id !== 'local') return;
+            const b = dsBindOf(c);
+            if (!b || !b.sid) return;
+            const sid = String(b.sid);
+            let changed = false;
+            (c.messages || []).forEach(m => { try { if (m && m.dsSid !== sid) { m.dsSid = sid; changed = true; } } catch (e) { } });
+            if (changed) saveAll();
+        } catch (e) { }
     }
     function markDsBindDirty(conv) {
         try {
@@ -4139,10 +4206,10 @@ ${chunkText}
             if (!msg || !c) return;
             if (!dsBindAvailableFor(c)) return;
             const b = dsBindOf(c);
-            if (b && b.sid) msg.dsSid = String(b.sid);
+            if (b && b.sid && msg.role === 'assistant') msg.dsSid = String(b.sid);
         } catch (e) { }
     }
-    /** 绑定已落定但对话内容改过 / 穿插了其它接口消息 → 退回 pending，下一条消息在新官网会话里重建上下文 */
+    /** 换绑：退回 pending（下一条消息作为种子，带全部上下文：系统设定＋历史摘要＋最近对话，进入新的官网会话） */
     function dsBindResetToSeed(conv, reason) {
         const c = conv || currentConv();
         const b = dsBindOf(c);
@@ -4153,9 +4220,40 @@ ${chunkText}
         dsNativeSwitch('', c);
         syncBindModePref(c);
         if (reason) {
-            try { showToast('会话绑定：' + reason + '，下一条消息会在新的官网会话里重建上下文', 'info', 3600); } catch (e) { }
+            try { showToast('会话绑定：' + reason + '，已换绑新的官网会话（下一条消息带上系统设定＋摘要＋最近对话）', 'info', 3800); } catch (e) { }
         }
         return true;
+    }
+    /** 总结完成后换绑新的官网会话（摘要留在本对话里；新会话种子=系统设定＋摘要＋最近对话） */
+    function dsRebindAfterSummary(conv) {
+        try {
+            const c = conv || currentConv();
+            const b = dsBindOf(c);
+            if (!b) return false;
+            return dsBindResetToSeed(c, '');
+        } catch (e) { return false; }
+    }
+    /**
+     * 每轮发送前的绑定准备（在构建提示词之前调用，保证种子/补回带上完整上下文）：
+     *  · 绑定已落定且历史被改写（dirty）：长对话先在当前对话总结再换绑；短对话直接换绑；
+     *  · 其它接口新增的消息不重建，走「补回」。
+     */
+    async function dsPrepareBindTurn(conv) {
+        try {
+            const c = conv || currentConv();
+            if (!IS_APP || !c) return false;
+            if (providerOf(c).id !== 'local') return false;
+            const b = dsBindOf(c);
+            if (!b || !b.sid) return false;
+            if (!b.dirty) return false;
+            if (dsPromptTooLong(c) && dsCompressibleCount(c) > 0 && !isGenerating) {
+                showToast('对话内容有改动且较长：先总结再换绑新的官网会话…', 'info', 3000);
+                const ok = await compactConversation({ manual: false, silent: false });
+                if (ok) return true;               // compactConversation 成功后已自动换绑
+            }
+            dsBindResetToSeed(c, '对话内容有改动');
+            return true;
+        } catch (e) { return false; }
     }
     /** 请求体里的绑定标记：'' 不绑定 / 'pending' 绑定待首次落定（种子） / '<sid>' 已绑定（增量） */
     function dsBindFieldForRequest(conv) {
@@ -4164,11 +4262,6 @@ ${chunkText}
         const b = dsBindOf(c);
         if (!b) return '';
         if (!b.sid) return 'pending';
-        if (dsBindNeedsReseed(c)) {
-            const why = b.dirty ? '对话内容有改动（编辑/重新生成/总结）' : '期间在其它接口发过消息';
-            dsBindResetToSeed(c, why);
-            return 'pending';
-        }
         return String(b.sid);
     }
     function dsNativeState() {
@@ -4215,7 +4308,9 @@ ${chunkText}
         return keepStart;
     }
     // 首次绑定（种子）单次可带的历史上限（字符）：官网单次输入约 262 万字符，留足余量按 60 万算
-    const DS_SEED_MAX_CHARS = 600000;
+    const DS_SEED_MAX_CHARS = 200000;
+    /** 绑定会话官网上下文提醒/自动总结阈值（锁定 70%，不随接口设置里的提醒阈值改动） */
+    const DS_BIND_LIMIT_PCT = 70;
     /** 对话历史太长（开启绑定当种子，或会话丢失后重建上下文时会被截断） */
     function dsPromptTooLong(conv) {
         try {
@@ -4374,7 +4469,45 @@ ${chunkText}
                 }
             }
             updateContextUsage();
+            dsMaybeAutoCompactBound(conv);
         } catch (e) { }
+    }
+    let _boundCompactBusy = false;
+    const _boundCompactAt = {};
+    /** 绑定会话：官网用量到 70% → 在该对话自动总结（摘要＋最近对话），然后换绑新的官网会话 */
+    function dsMaybeAutoCompactBound(conv) {
+        try {
+            if (_boundCompactBusy || isGenerating) return;
+            if (settings.autoCompact === false) return;
+            const b = dsBindOf(conv);
+            if (!b || !b.sid) return;
+            const sid = String(b.sid);
+            const st = dsNativeState() || {};
+            if (st.switching) return;
+            if (String(st.sid || '') !== sid) return;          // 原生还没切到这条会话，用量不可信
+            const limit = Number(st.limit) || 1000000;
+            let tokens = Number(st.tokens) || 0;
+            const mapped = dsNativeTokens(sid);
+            if (mapped > tokens) tokens = mapped;
+            if (!(limit > 0) || tokens * 100 / limit < DS_BIND_LIMIT_PCT) return;
+            const last = _boundCompactAt[sid] || 0;
+            if (Date.now() - last < 60000) return;              // 失败后 1 分钟内不重复尝试
+            _boundCompactAt[sid] = Date.now();
+            _boundCompactBusy = true;
+            showToast('官网会话用量已达 ' + DS_BIND_LIMIT_PCT + '%，正在自动总结并换绑新的官网会话…', 'info', 3200);
+            const doIt = async () => {
+                try {
+                    const compressible = dsCompressibleCount(conv) > 0;
+                    if (compressible) {
+                        const ok = await compactConversation({ manual: false, silent: false });
+                        if (ok) return;
+                    }
+                    // 没有可压缩的旧消息（或总结失败）：直接换绑新的官网会话（上下文原样带入）
+                    dsBindResetToSeed(conv, '官网会话接近上限，已换绑新的官网会话');
+                } catch (e) { } finally { _boundCompactBusy = false; }
+            };
+            doIt();
+        } catch (e) { _boundCompactBusy = false; }
     }
 
     /** 本机网页 API：当前选中的对话真的换了，才新建官网会话（只是回列表看一眼不算换）；绑定对话则恢复对应官网会话 */
@@ -4460,11 +4593,11 @@ ${chunkText}
         const clearConv = currentConv();
         const clearBound = !!(clearConv && dsBindOf(clearConv));
         if (!confirm(clearBound
-            ? '清空当前对话？其中的图片也会一并删除。\n（这个对话已绑定官网会话，清空会同时解除绑定；官网里的旧会话仍保留在官网）'
+            ? '清空当前对话？其中的图片也会一并删除。\n（这个对话已绑定官网会话：清空后保留绑定，并换绑一条新的官网会话——下一条消息只带系统设定重新开始；官网里的旧会话仍保留在官网）'
             : '清空当前对话？其中的图片也会一并删除。')) return;
         const conv = clearConv;
         if (conv) {
-            if (clearBound) { delete conv.dsBind; dsNativeSwitch('', conv); syncBindModePref(conv); updateDsBindBtn(); }
+            const oldBind = clearBound ? dsBindOf(conv) : null;
             const ids = (conv.messages || [])
                 .filter(m => m.type === 'image' && m.imageId)
                 .map(m => m.imageId);
@@ -4474,12 +4607,21 @@ ${chunkText}
             conv.messages = [];
             conv.summary = '';
             conv.compressedCount = 0;
+            if (oldBind) {
+                // 清空 = 没有长历史了：保留绑定，直接换绑新的官网会话（pending，下一条消息只带系统设定）
+                conv.dsBind = { sid: '', since: oldBind.since || Date.now(), boundAt: 0 };
+                dsNativeSwitch('', conv);
+                syncBindModePref(conv);
+            } else if (providerOf(conv).id === 'local') {
+                dsNativeSwitch('', conv);
+            }
+            updateDsBindBtn();
         }
         clearMessagesUI();
         saveAll();
         updateContextUsage();
         updateStats();
-        showToast('对话已清空', 'info', 1500);
+        showToast(clearBound ? '对话已清空，已换绑新的官网会话' : '对话已清空', 'info', 1800);
     }
 
     async function clearAllData() {
@@ -4756,7 +4898,7 @@ ${chunkText}
             syncDsBindFromNative();
             const st = dsNativeState() || {};
             const limit = Number(st.limit) || 1000000;
-            const warnPct = providerWarnPercent();
+            const warnPct = DS_BIND_LIMIT_PCT;   // 绑定会话提醒阈值锁 70%（与接口设置解耦）
             // 用量按「这条绑定会话自己的 sid」取：优先原生按 sid 记住的官方累计用量（history_messages 的 accumulated_token_usage）
             const sid = bind.sid ? String(bind.sid) : '';
             let tokens = sid ? dsNativeTokens(sid) : 0;
@@ -5183,17 +5325,53 @@ ${chunkText}
     // 上下文输入框跟随当前接口（免费接口只读）
     function refreshCtxInputs() {
         const cp = currentProvider();
+        const convNow = currentConv();
+        const bind = dsBindAvailable() ? dsBindOf(convNow) : null;
         const nameEl = $('#ctx-provider-name');
-        if (nameEl) nameEl.textContent = `当前：${cp.name}`;
         const maxInput = $('#set-maxlen');
         const warnInput = $('#set-warn');
+        const hint = $('#bind-hint');
+        if (bind) {
+            // 绑定会话：上限/阈值按官网会话口径展示并锁定（提醒阈值固定 70%）
+            const st = dsNativeState() || {};
+            const limit = Number(st.limit) || 1000000;
+            if (nameEl) nameEl.textContent = `当前：${cp.name} · 已绑定官网会话`;
+            if (maxInput) {
+                maxInput.value = limit;
+                maxInput.readOnly = true; maxInput.style.opacity = '0.55';
+                maxInput.title = '已绑定官网会话：上限按官网会话 tokens 计（在控制面板「上下文上限（tokens）」里改）';
+            }
+            if (warnInput) {
+                warnInput.value = DS_BIND_LIMIT_PCT;
+                warnInput.readOnly = true; warnInput.style.opacity = '0.55';
+                warnInput.title = '绑定会话提醒阈值固定 ' + DS_BIND_LIMIT_PCT + '%：达到后自动总结并换绑新的官网会话';
+            }
+            if (hint) {
+                hint.style.display = '';
+                hint.innerHTML = '当前对话已绑定 DeepSeek 官网会话' + (bind.sid ? '（' + String(bind.sid).slice(0, 8) + '）' : '（待建立）')
+                    + '：上下文按官网会话官方用量统计；提醒阈值锁定 ' + DS_BIND_LIMIT_PCT + '%（达到后自动总结并换绑新官网会话）；'
+                    + '上限/阈值这里显示的是官网口径（tokens）。清空对话会换绑新官网会话；切到别的接口时绑定休眠，切回继续。';
+            }
+            updateContextUsage();
+            return;
+        }
+        if (nameEl) nameEl.textContent = `当前：${cp.name}`;
         if (maxInput) {
             maxInput.value = providerMaxChars();
             maxInput.readOnly = cp.type === 'free';
             maxInput.style.opacity = cp.type === 'free' ? '0.55' : '1';
             maxInput.title = cp.type === 'free' ? '免费接口受 256KB 请求体限制，固定 80000 字符' : '';
         }
-        if (warnInput) warnInput.value = providerWarnPercent();
+        if (warnInput) {
+            warnInput.readOnly = false; warnInput.style.opacity = '1'; warnInput.title = '';
+            warnInput.value = providerWarnPercent();
+        }
+        if (hint) {
+            if (convNow) {
+                hint.style.display = '';
+                hint.innerHTML = '聊天接口与限额跟随当前对话；开启「会话绑定」后，上下文改按 DeepSeek 官网会话官方用量统计。';
+            } else { hint.style.display = 'none'; hint.innerHTML = ''; }
+        }
         updateContextUsage();
     }
 
@@ -5382,9 +5560,13 @@ ${chunkText}
         settings.tavilyKey = ($('#set-searchkey').value || '').trim();
         savePromptsFromUI();
         const cp = currentProvider();
-        const wantMax = parseInt($('#set-maxlen').value, 10) || 80000;
-        cp.maxChars = cp.type === 'free' ? 80000 : Math.min(1000000, Math.max(4000, wantMax));
-        cp.warnPercent = Math.min(95, Math.max(30, parseInt($('#set-warn').value, 10) || 70));
+        // 绑定会话时这两个输入框显示的是官网口径（tokens / 锁定 70%），不能写回接口设置
+        const boundNow = !!(dsBindAvailable() && dsBindOf(currentConv()));
+        if (!boundNow) {
+            const wantMax = parseInt($('#set-maxlen').value, 10) || 80000;
+            cp.maxChars = cp.type === 'free' ? 80000 : Math.min(1000000, Math.max(4000, wantMax));
+            cp.warnPercent = Math.min(95, Math.max(30, parseInt($('#set-warn').value, 10) || 70));
+        }
         settings.maxPromptLength = cp.maxChars;
         settings.warnThreshold = Math.round(cp.maxChars * cp.warnPercent / 100);
         settings.recentRounds = Math.min(50, Math.max(1, parseInt($('#set-rounds').value, 10) || 10));
@@ -5560,10 +5742,19 @@ ${chunkText}
             const all = await imgAll();
             const images = {};
             all.forEach(r => { images[r.id] = { id: r.id, data: r.data, prompt: r.prompt || '', createdAt: r.createdAt || 0 }; });
+            let apk = null;
+            try {
+                if (IS_APP && window.AIChatNative && window.AIChatNative.exportPrefs) {
+                    const raw = window.AIChatNative.exportPrefs();
+                    apk = JSON.parse(raw || '{}');
+                }
+            } catch (e) { apk = null; }
             const payload = {
-                app: 'aichat', version: 3, exportedAt: new Date().toISOString(),
+                app: 'aichat', version: 4, platform: IS_APP ? 'apk' : 'web',
+                exportedAt: new Date().toISOString(),
                 settings, userProfile, aiProfile, conversations, images,
             };
+            if (apk && Object.keys(apk).length) payload.apk = apk;
             const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -5585,11 +5776,37 @@ ${chunkText}
             if (!data || typeof data !== 'object') throw new Error('文件内容为空');
             if (!confirm('导入会合并对话并覆盖设置，确定吗？')) return;
 
-            if (data.settings) settings = { ...settings, ...data.settings };
-            if (data.userProfile) userProfile = { ...userProfile, ...data.userProfile };
-            if (data.aiProfile) aiProfile = { ...aiProfile, ...data.aiProfile };
+            // 以出厂默认值打底：旧备份/网页备份里没有的字段自动用默认值（web → apk 也能直接用）
+            settings = { ...freshSettings(), ...(data.settings && typeof data.settings === 'object' ? data.settings : {}) };
+            if (!IS_APP) {
+                // 网页端：去掉 APK 专属设置项与绑定状态（绑定与官网 sid 只属于 APK 的本机接口）
+                delete settings.longIdleEnabled;
+                delete settings._apkDefaults; delete settings._apkDefV3;
+            } else {
+                // APK 端：带入导出文件里的原生控制面板设置项（没有的就保持当前值）
+                try {
+                    if (data.apk && window.AIChatNative && window.AIChatNative.importPrefs) {
+                        window.AIChatNative.importPrefs(JSON.stringify(data.apk));
+                    }
+                } catch (e) { }
+            }
+            if (data.userProfile && typeof data.userProfile === 'object') userProfile = { ...userProfile, ...data.userProfile };
+            if (data.aiProfile && typeof data.aiProfile === 'object') aiProfile = { ...aiProfile, ...data.aiProfile };
             if (data.conversations && typeof data.conversations === 'object') {
-                conversations = { ...conversations, ...data.conversations };
+                const incoming = {};
+                for (const key of Object.keys(data.conversations)) {
+                    const c = data.conversations[key];
+                    if (!c || !c.id) continue;
+                    if (!IS_APP) {
+                        // 网页端不认绑定：去掉 dsBind 与 dsSid 标记，会话其余内容（摘要/消息/人设/接口）照常保留
+                        try { delete c.dsBind; } catch (e) { }
+                        if (Array.isArray(c.messages)) c.messages.forEach(m => { try { if (m) delete m.dsSid; } catch (e) { } });
+                    } else if (!c.providerId) {
+                        c.providerId = settings.chatProviderId;
+                    }
+                    incoming[c.id] = c;
+                }
+                conversations = { ...conversations, ...incoming };
             }
             if (data.images && typeof data.images === 'object') {
                 for (const key of Object.keys(data.images)) {
@@ -5608,7 +5825,10 @@ ${chunkText}
             rebuildMessagesUI();
             updateStats();
             renderImageGallery();
-            showToast('导入完成', 'success');
+            updateContextUsage();
+            updateDsBindBtn();
+            syncApiEngine(true);
+            showToast('导入完成' + (IS_APP && data.apk ? '（已带入 APK 控制面板设置项）' : ''), 'success', 2400);
         } catch (e) {
             console.error(e);
             showToast('导入失败：' + (e.message || e), 'error');
