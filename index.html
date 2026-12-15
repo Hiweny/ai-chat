@@ -38,7 +38,7 @@
         } catch (e) { }
     })();
     </script>
-    <link rel="stylesheet" href="css/style.css?v=20261215b">
+    <link rel="stylesheet" href="css/style.css?v=20261215c">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
@@ -160,9 +160,18 @@
                 </div>
             </div>
 
+            <button id="nav-top-btn" class="msg-nav-btn" title="回到顶部" aria-label="回到顶部">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 13 12 8 17 13"/><polyline points="7 19 12 14 17 19"/></svg>
+            </button>
+            <button id="nav-up-btn" class="msg-nav-btn" title="上一轮消息" aria-label="上一轮消息">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg>
+            </button>
+            <button id="nav-down-btn" class="msg-nav-btn" title="下一轮消息" aria-label="下一轮消息">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
             <button id="scroll-bottom-btn" class="scroll-bottom-btn" title="回到底部" aria-label="回到底部">
                 <span id="new-msg-dot" class="new-msg-dot" hidden></span>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 6 12 11 17 6"/><polyline points="7 13 12 18 17 13"/></svg>
             </button>
 
             <div id="input-area" class="input-area">
@@ -527,6 +536,13 @@
                         <span>显示思考过程 <span class="hint-text">(普通模式；关闭则和以前一样不显示)</span></span>
                     </label>
                 </div>
+                <div class="setting-item" id="think-style-item">
+                    <label>思考过程样式</label>
+                    <select id="set-thinkstyle">
+                        <option value="plain">无气泡（思考条单独在上方）</option>
+                        <option value="merged">融入气泡（与回复共用一个气泡）</option>
+                    </select>
+                </div>
             </div>
 
             <!-- 头像 -->
@@ -622,6 +638,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261215b"></script>
+    <script src="js/app.js?v=20261215c"></script>
 </body>
 </html>

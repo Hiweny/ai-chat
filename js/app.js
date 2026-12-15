@@ -89,6 +89,7 @@
         colorScheme: 'auto',
         showTimestamp: false,
         showThinking: true,       // 普通模式：显示 AI 回复的思考过程
+        thinkStyle: 'plain',      // plain=思考块无气泡（头顶独立小条）；merged=融入正式气泡
     };
     // 出厂默认快照（导入「没有的数据用默认值」时用）
     const DEFAULT_SETTINGS_SNAPSHOT = JSON.parse(JSON.stringify(settings));
@@ -148,6 +149,9 @@
     const editPanel = $('#edit-panel');
     const editInput = $('#edit-input');
     const scrollBottomBtn = $('#scroll-bottom-btn');
+    const navTopBtn = $('#nav-top-btn');
+    const navUpBtn = $('#nav-up-btn');
+    const navDownBtn = $('#nav-down-btn');
     const msgSearchBar = $('#msg-search-bar');
     const msgSearchInput = $('#msg-search-input');
     const msgSearchCount = $('#msg-search-count');
@@ -1299,6 +1303,71 @@ Example structure:
         }
     }
 
+    // ========== 普通模式消息导航（回顶 / 上一轮 / 下一轮） ==========
+    let navHideTimer = null;
+    let navScrollTimer = null;
+    let navUserIntentAt = 0;
+    function markNavUserIntent() { navUserIntentAt = Date.now(); }
+
+    function navButtonsAvailable() {
+        try {
+            if (isWaifuMode()) return false;
+            if (!messagesContainer) return false;
+            return messagesContainer.scrollHeight > messagesContainer.clientHeight + 120;
+        } catch (e) { return false; }
+    }
+
+    function hideMsgNav(clearHideTimer) {
+        [navTopBtn, navUpBtn, navDownBtn].forEach(b => { if (b) b.classList.remove('visible'); });
+        if (clearHideTimer) { clearTimeout(navHideTimer); navHideTimer = null; }
+    }
+
+    function showMsgNav() {
+        if (!navButtonsAvailable()) { hideMsgNav(false); return; }
+        [navTopBtn, navUpBtn, navDownBtn].forEach(b => { if (b) b.classList.add('visible'); });
+        clearTimeout(navHideTimer);
+        navHideTimer = setTimeout(() => hideMsgNav(false), 3200);
+    }
+
+    // 用户滚动期间不显示；滚停后显示一段时间，无动作自动收起
+    // （程序自动滚动不算用户意图，不唤出这几个按钮）
+    function onMessagesScrolled() {
+        updateScrollButton();
+        hideMsgNav(true);
+        clearTimeout(navScrollTimer);
+        if (Date.now() - navUserIntentAt > 1200) return;
+        navScrollTimer = setTimeout(showMsgNav, 220);
+    }
+
+    function navScrollTo(top) {
+        const y = Math.max(0, top);
+        try { messagesContainer.scrollTo({ top: y, behavior: 'smooth' }); }
+        catch (e) { messagesContainer.scrollTop = y; }
+    }
+
+    function navJumpTop() { navScrollTo(0); }
+
+    // 按「用户消息」作为每一轮的锚点，定位上一轮 / 下一轮
+    function navJumpRound(dir) {
+        const rows = Array.from(messagesContainer.querySelectorAll('.msg-row.user'));
+        if (!rows.length) { if (dir > 0) navScrollTo(messagesContainer.scrollHeight); return; }
+        const contTop = messagesContainer.getBoundingClientRect().top;
+        const base = messagesContainer.scrollTop;
+        let idx = -1;
+        for (let i = 0; i < rows.length; i++) {
+            const y = base + rows[i].getBoundingClientRect().top - contTop;
+            if (y <= base + 80) idx = i; else break;
+        }
+        if (dir < 0) {
+            if (idx <= 0) { navJumpTop(); return; }
+            navScrollTo(base + rows[idx - 1].getBoundingClientRect().top - contTop - 12);
+        } else {
+            if (idx < 0) { navScrollTo(base + rows[0].getBoundingClientRect().top - contTop - 12); return; }
+            if (idx + 1 >= rows.length) { scrollToBottom(true); return; }
+            navScrollTo(base + rows[idx + 1].getBoundingClientRect().top - contTop - 12);
+        }
+    }
+
     // ========== 联网搜索（Tavily） ==========
     function searchKeyList() {
         const own = String(settings.tavilyKey || '').trim();
@@ -1630,34 +1699,30 @@ Example structure:
         return '已深度思考';
     }
 
-    // 头像跟着「思考块顶 → 正式气泡顶」的中点走（让开思考块后气泡整体下移一点）
+    // 头像始终与思考块头部（无思考块时与正式气泡）顶部对齐：
+    // 折叠时头部落在这行最上面，展开后只是下面的正文往下延伸，头像不动
     function syncThinkAvatar(row) {
         if (!row) return;
         const avatar = row.querySelector('.avatar');
-        if (!avatar) return;
-        const think = row.querySelector('.think-block');
-        const bubble = row.querySelector('.bubble-col > .bubble');
-        if (!think || !bubble || !think.offsetHeight) { avatar.style.marginTop = ''; return; }
-        const mid = (think.offsetTop + bubble.offsetTop) / 2;
-        const h = avatar.offsetHeight || 36;
-        avatar.style.marginTop = Math.max(0, Math.round(mid - h / 2)) + 'px';
+        if (avatar) avatar.style.marginTop = '';
     }
 
     function setThinkCollapsed(block, collapsed) {
         if (!block) return;
         block.classList.toggle('collapsed', !!collapsed);
         block.classList.toggle('expanded', !collapsed);
-        const head = block.querySelector('.think-pill');
+        const head = block.querySelector('.think-pill, .think-inline-head');
         if (head) head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
         syncThinkAvatar(block.closest('.msg-row'));
     }
 
     function createThinkBlock(collapsed, reasoning, opts) {
+        const merged = !!(opts && opts.merged);
         const block = document.createElement('div');
-        block.className = 'think-block ' + (collapsed ? 'collapsed' : 'expanded');
+        block.className = 'think-block ' + (merged ? 'merged ' : '') + (collapsed ? 'collapsed' : 'expanded');
         const head = document.createElement('button');
         head.type = 'button';
-        head.className = `think-pill bubble ${settings.bubbleStyle} assistant`;
+        head.className = merged ? 'think-inline-head' : `think-pill bubble ${settings.bubbleStyle} assistant`;
         head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
         const title = document.createElement('span');
         title.className = 'think-title';
@@ -1685,6 +1750,7 @@ Example structure:
 
     // 一次普通模式回复里的思考流：流式展开 → 正文开始后自动收起 → 结果随消息保存
     function makeThinkStream(col, row, bubble) {
+        const merged = settings.thinkStyle === 'merged';
         const st = { full: '', el: null, start: 0, raf: null, done: false };
         st.finish = () => {
             if (!st.el || st.done) return;
@@ -1699,8 +1765,9 @@ Example structure:
             if (!settings.showThinking) return;
             if (!st.start) st.start = performance.now();
             if (!st.el) {
-                st.el = createThinkBlock(false, '', { live: true });
-                col.insertBefore(st.el, bubble);
+                st.el = createThinkBlock(false, '', { live: true, merged });
+                if (merged) bubble.insertBefore(st.el, bubble.firstChild);
+                else col.insertBefore(st.el, bubble);
                 syncThinkAvatar(row);
             }
             if (st.raf) return;
@@ -1804,7 +1871,10 @@ Example structure:
         }
 
         if (msg.role === 'assistant' && settings.showThinking && msg.reasoning) {
-            col.appendChild(createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 }));
+            const merged = settings.thinkStyle === 'merged';
+            const tb = createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0, merged });
+            if (merged) bubble.insertBefore(tb, contentDiv);
+            else col.appendChild(tb);
         }
         col.appendChild(bubble);
 
@@ -5677,6 +5747,7 @@ ${chunkBlock}
         $('#set-bubble').value = settings.bubbleStyle;
         $('#set-timestamp').checked = settings.showTimestamp;
         if ($('#set-thinking')) $('#set-thinking').checked = settings.showThinking !== false;
+        if ($('#set-thinkstyle')) $('#set-thinkstyle').value = settings.thinkStyle === 'merged' ? 'merged' : 'plain';
         $('#set-useravatar').value = userProfile.avatar;
         $('#set-aiavatar').value = aiProfile.avatar;
         $('#set-bgurl').value = settings.backgroundImage;
@@ -5747,6 +5818,7 @@ ${chunkBlock}
         settings.bubbleStyle = $('#set-bubble').value;
         settings.showTimestamp = $('#set-timestamp').checked;
         if ($('#set-thinking')) settings.showThinking = $('#set-thinking').checked;
+        if ($('#set-thinkstyle')) settings.thinkStyle = $('#set-thinkstyle').value === 'merged' ? 'merged' : 'plain';
         settings.backgroundImage = $('#set-bgurl').value.trim();
         settings.backgroundBlur = parseFloat($('#set-blur').value) || 0;
         settings.backgroundBrightness = Math.min(150, Math.max(30, parseInt($('#set-brightness').value, 10) || 100));
@@ -5896,6 +5968,7 @@ ${chunkBlock}
         const hint = $('#input-hint');
         if (hint) hint.textContent = wf ? 'Waifu 模式：可以连着发几句，AI 会等你说完再回' : 'Enter 发送 / Shift+Enter 换行';
         updateInputState();
+        hideMsgNav(true);
         resetIdleClock(false);   // 切对话 / 切模式：重开短期窗口
     }
 
@@ -6242,14 +6315,18 @@ ${chunkBlock}
         });
 
         // 滚动控制
-        messagesContainer.addEventListener('scroll', () => {
-            updateScrollButton();
-        });
+        messagesContainer.addEventListener('scroll', onMessagesScrolled);
 
         // 滚动到底部按钮
         scrollBottomBtn.addEventListener('click', () => {
             scrollToBottom(true);
             userScrolledUp = false;
+        });
+        if (navTopBtn) navTopBtn.addEventListener('click', () => { markNavUserIntent(); navJumpTop(); hideMsgNav(true); });
+        if (navUpBtn) navUpBtn.addEventListener('click', () => { markNavUserIntent(); navJumpRound(-1); hideMsgNav(true); });
+        if (navDownBtn) navDownBtn.addEventListener('click', () => { markNavUserIntent(); navJumpRound(1); hideMsgNav(true); });
+        ['touchstart', 'touchmove', 'wheel', 'pointerdown'].forEach(ev => {
+            messagesContainer.addEventListener(ev, markNavUserIntent, { passive: true });
         });
 
         // 侧边栏
