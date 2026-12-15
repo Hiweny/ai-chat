@@ -541,6 +541,7 @@ public class ApiService extends Service {
     public static void switchDeepSeekSession(final String sid) {
         final String want = sid == null ? "" : sid.trim();
         new Thread(() -> {
+            lockWeb();
             try {
                 // 服务可能刚启动，WebView 还没建好：最多等 30 秒
                 long t0 = System.currentTimeMillis();
@@ -566,6 +567,7 @@ public class ApiService extends Service {
                 Util.log("切换会话异常: " + t.getMessage());
             } finally {
                 sSwitching = false;
+                unlockWeb();
                 try { ApiService si = sInstance; if (si != null) si.updateNotification(); } catch (Throwable ignored) {}
             }
         }, "rotate-deepseek").start();
@@ -751,17 +753,32 @@ public class ApiService extends Service {
     /** 自动轮换：上下文达阈值时点击「新建对话」（旧会话不自动删除，由用户自行处理）。 */
     private void rotateSession() {
         chatExec.submit(() -> {
+            lockWeb();
             try {
                 boolean ok = newChatWithFallback();
                 Util.log("自动新建对话: " + (ok ? "成功" : "失败"));
             } catch (Exception e) {
                 Util.log("自动新建对话异常: " + e.getMessage());
+            } finally {
+                unlockWeb();
             }
             updateNotification();
         });
     }
 
     /* ================= HTTP 路由 ================= */
+
+    /* ---- DeepSeek 网页占用锁：系统调用网页自动化期间锁住页面，避免和用户手动点击冲突 ---- */
+    private static final java.util.concurrent.atomic.AtomicInteger sWebLockRef = new java.util.concurrent.atomic.AtomicInteger(0);
+    public static void lockWeb() {
+        try { if (sWebLockRef.incrementAndGet() == 1) WebHost.setWebLocked(true); } catch (Throwable ignored) {}
+    }
+    public static void unlockWeb() {
+        try {
+            int n = sWebLockRef.decrementAndGet();
+            if (n <= 0) { sWebLockRef.set(0); WebHost.setWebLocked(false); }
+        } catch (Throwable ignored) {}
+    }
 
     private void route(HttpBridgeServer.Request req, HttpBridgeServer.Response res) throws Exception {
         String p = req.path;
@@ -874,6 +891,8 @@ public class ApiService extends Service {
         final boolean stream = body.optBoolean("stream", false);
         // 会话绑定标记（前端请求体带）：'' 不绑定；'pending' 绑定待落定（本次仍发完整上下文做种子）；
         // '<sid>' 已绑定到该官网会话（本次走增量模式，历史交给官网会话记忆）
+        final boolean freshSession = body.optBoolean("ds_fresh_session", false);   // 总结分块：先换新官网会话再发
+        final boolean summaryMode = body.optBoolean("ds_summary_mode", false);     // 总结请求：放宽单次提示词上限
         final String bindRaw = body.optString("ds_session_bind", "").trim();
         final boolean bindPending = "pending".equals(bindRaw);
         final String bindSid = bindPending ? "" : bindRaw;
@@ -886,7 +905,7 @@ public class ApiService extends Service {
 
         // 绑定模式（种子 / 增量）：官网会话容量远大于本机默认 3.8 万字符上限，上限放宽到 22 万字符
         // （前端装种前会在超 18 万字符时先总结；残留超长由 PromptBuilder 中段压缩，保留系统指令＋摘要＋最近对话）
-        final int promptCap = bindMode ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
+        final int promptCap = (bindMode || summaryMode) ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
         final PromptBuilder.Result pb;
         try { pb = PromptBuilder.build(body, stateless, promptCap, maxRefImages(), webSearchOn); }
         catch (Exception e) { try { res.sendJson(400, errJson("Bad request: " + e.getMessage(), "invalid_request_error")); } catch (Exception ignored) {} return; }
@@ -920,7 +939,21 @@ public class ApiService extends Service {
         updateNotification();
 
         chatExec.submit(() -> {
+            lockWeb();
             try {
+                // 总结分块：先换来一条新的空白官网会话，避免吃到旧会话的剩余上下文/记忆
+                if (freshSession && !bindPending) {
+                    boolean blank = false;
+                    try {
+                        if (WebHost.isReady() && WebHost.currentSessionId().isEmpty()) {
+                            blank = DeepSeekController.get().evalState().optBoolean("ready", false);
+                        }
+                    } catch (Throwable ignored) {}
+                    if (!blank) {
+                        synchronized (switchLock) { blank = newChatWithFallbackLocked(); }
+                        Util.log("总结分块：准备新的官网会话 " + (blank ? "ok" : "未确认（继续尝试发送）"));
+                    }
+                }
                 // 绑定种子（pending）：必须落在一条全新的空白官网会话里，避免旧会话记忆混进来
                 if (bindPending) {
                     boolean blank = false;
@@ -986,6 +1019,7 @@ public class ApiService extends Service {
             } finally {
                 if (!stream) { try { res.close(); } catch (Exception ignored) {} }
                 inflight.decrementAndGet();
+                unlockWeb();
                 updateNotification();
             }
         });

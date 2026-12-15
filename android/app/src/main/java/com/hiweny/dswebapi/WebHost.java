@@ -80,6 +80,21 @@ public final class WebHost {
     /** 兜底：整页重载到空白新对话首页。 */
     public static void gotoNewChatHome() { loadUrl(DS_URL); }
     public static void setActivity(Activity a) { sActivity = a; }
+
+    /** DeepSeek 网页是否被系统占用锁定（系统调用网页自动化时锁住，避免和用户手动点击冲突）。 */
+    private static volatile boolean sWebLocked = false;
+    public static boolean isWebLocked() { return sWebLocked; }
+    public static void setWebLocked(final boolean locked) {
+        if (sWebLocked == locked) return;
+        sWebLocked = locked;
+        Util.log(locked ? "DeepSeek 网页已锁定（系统调用中）" : "DeepSeek 网页已解锁");
+        runOnMain(() -> {
+            try {
+                Activity a = sActivity;
+                if (a instanceof ShellActivity) ((ShellActivity) a).applyWebLock(locked);
+            } catch (Throwable ignored) {}
+        });
+    }
     public static void setFileChooser(FileChooserHandler h) { sFileChooser = h; }
 
     public static void runOnMain(Runnable r) {

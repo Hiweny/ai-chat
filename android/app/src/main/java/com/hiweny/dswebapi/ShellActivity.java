@@ -65,6 +65,7 @@ public class ShellActivity extends Activity {
     private int lastTop = -1, lastBottom = -1, lastIme = -1;
     private FrameLayout webContainer;
     private TextView webTip;
+    private FrameLayout webLockOverlay;
     private View controlPanel;
     private int currentTab = TAB_MSG;
 
@@ -128,7 +129,7 @@ public class ShellActivity extends Activity {
                 ChatHost.attachTo(msgPanel);
             }
             if (WebHost.get() != null) {
-                if (currentTab == TAB_WEB) WebHost.attachTo(webContainer);
+                if (currentTab == TAB_WEB) { WebHost.attachTo(webContainer); keepWebLockOnTop(); }
             } else if (tries++ < 20) {
                 handler.postDelayed(this, 300L);
             }
@@ -235,7 +236,7 @@ public class ShellActivity extends Activity {
     protected void onResume() {
         super.onResume();
         sForeground = true;
-        if (currentTab == TAB_WEB) WebHost.attachTo(webContainer);
+        if (currentTab == TAB_WEB) { WebHost.attachTo(webContainer); keepWebLockOnTop(); }
         sWebVisible = (currentTab == TAB_WEB);
         refreshStats();
         pushMetricsToWeb();
@@ -336,6 +337,21 @@ public class ShellActivity extends Activity {
         webTip.setTextColor(theme.textSub());
         webTip.setGravity(Gravity.CENTER);
         webContainer.addView(webTip, new FrameLayout.LayoutParams(-1, -1));
+        // 系统驱动网页时的锁定遮罩：页面变暗 + 线性锁图标，拦截用户点击/滑动
+        webLockOverlay = new FrameLayout(this);
+        webLockOverlay.setBackgroundColor(0x99000000);
+        webLockOverlay.setClickable(true);
+        webLockOverlay.setFocusable(true);
+        webLockOverlay.setOnClickListener(v -> { });
+        android.widget.ImageView lockIcon = new android.widget.ImageView(this);
+        int lockRes = getResources().getIdentifier("ic_lock_line", "drawable", getPackageName());
+        lockIcon.setImageResource(lockRes);
+        int lockSz = Math.round(44 * getResources().getDisplayMetrics().density);
+        FrameLayout.LayoutParams lpIcon = new FrameLayout.LayoutParams(lockSz, lockSz);
+        lpIcon.gravity = Gravity.CENTER;
+        webLockOverlay.addView(lockIcon, lpIcon);
+        webLockOverlay.setVisibility(View.GONE);
+        webContainer.addView(webLockOverlay, new FrameLayout.LayoutParams(-1, -1));
         webPanel.addView(webContainer, new LinearLayout.LayoutParams(-1, -1));
         pageHost.addView(webPanel, new FrameLayout.LayoutParams(-1, -1));
 
@@ -475,6 +491,7 @@ public class ShellActivity extends Activity {
                 if (webTip != null) webTip.setVisibility(View.VISIBLE);
             }
             WebHost.attachTo(webContainer);
+            keepWebLockOnTop();
             pollWebReady();
         }
         if (tab == TAB_CTRL) refreshStats();
@@ -483,6 +500,32 @@ public class ShellActivity extends Activity {
         // 离开消息页时把导航恢复显示，避免回来看到"没有导航"
         if (tab != TAB_MSG) setNavHidden(false);
         pushMetricsToWeb();
+    }
+
+    /** 系统占用网页时上锁：变暗 + 线性锁图标并拦截触摸；解锁后恢复用户可操作。 */
+    public void applyWebLock(final boolean locked) {
+        if (webLockOverlay == null) return;
+        runOnUiThread(() -> {
+            try {
+                if (locked) {
+                    if (webContainer != null) webContainer.bringChildToFront(webLockOverlay);
+                    webLockOverlay.setVisibility(View.VISIBLE);
+                } else {
+                    webLockOverlay.setVisibility(View.GONE);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** WebView 重新挂进容器后，把锁定遮罩重新提到最上面并按当前锁状态显示。 */
+    private void keepWebLockOnTop() {
+        if (webContainer == null || webLockOverlay == null) return;
+        webContainer.post(() -> {
+            try {
+                webContainer.bringChildToFront(webLockOverlay);
+                applyWebLock(WebHost.isWebLocked());
+            } catch (Throwable ignored) {}
+        });
     }
 
     private void pollWebReady() {

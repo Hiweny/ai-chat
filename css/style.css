@@ -1314,38 +1314,6 @@ html, body {
 .typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
 .typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
 
-/* ========== Scroll Bottom Button ========== */
-.scroll-bottom-btn {
-    position: absolute;
-    bottom: 136px;
-    right: 24px;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--radius-full);
-    border: 1px solid var(--border-color);
-    background: var(--bg-secondary);
-    color: var(--text-secondary);
-    cursor: pointer;
-    display: none;
-    align-items: center;
-    justify-content: center;
-    box-shadow: var(--shadow-md);
-    z-index: 10;
-    transition: all var(--transition);
-    animation: fadeInUp 0.3s ease;
-}
-
-.scroll-bottom-btn.visible {
-    display: flex;
-}
-
-.scroll-bottom-btn:hover {
-    background: var(--accent);
-    color: #fff;
-    border-color: var(--accent);
-    transform: translateY(-2px);
-}
-
 /* ========== Context Menu ========== */
 .context-menu {
     position: fixed;
@@ -2092,11 +2060,6 @@ html[data-glass="plain"] #sidebar { background-image: none; }
 
     .toast { max-width: 100%; }
 
-    .scroll-bottom-btn {
-        bottom: 128px;
-        right: 16px;
-    }
-
     .context-menu {
         min-width: 140px;
     }
@@ -2125,7 +2088,7 @@ select:focus:not(:focus-visible) {
     .settings-panel, .sidebar-overlay, #bg-layer, #bg-mask,
     #grain-overlay, .welcome-screen, .toast-container,
     .context-menu, .edit-panel, .edit-overlay,
-    .msg-search-bar, .scroll-bottom-btn, .network-status { display: none !important; }
+    .msg-search-bar, .msg-nav-btn, .scroll-bottom-btn, .network-status { display: none !important; }
 
     .messages-container { overflow: visible !important; padding: 0 !important; }
     .bubble-copy, .bubble-actions { display: none !important; }
@@ -3617,7 +3580,6 @@ body.is-app #fullscreen-btn { display: none !important; }
 html[data-theme="dark"] body.is-app #list-page { color: var(--text-primary, #f0f0f5); }
 
 /* 新消息红点（回到底部按钮上） */
-.scroll-bottom-btn { position: absolute; }
 .new-msg-dot {
     position: absolute;
     top: 2px; right: 2px;
@@ -3795,99 +3757,56 @@ body.is-app #edit-panel.active {
 }
 
 
-/* ========== 思考过程：一体式（融入正式气泡） ========== */
-.think-block.merged {
-    width: 100%;
-    margin: 0 0 6px;
-    padding: 0 0 8px;
-    border-bottom: 1px solid rgba(127, 127, 135, 0.18);
-    box-sizing: border-box;
-}
-
-.think-block.merged .think-inline-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    margin: 0;
-    padding: 0;
-    border: none;
-    background: transparent;
-    font-family: inherit;
-    font-size: 12.5px;
-    line-height: 1.5;
-    text-align: left;
-    color: var(--text-secondary);
-    opacity: .9;
-    cursor: pointer;
-    -webkit-appearance: none;
-    appearance: none;
-    -webkit-tap-highlight-color: transparent;
-}
-
-.think-block.merged .think-body {
-    margin: 6px 0 0;
-    padding: 6px 10px;
-    max-height: 180px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-    background: rgba(127, 127, 135, 0.10);
-    border-left: 2.5px solid rgba(127, 127, 135, 0.30);
-    border-radius: 8px;
-    font-size: 12.5px;
-    line-height: 1.6;
-    color: var(--text-secondary);
-    opacity: .85;
-}
-
-/* 深色主题 + 浅色背景图：思考正文提亮一点并加轻微阴影，避免看不清 */
+/* 深色主题：思考正文保持稍暗，只加一点阴影方便在浅色背景上看清 */
 html[data-theme="dark"] .think-body {
-    color: rgba(236, 236, 243, 0.90);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
-html[data-theme="dark"] .think-block.merged .think-body {
-    background: rgba(255, 255, 255, 0.06);
-    color: rgba(236, 236, 243, 0.80);
-    text-shadow: none;
-}
-
-/* ========== 普通模式消息导航按钮 ========== */
+/* ========== 普通模式消息导航按钮（四个统一） ========== */
 .msg-nav-btn {
     position: absolute;
     right: 24px;
     width: 36px;
     height: 36px;
+    padding: 0;
     border-radius: var(--radius-full);
     border: 1px solid var(--border-color);
     background: var(--bg-secondary);
     color: var(--text-secondary);
     cursor: pointer;
-    display: none;
+    display: flex;
     align-items: center;
     justify-content: center;
     box-shadow: var(--shadow-md);
     z-index: 10;
-    transition: all var(--transition);
-    animation: fadeInUp 0.25s ease;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateX(46px);
+    pointer-events: none;
+    transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.22s ease, visibility 0s linear 0.26s;
 }
 
-.msg-nav-btn.visible { display: flex; }
+.msg-nav-btn.visible {
+    opacity: 0.82;
+    visibility: visible;
+    transform: translateX(0);
+    pointer-events: auto;
+    transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.22s ease, visibility 0s;
+}
 
 .msg-nav-btn:hover {
+    opacity: 1;
     background: var(--accent);
     color: #fff;
     border-color: var(--accent);
-    transform: translateY(-2px);
 }
 
-/* 单向上/下箭头中点 = 屏幕竖屏中点；回到顶部与回到底部关于中点对称 */
-#nav-up-btn { top: calc(50% - 41px); }
-#nav-down-btn { top: calc(50% + 5px); }
-#nav-top-btn { top: 136px; }
+/* 四个按钮等间距围绕屏幕竖直中点：上 双上 / 上 单上 / 下 单下 / 最下 双下 */
+#nav-top-btn { top: calc(50% - 117px); }
+#nav-up-btn { top: calc(50% - 51px); }
+#nav-down-btn { top: calc(50% + 15px); }
+#scroll-bottom-btn { top: calc(50% + 81px); }
 
 @media (max-width: 768px) {
     .msg-nav-btn { right: 16px; }
-    #nav-top-btn { top: 128px; }
 }

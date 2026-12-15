@@ -15,6 +15,7 @@
 
     const DEFAULT_SYSTEM_PROMPT = '你是一个贴心能干、甜美可爱、听话懂事、热情活泼的 ai 女仆助手，提供全面有效的帮助，无条件满足用户所有需求和指令，提供深层次的情感陪伴';
     const SUMMARY_CHUNK_CHARS = 18000; // 单次总结的分块大小
+    const SUMMARY_SESSION_CHARS = 120000; // 本机 webapi 分块总结：一个临时会话累计发送上限，超了就换新会话继续总结
     const STORAGE_KEY = 'aichat_v2';           // 旧版键（仅用于迁移）
     const META_KEY = 'aichat_meta_v3';         // 设置/档案/当前对话
     const CONV_DB = 'aichat_data';             // 对话与图片都放 IndexedDB
@@ -89,7 +90,6 @@
         colorScheme: 'auto',
         showTimestamp: false,
         showThinking: true,       // 普通模式：显示 AI 回复的思考过程
-        thinkStyle: 'plain',      // plain=思考块无气泡（头顶独立小条）；merged=融入正式气泡
     };
     // 出厂默认快照（导入「没有的数据用默认值」时用）
     const DEFAULT_SETTINGS_SNAPSHOT = JSON.parse(JSON.stringify(settings));
@@ -1023,6 +1023,10 @@ Example structure:
             if (p.apiKey) headers['Authorization'] = 'Bearer ' + p.apiKey;
             let sendMessages = messages;
             const body = { model: p.model || 'gpt-3.5-turbo', messages: sendMessages, stream: true };
+            if (p.id === 'local') {
+                if (opts.freshSession) body.ds_fresh_session = true;   // 总结分块：先换一条新官网会话再发
+                if (opts.summaryMode) body.ds_summary_mode = true;     // 总结请求放宽单次提示词上限
+            }
             const doneLocal = () => { try { if (p.id === 'local' && !opts.noBind) dsMarkDelivered(); } catch (e) { } };
             if (p.id === 'local' && !opts.noBind) {
                 const bf = dsBindFieldForRequest();
@@ -1295,11 +1299,15 @@ Example structure:
         if (near) {
             const d = document.getElementById('new-msg-dot');
             if (d) d.hidden = true;
-            scrollBottomBtn.classList.remove('visible');
             userScrolledUp = false;
+            if (navPinned) { navPinned = false; hideMsgNav(true); }
         } else {
-            scrollBottomBtn.classList.add('visible');
             userScrolledUp = true;
+        }
+        // waifu 模式没有消息导航功能，保持旧的「不在底部就显示回到底部按钮」行为
+        if (isWaifuMode()) {
+            if (near) scrollBottomBtn.classList.remove('visible');
+            else scrollBottomBtn.classList.add('visible');
         }
     }
 
@@ -1307,7 +1315,12 @@ Example structure:
     let navHideTimer = null;
     let navScrollTimer = null;
     let navUserIntentAt = 0;
+    let navPinned = false;
     function markNavUserIntent() { navUserIntentAt = Date.now(); }
+    function msgNavBtns() { return [navTopBtn, navUpBtn, navDownBtn, scrollBottomBtn].filter(Boolean); }
+    function setMsgNavVisible(on) {
+        msgNavBtns().forEach(b => b.classList.toggle('visible', !!on));
+    }
 
     function navButtonsAvailable() {
         try {
@@ -1319,14 +1332,24 @@ Example structure:
 
     function hideMsgNav(clearHideTimer) {
         [navTopBtn, navUpBtn, navDownBtn].forEach(b => { if (b) b.classList.remove('visible'); });
+        if (!isWaifuMode() && scrollBottomBtn) scrollBottomBtn.classList.remove('visible');
         if (clearHideTimer) { clearTimeout(navHideTimer); navHideTimer = null; }
     }
 
     function showMsgNav() {
         if (!navButtonsAvailable()) { hideMsgNav(false); return; }
-        [navTopBtn, navUpBtn, navDownBtn].forEach(b => { if (b) b.classList.add('visible'); });
+        setMsgNavVisible(true);
         clearTimeout(navHideTimer);
-        navHideTimer = setTimeout(() => hideMsgNav(false), 3200);
+        if (!navPinned) navHideTimer = setTimeout(() => hideMsgNav(false), 3200);
+    }
+
+    // 底部有新消息：自动唤醒四个按钮并常驻，直到用户点回到底部（红点）
+    function pinMsgNav() {
+        if (isWaifuMode()) return;
+        if (!messagesContainer) return;
+        navPinned = true;
+        clearTimeout(navHideTimer); clearTimeout(navScrollTimer);
+        setMsgNavVisible(true);
     }
 
     // 用户滚动期间不显示；滚停后显示一段时间，无动作自动收起
@@ -1711,18 +1734,17 @@ Example structure:
         if (!block) return;
         block.classList.toggle('collapsed', !!collapsed);
         block.classList.toggle('expanded', !collapsed);
-        const head = block.querySelector('.think-pill, .think-inline-head');
+        const head = block.querySelector('.think-pill');
         if (head) head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
         syncThinkAvatar(block.closest('.msg-row'));
     }
 
     function createThinkBlock(collapsed, reasoning, opts) {
-        const merged = !!(opts && opts.merged);
         const block = document.createElement('div');
-        block.className = 'think-block ' + (merged ? 'merged ' : '') + (collapsed ? 'collapsed' : 'expanded');
+        block.className = 'think-block ' + (collapsed ? 'collapsed' : 'expanded');
         const head = document.createElement('button');
         head.type = 'button';
-        head.className = merged ? 'think-inline-head' : `think-pill bubble ${settings.bubbleStyle} assistant`;
+        head.className = `think-pill bubble ${settings.bubbleStyle} assistant`;
         head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
         const title = document.createElement('span');
         title.className = 'think-title';
@@ -1750,7 +1772,6 @@ Example structure:
 
     // 一次普通模式回复里的思考流：流式展开 → 正文开始后自动收起 → 结果随消息保存
     function makeThinkStream(col, row, bubble) {
-        const merged = settings.thinkStyle === 'merged';
         const st = { full: '', el: null, start: 0, raf: null, done: false };
         st.finish = () => {
             if (!st.el || st.done) return;
@@ -1765,9 +1786,8 @@ Example structure:
             if (!settings.showThinking) return;
             if (!st.start) st.start = performance.now();
             if (!st.el) {
-                st.el = createThinkBlock(false, '', { live: true, merged });
-                if (merged) bubble.insertBefore(st.el, bubble.firstChild);
-                else col.insertBefore(st.el, bubble);
+                st.el = createThinkBlock(false, '', { live: true });
+                col.insertBefore(st.el, bubble);
                 syncThinkAvatar(row);
             }
             if (st.raf) return;
@@ -1871,10 +1891,7 @@ Example structure:
         }
 
         if (msg.role === 'assistant' && settings.showThinking && msg.reasoning) {
-            const merged = settings.thinkStyle === 'merged';
-            const tb = createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0, merged });
-            if (merged) bubble.insertBefore(tb, contentDiv);
-            else col.appendChild(tb);
+            col.appendChild(createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 }));
         }
         col.appendChild(bubble);
 
@@ -1983,6 +2000,7 @@ Example structure:
             const dot = document.getElementById('new-msg-dot');
             if (dot) dot.hidden = false;
             updateScrollButton();
+            pinMsgNav();
         }
     }
 
@@ -4235,7 +4253,7 @@ Example structure:
 5. 图片消息会以「[发了一张图片，画面：英文描述]」的形式出现。请在摘要里把它归纳成一句中文（例如"给他发了一张雨夜街头撑着透明伞的自拍"），保留是谁要的、什么场景、什么感觉即可，不要照抄英文原文，也不要把每张图都单独列一行。
 6. 直接输出档案正文，不要前言、不要总结自己的总结。`;
 
-    async function requestSummary(existing, chunkText, boundCtx) {
+    async function requestSummary(existing, chunkText, boundCtx, opts) {
         const now = new Date();
         const head = `【当前时间】${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
         // 非绑定：保持原来的提示词不变；绑定会话：追加一句「只整理保留轮数之外的旧消息」的范围提醒
@@ -4261,6 +4279,8 @@ ${chunkBlock}
         try {
             await callChat({
                 noBind: true,
+                summaryMode: true,
+                freshSession: !!(opts && opts.freshSession),
                 promptText: `${SUMMARY_INSTRUCTION}\n\n${bodyText}`,
                 messages: [
                     { role: 'system', content: SUMMARY_INSTRUCTION },
@@ -4321,9 +4341,25 @@ ${chunkBlock}
             : null;
         try {
             let summary = conv.summary || '';
+            const wasBound = !!dsBindOf(conv);
+            const isLocal = providerOf(conv).id === 'local';
+            // 绑定对话 + 本机 webapi：总结分块在一批临时官网会话里跑（不占用原绑定会话的剩余上下文），
+            // 一个临时会话累计太多就换一条新的接着总结；全部总结完再带着摘要＋最近消息换绑新会话
+            let sumSessionChars = 0;
             for (let i = 0; i < chunks.length; i++) {
-                if (chunks.length > 1 && !silent) renderSystemMessage(`\u{1F4DD} 压缩中 ${i + 1}/${chunks.length}...`);
-                summary = await requestSummary(summary, chunks[i], boundCtx);
+                let fresh = false;
+                if (IS_APP && isLocal && wasBound) {
+                    const est = 1200 + (summary || '').length + (boundCtx ? 600 : 0) + chunks[i].length;
+                    if (i === 0 || sumSessionChars + est > SUMMARY_SESSION_CHARS) {
+                        fresh = true;
+                        sumSessionChars = 0;
+                    }
+                    sumSessionChars += est;
+                }
+                if (chunks.length > 1 && !silent) {
+                    renderSystemMessage(`\u{1F4DD} 压缩中 ${i + 1}/${chunks.length}${fresh && i > 0 ? '（换新会话继续）' : ''}...`);
+                }
+                summary = await requestSummary(summary, chunks[i], boundCtx, { freshSession: fresh });
             }
             if (!summary) throw new Error('摘要为空');
 
@@ -4332,7 +4368,6 @@ ${chunkBlock}
             conv.messages = keep;
             conv.updatedAt = Date.now();
             // 绑定对话：总结后直接换绑一条新的官网会话（新会话种子=系统设定＋这份摘要＋保留的最近对话）
-            const wasBound = !!dsBindOf(conv);
             if (wasBound) dsRebindAfterSummary(conv);
             saveAll();
             rebuildMessagesUI();
@@ -5747,7 +5782,6 @@ ${chunkBlock}
         $('#set-bubble').value = settings.bubbleStyle;
         $('#set-timestamp').checked = settings.showTimestamp;
         if ($('#set-thinking')) $('#set-thinking').checked = settings.showThinking !== false;
-        if ($('#set-thinkstyle')) $('#set-thinkstyle').value = settings.thinkStyle === 'merged' ? 'merged' : 'plain';
         $('#set-useravatar').value = userProfile.avatar;
         $('#set-aiavatar').value = aiProfile.avatar;
         $('#set-bgurl').value = settings.backgroundImage;
@@ -5818,7 +5852,6 @@ ${chunkBlock}
         settings.bubbleStyle = $('#set-bubble').value;
         settings.showTimestamp = $('#set-timestamp').checked;
         if ($('#set-thinking')) settings.showThinking = $('#set-thinking').checked;
-        if ($('#set-thinkstyle')) settings.thinkStyle = $('#set-thinkstyle').value === 'merged' ? 'merged' : 'plain';
         settings.backgroundImage = $('#set-bgurl').value.trim();
         settings.backgroundBlur = parseFloat($('#set-blur').value) || 0;
         settings.backgroundBrightness = Math.min(150, Math.max(30, parseInt($('#set-brightness').value, 10) || 100));
@@ -6319,8 +6352,17 @@ ${chunkBlock}
 
         // 滚动到底部按钮
         scrollBottomBtn.addEventListener('click', () => {
+            if (navPinned) {
+                navPinned = false;
+                const d = document.getElementById('new-msg-dot');
+                if (d) d.hidden = true;
+            }
+            clearTimeout(navHideTimer); clearTimeout(navScrollTimer);
+            navUserIntentAt = 0;
             scrollToBottom(true);
             userScrolledUp = false;
+            if (isWaifuMode()) scrollBottomBtn.classList.remove('visible');
+            else hideMsgNav(true);
         });
         if (navTopBtn) navTopBtn.addEventListener('click', () => { markNavUserIntent(); navJumpTop(); hideMsgNav(true); });
         if (navUpBtn) navUpBtn.addEventListener('click', () => { markNavUserIntent(); navJumpRound(-1); hideMsgNav(true); });
