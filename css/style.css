@@ -3722,3 +3722,71 @@ body.is-app #edit-panel.active {
     color: var(--text-secondary);
 }
 .bubble-content sup a { text-decoration: none; }
+
+/* ========== 思考过程块（普通模式） ========== */
+.think-block {
+    width: 100%;
+    max-width: 100%;
+    margin: 0 0 6px;
+    box-sizing: border-box;
+}
+
+/* 收起/展开时的顶部条：沿用当前气泡主题，但比正式气泡窄一点、轻一点 */
+.think-pill.bubble.assistant {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    max-width: 60%;
+    margin: 0;
+    padding: 5px 12px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    border-radius: 15px;
+    cursor: pointer;
+    user-select: none;
+    text-align: left;
+    font-family: inherit;
+    -webkit-appearance: none;
+    appearance: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.think-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.think-caret {
+    flex-shrink: 0;
+    font-size: 10px;
+    opacity: .7;
+    transition: transform 0.18s ease;
+}
+
+.think-block.expanded .think-caret { transform: rotate(180deg); }
+
+/* 展开后的正文：没有气泡，左侧一条竖条，固定高度、内部滚动 */
+.think-body {
+    display: none;
+    margin: 6px 2px 2px 4px;
+    padding: 2px 0 2px 12px;
+    border-left: 2.5px solid rgba(127, 127, 135, 0.36);
+    border-radius: 3px;
+    max-height: 220px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--text-secondary);
+}
+
+.think-block.expanded .think-body { display: block; }
+
+.think-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}

@@ -482,6 +482,7 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('剥离 【助手】：前缀', T.stripSpeakerLead('【助手】：你好') === '你好');
     ok('正常内容不动', T.stripSpeakerLead('我觉得 AI 很厉害') === '我觉得 AI 很厉害');
     ok('freshSettings 返回独立默认对象', T.freshSettings().colorScheme === 'auto' && T.freshSettings() !== T.freshSettings());
+    ok('思考过程开关默认开启', T.freshSettings().showThinking === true);
 }
 
 console.log('\n============ 结果 ============');

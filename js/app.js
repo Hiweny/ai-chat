@@ -88,6 +88,7 @@
         prompts: {},
         colorScheme: 'auto',
         showTimestamp: false,
+        showThinking: true,       // 普通模式：显示 AI 回复的思考过程
     };
     // 出厂默认快照（导入「没有的数据用默认值」时用）
     const DEFAULT_SETTINGS_SNAPSHOT = JSON.parse(JSON.stringify(settings));
@@ -939,6 +940,9 @@ Example structure:
         for (let i = 0; i < 3; i++) {
             let produced = false;
             const wrapped = { ...opts, onDelta: (d) => { if (d && d.length) produced = true; opts.onDelta(d); } };
+            if (typeof opts.onReasoning === 'function') {
+                wrapped.onReasoning = (r) => { if (r && r.length) produced = true; opts.onReasoning(r); };
+            }
             try {
                 return await callChat(wrapped);
             } catch (e) {
@@ -1002,7 +1006,12 @@ Example structure:
         const { promptText, messages, onDelta, signal, tools, onActivity } = opts;
         const tick = () => { try { if (typeof onActivity === 'function') onActivity(); } catch (e) { } };
         const p = currentProvider();
-        const out = { text: '', toolCalls: [] };
+        const out = { text: '', reasoning: '', toolCalls: [] };
+        const emitReasoning = (r) => {
+            if (!r) return;
+            out.reasoning += r;
+            try { if (typeof opts.onReasoning === 'function') opts.onReasoning(r); } catch (e) { }
+        };
 
         if (p.type === 'openai') {
             const url = p.baseUrl.replace(/\/+$/, '') + '/chat/completions';
@@ -1055,6 +1064,8 @@ Example structure:
                 const j = await resp.json();
                 const c0 = (j.choices && j.choices[0]) || {};
                 const msg = c0.message || {};
+                const rtxt = (msg && (msg.reasoning_content || msg.reasoning)) || '';
+                if (rtxt) emitReasoning(rtxt);
                 const txt = msg.content || c0.text || '';
                 if (txt) { out.text += txt; onDelta(txt); }
                 if (Array.isArray(msg.tool_calls)) {
@@ -1090,6 +1101,10 @@ Example structure:
                         const j = JSON.parse(data);
                         const c0 = (j.choices && j.choices[0]) || {};
                         const d = c0.delta || {};
+                        const rc = (typeof d.reasoning_content === 'string' && d.reasoning_content)
+                            || (typeof d.reasoning === 'string' && d.reasoning)
+                            || (typeof d.thinking === 'string' && d.thinking) || '';
+                        if (rc) emitReasoning(rc);
                         if (d.content) { out.text += d.content; onDelta(d.content); }
                         if (Array.isArray(d.tool_calls)) d.tool_calls.forEach(tc => mergeToolCall(acc, tc));
                     } catch (e) { /* 分片不完整，忽略 */ }
@@ -1606,6 +1621,111 @@ Example structure:
         if (el && el.classList && el.classList.contains('pop-in')) el.classList.remove('pop-in');
     }, true);
 
+    // ========== 思考过程块 ==========
+    function thinkTitleText(ms) {
+        if (ms && ms > 0) {
+            const sec = Math.max(1, Math.round(ms / 1000));
+            return '已深度思考（用时 ' + sec + ' 秒）';
+        }
+        return '已深度思考';
+    }
+
+    // 头像跟着「思考块顶 → 正式气泡顶」的中点走（让开思考块后气泡整体下移一点）
+    function syncThinkAvatar(row) {
+        if (!row) return;
+        const avatar = row.querySelector('.avatar');
+        if (!avatar) return;
+        const think = row.querySelector('.think-block');
+        const bubble = row.querySelector('.bubble-col > .bubble');
+        if (!think || !bubble || !think.offsetHeight) { avatar.style.marginTop = ''; return; }
+        const mid = (think.offsetTop + bubble.offsetTop) / 2;
+        const h = avatar.offsetHeight || 36;
+        avatar.style.marginTop = Math.max(0, Math.round(mid - h / 2)) + 'px';
+    }
+
+    function setThinkCollapsed(block, collapsed) {
+        if (!block) return;
+        block.classList.toggle('collapsed', !!collapsed);
+        block.classList.toggle('expanded', !collapsed);
+        const head = block.querySelector('.think-pill');
+        if (head) head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        syncThinkAvatar(block.closest('.msg-row'));
+    }
+
+    function createThinkBlock(collapsed, reasoning, opts) {
+        const block = document.createElement('div');
+        block.className = 'think-block ' + (collapsed ? 'collapsed' : 'expanded');
+        const head = document.createElement('button');
+        head.type = 'button';
+        head.className = `think-pill bubble ${settings.bubbleStyle} assistant`;
+        head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        const title = document.createElement('span');
+        title.className = 'think-title';
+        title.textContent = (opts && opts.live) ? '正在思考…' : thinkTitleText(opts && opts.ms);
+        const caret = document.createElement('span');
+        caret.className = 'think-caret';
+        caret.textContent = '▾';
+        head.appendChild(title);
+        head.appendChild(caret);
+        const body = document.createElement('div');
+        body.className = 'think-body';
+        const text = document.createElement('div');
+        text.className = 'think-text';
+        text.textContent = reasoning || '';
+        body.appendChild(text);
+        block.appendChild(head);
+        block.appendChild(body);
+        head.addEventListener('click', (e) => {
+            e.stopPropagation();
+            block.dataset.manual = '1';
+            setThinkCollapsed(block, block.classList.contains('expanded'));
+        });
+        return block;
+    }
+
+    // 一次普通模式回复里的思考流：流式展开 → 正文开始后自动收起 → 结果随消息保存
+    function makeThinkStream(col, row, bubble) {
+        const st = { full: '', el: null, start: 0, raf: null, done: false };
+        st.finish = () => {
+            if (!st.el || st.done) return;
+            st.done = true;
+            const title = st.el.querySelector('.think-title');
+            if (title) title.textContent = thinkTitleText(st.start ? (performance.now() - st.start) : 0);
+            if (st.el.dataset.manual !== '1') setThinkCollapsed(st.el, true);
+        };
+        st.onReasoning = (r) => {
+            if (!r) return;
+            st.full += r;
+            if (!settings.showThinking) return;
+            if (!st.start) st.start = performance.now();
+            if (!st.el) {
+                st.el = createThinkBlock(false, '', { live: true });
+                col.insertBefore(st.el, bubble);
+                syncThinkAvatar(row);
+            }
+            if (st.raf) return;
+            st.raf = requestAnimationFrame(() => {
+                st.raf = null;
+                if (!st.el) return;
+                const txt = st.el.querySelector('.think-text');
+                if (txt) txt.textContent = st.full;
+                const body = st.el.querySelector('.think-body');
+                if (body) body.scrollTop = body.scrollHeight;
+                syncThinkAvatar(row);
+            });
+        };
+        st.onContent = () => { if (st.el && !st.done) st.finish(); };
+        st.cleanup = () => { if (st.raf) { cancelAnimationFrame(st.raf); st.raf = null; } };
+        st.attach = (msg) => {
+            const rt = (st.full || '').trim();
+            if (!rt) return msg;
+            msg.reasoning = rt;
+            if (st.start) msg.reasoningMs = Math.max(1, Math.round(performance.now() - st.start));
+            return msg;
+        };
+        return st;
+    }
+
     // ========== 渲染消息 ==========
     function renderMessage(msg, animate = true, skipScroll = false) {
         hideWelcome();
@@ -1683,6 +1803,9 @@ Example structure:
             bubble.appendChild(copyBtn);
         }
 
+        if (msg.role === 'assistant' && settings.showThinking && msg.reasoning) {
+            col.appendChild(createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 }));
+        }
         col.appendChild(bubble);
 
         // 用户发的图片：缩小挂在气泡下方，不塞进气泡里
@@ -1729,6 +1852,10 @@ Example structure:
 
         messagesContainer.appendChild(row);
         observeGlass(row);
+        if (row.querySelector('.think-block')) {
+            syncThinkAvatar(row);
+            requestAnimationFrame(() => syncThinkAvatar(row));
+        }
         if (!skipScroll) scrollToBottom();
         if (msg.role === 'assistant' && animate) markIncoming(turnConvId || activeConvId, msg);
     }
@@ -2270,7 +2397,7 @@ Example structure:
             aiContent.innerHTML = renderMarkdown(cleaned);
             // 边输出边装饰：代码块头部、多图横排要立刻跟上，不能等生成结束
             try { decorateCodeBlocks(aiContent); decorateMarkdownImages(aiContent); } catch (e) { }
-            scrollToBottom();
+            // 普通模式长回复：正文继续往下长，窗口滚动完全交给用户手势，不再自动拉到底
             rafPending = false;
         });
     }
@@ -2325,9 +2452,13 @@ Example structure:
         aiContent.className = 'bubble-content';
         aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
         aiBubble.appendChild(aiContent);
-        aiRow.appendChild(aiBubble);
+        const aiCol = document.createElement('div');
+        aiCol.className = 'bubble-col';
+        aiCol.appendChild(aiBubble);
+        aiRow.appendChild(aiCol);
         messagesContainer.appendChild(aiRow);
         scrollToBottom(true);
+        const think = makeThinkStream(aiCol, aiRow, aiBubble);
 
         isGenerating = true;
         updateInputState();
@@ -2358,8 +2489,10 @@ Example structure:
                 signal: abortController.signal,
                 onActivity: bumpTimeout,
                 tools: useNativeTools ? [WEB_SEARCH_TOOL] : null,
+                onReasoning: think.onReasoning,
                 onDelta: (d) => {
                     try{bumpTimeout();}catch(e){}
+                    think.onContent();
                     fullText += d;
                     const visible = stripGenimgStreaming(stripSearchCall(fullText));
                     if (!visible && /@@search@@/.test(fullText)) {
@@ -2407,7 +2540,8 @@ Example structure:
                         signal: abortController.signal,
                         onActivity: bumpTimeout,
                         tools: null,
-                        onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
+                        onReasoning: think.onReasoning,
+                        onDelta: (d) => { try{bumpTimeout();}catch(e){} think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                     });
                 }
             }
@@ -2433,7 +2567,8 @@ Example structure:
                             messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
                             signal: abortController.signal,
                             onActivity: bumpTimeout,
-                            onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
+                            onReasoning: think.onReasoning,
+                            onDelta: (d) => { try{bumpTimeout();}catch(e){} think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                         });
                     } catch (e) {
                         console.error('联网搜索失败', e);
@@ -2453,7 +2588,8 @@ Example structure:
             if (final) {
                 aiContent.innerHTML = renderMarkdown(final);
                 highlightCode(aiContent);
-                pushToTurnConv({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
+                think.finish();
+                pushToTurnConv(think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() }));
             } else {
                 aiRow.remove();
             }
@@ -2469,7 +2605,8 @@ Example structure:
                 if (stopped) {
                     aiContent.innerHTML = renderMarkdown(stopped) + ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
                     try { highlightCode(aiContent); } catch (e) { }
-                    pushToTurnConv({ role: 'assistant', content: stopped, timestamp: Date.now(), id: uid() });
+                    think.finish();
+                    pushToTurnConv(think.attach({ role: 'assistant', content: stopped, timestamp: Date.now(), id: uid() }));
                 } else {
                     aiContent.innerHTML = '\u23f1 请求超时或已停止';
                 }
@@ -2478,6 +2615,7 @@ Example structure:
                 console.error('重新生成失败:', err);
             }
         } finally {
+            try { think.finish(); think.cleanup(); } catch (e) { }
             isGenerating = false;
             updateInputState();
             abortController = null;
@@ -2677,9 +2815,13 @@ Example structure:
         aiContent.className = 'bubble-content';
         aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
         aiBubble.appendChild(aiContent);
-        aiRow.appendChild(aiBubble);
+        const aiCol = document.createElement('div');
+        aiCol.className = 'bubble-col';
+        aiCol.appendChild(aiBubble);
+        aiRow.appendChild(aiCol);
         messagesContainer.appendChild(aiRow);
         scrollToBottom(true);
+        const think = makeThinkStream(aiCol, aiRow, aiBubble);
 
         isGenerating = true;
         updateInputState();
@@ -2710,8 +2852,10 @@ Example structure:
                 signal: abortController.signal,
                 onActivity: bumpTimeout,
                 tools: useNativeTools ? [WEB_SEARCH_TOOL] : null,
+                onReasoning: think.onReasoning,
                 onDelta: (d) => {
                     try{bumpTimeout();}catch(e){}
+                    think.onContent();
                     fullText += d;
                     const visible = stripGenimgStreaming(stripSearchCall(fullText));
                     if (!visible && /@@search@@/.test(fullText)) {
@@ -2759,7 +2903,8 @@ Example structure:
                         signal: abortController.signal,
                         onActivity: bumpTimeout,
                         tools: null,
-                        onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
+                        onReasoning: think.onReasoning,
+                        onDelta: (d) => { try{bumpTimeout();}catch(e){} think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                     });
                 }
             }
@@ -2785,7 +2930,8 @@ Example structure:
                             messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
                             signal: abortController.signal,
                             onActivity: bumpTimeout,
-                            onDelta: (d) => { try{bumpTimeout();}catch(e){} fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
+                            onReasoning: think.onReasoning,
+                            onDelta: (d) => { try{bumpTimeout();}catch(e){} think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
                         });
                     } catch (e) {
                         console.error('联网搜索失败', e);
@@ -2805,7 +2951,8 @@ Example structure:
             if (final) {
                 aiContent.innerHTML = renderMarkdown(final);
                 highlightCode(aiContent);
-                pushToTurnConv({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
+                think.finish();
+                pushToTurnConv(think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() }));
             } else {
                 aiRow.remove();
             }
@@ -2821,7 +2968,8 @@ Example structure:
                 if (stopped) {
                     aiContent.innerHTML = renderMarkdown(stopped) + ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
                     try { highlightCode(aiContent); } catch (e) { }
-                    pushToTurnConv({ role: 'assistant', content: stopped, timestamp: Date.now(), id: uid() });
+                    think.finish();
+                    pushToTurnConv(think.attach({ role: 'assistant', content: stopped, timestamp: Date.now(), id: uid() }));
                 } else {
                     aiContent.innerHTML = '\u23f1 请求超时或已停止';
                 }
@@ -2839,6 +2987,7 @@ Example structure:
                 console.error('发送消息失败:', err);
             }
         } finally {
+            try { think.finish(); think.cleanup(); } catch (e) { }
             isGenerating = false;
             updateInputState();
             abortController = null;
@@ -5527,6 +5676,7 @@ ${chunkBlock}
         $('#set-theme').value = settings.colorScheme;
         $('#set-bubble').value = settings.bubbleStyle;
         $('#set-timestamp').checked = settings.showTimestamp;
+        if ($('#set-thinking')) $('#set-thinking').checked = settings.showThinking !== false;
         $('#set-useravatar').value = userProfile.avatar;
         $('#set-aiavatar').value = aiProfile.avatar;
         $('#set-bgurl').value = settings.backgroundImage;
@@ -5596,6 +5746,7 @@ ${chunkBlock}
         settings.colorScheme = $('#set-theme').value;
         settings.bubbleStyle = $('#set-bubble').value;
         settings.showTimestamp = $('#set-timestamp').checked;
+        if ($('#set-thinking')) settings.showThinking = $('#set-thinking').checked;
         settings.backgroundImage = $('#set-bgurl').value.trim();
         settings.backgroundBlur = parseFloat($('#set-blur').value) || 0;
         settings.backgroundBrightness = Math.min(150, Math.max(30, parseInt($('#set-brightness').value, 10) || 100));
