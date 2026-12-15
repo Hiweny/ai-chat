@@ -1717,9 +1717,9 @@ Example structure:
     function thinkTitleText(ms) {
         if (ms && ms > 0) {
             const sec = Math.max(1, Math.round(ms / 1000));
-            return '已深度思考（用时 ' + sec + ' 秒）';
+            return '已思考' + sec + '秒';
         }
-        return '已深度思考';
+        return '已思考';
     }
 
     // 头像始终与思考块头部（无思考块时与正式气泡）顶部对齐：
@@ -4530,7 +4530,7 @@ ${chunkBlock}
         const c = conv || currentConv();
         const b = dsBindOf(c);
         if (!b) return false;
-        c.dsBind = { sid: '', since: b.since || Date.now(), boundAt: 0 };
+        c.dsBind = { sid: '', since: b.since || Date.now(), boundAt: 0, prevSid: String(b.sid || b.prevSid || '') };
         (c.messages || []).forEach(m => { try { delete m.dsSid; } catch (e) { } });
         try { c.dsNotes = []; } catch (e) { }
         try { saveAll(); } catch (e) { }
@@ -4636,8 +4636,10 @@ ${chunkBlock}
             const b = dsBindOf(c);
             if (!b || b.sid) return;
             const st = dsNativeState();
-            if (st && st.sid) {
+            // 正在等着换绑到新官网会话时，原生状态里可能还残留旧 sid：必须跳过，直到真正出现新 sid
+            if (st && st.sid && String(st.sid) !== String(b.prevSid || '')) {
                 b.sid = String(st.sid);
+                delete b.prevSid;
                 b.boundAt = b.boundAt || Date.now();
                 delete b.dirty;
                 (c.messages || []).forEach(m => { try { m.dsSid = b.sid; } catch (e) { } });
@@ -4676,7 +4678,8 @@ ${chunkBlock}
                 try { await compactConversation({ manual: false, silent: false, noBind: true }); } catch (e) { }
             }
         }
-        conv.dsBind = { sid: '', since: Date.now(), boundAt: 0 };
+        const _stEnable = dsNativeState() || {};
+        conv.dsBind = { sid: '', since: Date.now(), boundAt: 0, prevSid: String(_stEnable.sid || '') };
         (conv.messages || []).forEach(m => { try { delete m.dsSid; } catch (e) { } });
         try { conv.dsNotes = []; } catch (e) { }
         saveAll();
@@ -4932,7 +4935,8 @@ ${chunkBlock}
             conv.compressedCount = 0;
             if (oldBind) {
                 // 清空 = 没有长历史了：保留绑定，直接换绑新的官网会话（pending，下一条消息只带系统设定）
-                conv.dsBind = { sid: '', since: oldBind.since || Date.now(), boundAt: 0 };
+                // prevSid 记住旧 sid：在原生真正切到新会话之前，不许把旧 sid 同步回这个 pending 对话
+                conv.dsBind = { sid: '', since: oldBind.since || Date.now(), boundAt: 0, prevSid: String(oldBind.sid || oldBind.prevSid || '') };
                 dsNativeSwitch('', conv);
                 syncBindModePref(conv);
             } else if (providerOf(conv).id === 'local') {
