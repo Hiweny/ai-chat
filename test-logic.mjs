@@ -106,8 +106,8 @@ const p1 = T.buildPrompt('U2');
 ok('prompt 含隐性时间', p1.includes('【当前时间】') && /\d{4}年\d{1,2}月\d{1,2}日/.test(p1));
 ok('时间提示不挂在嘴边', p1.includes('不要主动报时间'));
 ok('时间块包含判断说明', p1.includes('自然用上') || p1.includes('知道'));
-ok('时间块在消息之前', p1.indexOf('【当前时间】') < p1.indexOf('— 对方说 —\nU1'));
-ok('prompt 不再出现 [用户]/[AI] 方括号标签', !p1.includes('[用户]：') && !p1.includes('[AI]：'));
+ok('时间块在消息之前', p1.indexOf('【当前时间】') < p1.indexOf('[用户]：U1'));
+ok('prompt 只有【对话历史】标签、无冗长「标明说话人」说明', p1.includes('【对话历史】') && !p1.includes('标明说话人'));
 
 // 系统提示词
 T.settings.systemPrompt = '全局角色：猫娘';
@@ -156,7 +156,7 @@ T.settings.recentRounds = 10;
 T.setActive(cid);
 
 // 重复消息
-const cnt = (T.buildPrompt('U2').match(/— 对方刚刚发来 —\nU2/g) || []).length;
+const cnt = (T.buildPrompt('U2').match(/\[用户\]：U2/g) || []).length;
 ok('本轮用户消息不重复', cnt === 1, `count=${cnt}`);
 
 // 生图开关（没填 Key 时应自动失效）
@@ -219,8 +219,8 @@ ok('普通对话不注入该协议', !T.buildPrompt('U2').includes('像真人一
 // OpenAI messages
 const msgs = T.buildMessages('U2');
 ok('messages 首条为 system', msgs[0].role === 'system');
-ok('messages 末条为 user 且不带说话人前缀', msgs[msgs.length - 1].role === 'user' && msgs[msgs.length - 1].content === 'U2');
-ok('messages 不再附加【历史消息写法】段', !String(msgs[0].content).includes('历史消息写法'));
+ok('messages 末条为 user 且内容正确', msgs[msgs.length - 1].role === 'user' && msgs[msgs.length - 1].content === '[用户]：U2');
+ok('messages 不再附加【历史消息写法】段（只剩一处说明）', !String(msgs[0].content).includes('历史消息写法'));
 ok('messages 历史条数正确', msgs.length === 4, `len=${msgs.length}`);
 
 // genimg 解析
@@ -290,8 +290,8 @@ ok('识图剥离思考前缀', T.stripThinkingText('思考过程：先看主体�
 
 // 提示词结构分段
 const pStruct = T.buildPrompt('你好');
-ok('prompt 有【本轮】段', pStruct.includes('【本轮】\n— 对方刚刚发来 —\n你好'), JSON.stringify(pStruct.slice(-80)));
-ok('headBlocks 含「回复格式」禁说话人前缀规则', pStruct.includes('不要以「用户：」「AI：」「助手：」'));
+ok('prompt 有【本轮】段', pStruct.includes('【本轮】\n[用户]：你好'), JSON.stringify(pStruct.slice(-80)));
+ok('headBlocks 含「回复格式」禁说话人前缀规则', pStruct.includes('不要以「用户：」「AI：」'));
 ok('prompt 不再有旧版格式说明段', !pStruct.includes('【格式说明】'));
 ok('带图本轮提示"刚刚发来"', T.buildPrompt('看图', undefined, { hasImages: true }).includes('刚刚'));
 
@@ -467,14 +467,13 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
         { role: 'user', content: '本轮' }
     ] };
     ok('补回列表只含缺失的两条历史，不含本轮用户消息', T.dsBackfillMsgs(mixed).length === 2 && T.dsBackfillMsgs(mixed)[0].content === 'c' && T.dsBackfillMsgs(mixed)[1].content === 'd');
-    ok('补回文本包含分隔标记与缺失历史', /【补回历史】/.test(T.dsBackfillTextFor(mixed)) && /— 你之前的回复 —\nd/.test(T.dsBackfillTextFor(mixed)));
+    ok('补回文本包含分隔标记与缺失历史', /【补回历史】/.test(T.dsBackfillTextFor(mixed)) && /\[AI\]：d/.test(T.dsBackfillTextFor(mixed)));
     ok('全部已标记：无需补回', T.dsBackfillMsgs(tagged).length === 0 && T.dsBackfillTextFor(tagged) === '');
-    ok('补回文本不含方括号说话人标签', !/\[AI\]：|\[用户\]：/.test(T.dsBackfillTextFor(mixed)));
     // 编辑/重新生成/删除：不改绑，改记修订说明
     const cnote = { id: 'note1', dsBind: { sid: 's1' }, messages: [{ role: 'user', content: 'x', dsSid: 's1' }] };
     T.addDsEditNote(cnote, '用户删除了一条历史消息');
     ok('修订说明记录在对话上', Array.isArray(cnote.dsNotes) && cnote.dsNotes.length === 1);
-    ok('修订说明文本带【历史修订说明】并含内容', /【历史修订说明】/.test(T.dsNotesTextFor(cnote)) && T.dsNotesTextFor(cnote).includes('用户删除了一条历史消息'));
+    ok('修订说明压缩成一句话并含内容', /（补充：用户刚才改过上面的对话记录——/.test(T.dsNotesTextFor(cnote)) && T.dsNotesTextFor(cnote).includes('用户删除了一条历史消息'));
     for (let i = 0; i < 8; i++) T.addDsEditNote(cnote, 'note' + i);
     ok('修订说明最多保留最近 5 条', cnote.dsNotes.length === 5);
     ok('未绑定对话不记录修订说明', (() => { const c2 = { messages: [] }; T.addDsEditNote(c2, 'x'); return !c2.dsNotes; })());

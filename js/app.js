@@ -863,7 +863,7 @@ Example structure:
         if (caps.textSearch) parts.push(getPrompt('search'));
         if (caps.idle) parts.push(getPrompt(o.idleReason === 'long' ? 'longIdle' : 'idle'));
         if (!caps.idle) {
-            parts.push('【回复格式】直接输出你要说的话本身：不要以「用户：」「AI：」「助手：」「对方：」等说话人标签开头，也不要复述或转写上面的对话记录。');
+            parts.push('【回复格式】直接输出你要说的话本身，不要以「用户：」「AI：」这类说话人标签开头，也不要复述上面的对话记录。');
             const ib = interruptBlock();
             if (ib) parts.push(ib);
         }
@@ -891,15 +891,15 @@ Example structure:
         const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
         const parts = [headBlocks({ ...o, gapMs })];
         if (hist.length) {
-            parts.push('【对话记录】下面按时间顺序列出已有对话（仅供了解上下文）：\n\n'
-                + hist.map(m => (m.role === 'user' ? '— 对方说 —\n' : '— 你之前的回复 —\n') + msgText(m)).join('\n\n'));
+            parts.push('【对话历史】\n\n'
+                + hist.map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n'));
         }
         if (userMsg) {
             const turn = [];
             if (o.hasImages) turn.push('（下面这条是对方【刚刚】发来的图片描述，请优先针对它回应；历史里更早的图片描述与它无关，不要混用）');
-            turn.push('— 对方刚刚发来 —\n' + userMsg);
+            turn.push(`[用户]：${userMsg}`);
             if (extra) turn.push(extra);
-            parts.push('【本轮】\n' + turn.join('\n\n') + '\n\n请直接给出回复正文（不要带任何说话人前缀）：');
+            parts.push('【本轮】\n' + turn.join('\n'));
         }
         return parts.join('\n\n');
     }
@@ -912,10 +912,11 @@ Example structure:
         const sys = headBlocks({ ...(opts || {}), gapMs });
         const arr = [{ role: 'system', content: sys }];
         for (const m of hist) {
-            arr.push({ role: m.role === 'user' ? 'user' : 'assistant', content: msgText(m) });
+            const isUser = m.role === 'user';
+            arr.push({ role: isUser ? 'user' : 'assistant', content: (isUser ? '[用户]：' : '[AI]：') + msgText(m) });
         }
         if (userMsg) {
-            const txt = extra ? userMsg + '\n\n' + extra : userMsg;
+            const txt = '[用户]：' + (extra ? userMsg + '\n\n' + extra : userMsg);
             const imgs = (opts && opts.directImages) || null;
             if (imgs && imgs.length) {
                 const content = [{ type: 'text', text: txt }];
@@ -1021,7 +1022,10 @@ Example structure:
                         for (let i = sendMessages.length - 1; i >= 0; i--) {
                             const m = sendMessages[i];
                             if (m && m.role === 'user' && typeof m.content === 'string') {
-                                sendMessages[i] = { ...m, content: bfTxt + m.content };
+                                // 说明放在消息身份标签之后、正文之前，避免把 [用户]： 标签拆散
+                                const lm = m.content.match(/^\s*\[(?:用户|AI)\]\s*[:：]\s*/);
+                                const joined = lm ? (lm[0] + bfTxt + m.content.slice(lm[0].length)) : (bfTxt + m.content);
+                                sendMessages[i] = { ...m, content: joined };
                                 break;
                             }
                         }
@@ -2284,7 +2288,7 @@ Example structure:
         }
 
         // 重新生成不改绑：记一条修订说明，随下一轮增量告诉模型以最新回复为准
-        addDsEditNote(currentConv(), '用户重新生成了上一条 AI 回复：本对话里最新那条回复才是有效的，更早那条已作废。');
+        addDsEditNote(currentConv(), '重新生成了上一条回复');
         // 移除这条AI消息
         msgs.splice(idx, 1);
 
@@ -2421,7 +2425,7 @@ Example structure:
                         const secondPrompt = prompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制，必要时标注来源编号：\n'
-                            + evidence + '\n\n请直接给出最终回复正文（不要带任何说话人前缀）：';
+                            + evidence + '\n\n[AI]：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -2773,7 +2777,7 @@ Example structure:
                         const secondPrompt = prompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制，必要时标注来源编号：\n'
-                            + evidence + '\n\n请直接给出最终回复正文（不要带任何说话人前缀）：';
+                            + evidence + '\n\n[AI]：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -3224,7 +3228,7 @@ Example structure:
         const gapMs = lastUser ? Math.max(0, Date.now() - (lastUser.timestamp || Date.now())) : 0;
         const gapTxt = gapMs < 60000 ? Math.round(gapMs / 1000) + ' 秒' : Math.round(gapMs / 60000) + ' 分钟';
         const hist = (conv.messages || [])
-            .map(m => (m.role === 'user' ? '— 对方说 —\n' : '— 你之前的回复 —\n') + msgText(m)).join('\n\n');
+            .map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
 
         const system = buildIdleSystem(gapMs, reason);
         const tail = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。`
@@ -3242,7 +3246,7 @@ Example structure:
             text = (r && r.text) || '';
         } else {
             await callChat({
-                promptText: system + '\n\n' + tail + '\n\n请直接输出你要说的话：',
+                promptText: system + '\n\n' + tail + '\n\n[AI]：',
                 onDelta: (d) => { text += d; },
                 signal: null,
             });
@@ -3660,7 +3664,7 @@ Example structure:
                         const secondPrompt = basePrompt
                             + (firstClean ? '\n' + firstClean + '\n' : '\n')
                             + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n'
-                            + evidence + '\n\n请直接给出最终回复正文（不要带任何说话人前缀）：';
+                            + evidence + '\n\n[AI]：';
                         fullText = '';
                         await callChatRetry({
                             promptText: fitPrompt(secondPrompt),
@@ -3776,7 +3780,7 @@ Example structure:
         // 编辑重发不改绑：记一条修订说明（含改后的内容），随下一轮增量同步给模型
         {
             const snip = newContent.length > 200 ? newContent.slice(0, 200) + '…' : newContent;
-            addDsEditNote(currentConv(), '用户编辑了历史里的一条消息，改后的内容是：「' + snip + '」，它后面原本的回复已作废。');
+            addDsEditNote(currentConv(), '把一条消息改成了「' + snip + '」');
         }
         // 更新消息内容
         contextMenuTarget.content = newContent;
@@ -3931,7 +3935,7 @@ Example structure:
                     {
                         const delText = msgText(contextMenuTarget || msg || {});
                         const snip = delText.length > 120 ? delText.slice(0, 120) + '…' : delText;
-                        addDsEditNote(currentConv(), '用户删除了一条历史消息（原内容摘要：' + snip + '），请不要在后续回复里再引用它。');
+                        addDsEditNote(currentConv(), '删除了消息「' + snip + '」');
                     }
                     saveAll();
                     rebuildMessagesUI();
@@ -4178,9 +4182,9 @@ ${chunkText}
             const c = conv || currentConv();
             const notes = (c && Array.isArray(c.dsNotes)) ? c.dsNotes : [];
             if (!notes.length) return '';
-            return '【历史修订说明】本对话的记录刚被用户改动过，官网会话里的旧记录已过时，请一律以本对话最新记录为准：\n'
-                + notes.map(n => '- ' + String(n.text || '')).join('\n')
-                + '\n（这只是同步说明，不需要逐条回应。）\n\n';
+            const items = notes.map(n => String(n.text || '')).filter(Boolean);
+            if (!items.length) return '';
+            return '（补充：用户刚才改过上面的对话记录——' + items.join('；') + '。以当前对话记录为准）\n\n';
         } catch (e) { return ''; }
     }
     /** 找出还没进过这条官网会话的消息（按时间顺序；排除正在发送的最后一条用户消息） */
@@ -4206,8 +4210,8 @@ ${chunkText}
             if (!c) return '';
             const missed = dsBackfillMsgs(c);
             if (!missed.length) return '';
-            const body = missed.map(m => (m.role === 'user' ? '— 对方说 —\n' : '— 你之前的回复 —\n') + msgText(m)).join('\n\n');
-            return '【补回历史】以下消息是在其它接口继续时新增的，属于同一段对话，请把它们当作已有上下文（不要复述、不要逐条回应），直接接在本轮用户消息后面回答：\n'
+            const body = missed.map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
+            return '【补回历史】以下消息是刚才在其它接口继续时新增的，请当作同一段对话的已有上下文（不要复述）：\n'
                 + body + '\n【补回历史结束】\n\n';
         } catch (e) { return ''; }
     }
@@ -5367,7 +5371,7 @@ ${chunkText}
                 hint.style.display = '';
                 hint.innerHTML = '当前对话已绑定 DeepSeek 官网会话' + (bind.sid ? '（' + String(bind.sid).slice(0, 8) + '）' : '（待建立）')
                     + '：上下文按官网会话官方用量统计；提醒阈值锁定 ' + DS_BIND_LIMIT_PCT + '%（达到后自动总结并换绑新官网会话）；'
-                    + '上限/阈值这里显示的是官网口径（tokens）。清空对话会换绑新官网会话；切到别的接口时绑定休眠，切回继续。';
+                    + '上限/阈值这里显示的是官网口径（tokens）。清空对话会换绑新官网会话；切到别的接口时绑定休眠，切回后新增消息补进原会话；编辑/重新生成/删除消息不改绑，只在下一轮附一句修订说明。';
             }
             updateContextUsage();
             return;
@@ -5816,7 +5820,7 @@ ${chunkText}
                     if (!c || !c.id) continue;
                     if (!IS_APP) {
                         // 网页端不认绑定：去掉 dsBind 与 dsSid 标记，会话其余内容（摘要/消息/人设/接口）照常保留
-                        try { delete c.dsBind; } catch (e) { }
+                        try { delete c.dsBind; delete c.dsNotes; } catch (e) { }
                         if (Array.isArray(c.messages)) c.messages.forEach(m => { try { if (m) delete m.dsSid; } catch (e) { } });
                     } else if (!c.providerId) {
                         c.providerId = settings.chatProviderId;
