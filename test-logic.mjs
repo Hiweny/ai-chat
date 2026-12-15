@@ -74,7 +74,8 @@ src = src.replace(/\}\)\(\);\s*$/, `
         parseSearchCall, stripSearchCall, searchKeyList, PUBLIC_TAVILY_KEYS,
         stripThinkingText, historyMsgs, withEvidence, parseIdleReply, buildIdleSystem, idle, formatTime, scheduleIdle, resetIdleClock, idleActive,
         longIdle, longIdleSilent, longIdlePlan, longIdleActiveConv,
-        dsBindOf, dsBindFieldForRequest, dsCompressibleCount, fmtWan, dsBindAvailable };
+        dsBindOf, dsBindFieldForRequest, dsCompressibleCount, fmtWan, dsBindAvailable,
+        providerOf, providerIdOf, providerMaxChars, anyConvUsesProvider, dsBindSettledFor, dsBindNeedsReseed };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -425,6 +426,41 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('fmtWan 万位格式', T.fmtWan(123456) === '12万' && T.fmtWan(12345) === '1.2万' && T.fmtWan(1000000) === '100万' && T.fmtWan(9500) === '9500');
     delete T.conversations.bindA;
     T.setActive(cid);
+}
+
+// ========== 接口跟随对话（每会话独立接口） ==========
+{
+    T.ensureProviders();
+    T.settings.providers.push({ id: 'p2', name: '接口2', type: 'openai', baseUrl: 'https://x/v1', apiKey: '', model: 'm', maxChars: 200000, warnPercent: 80 });
+    const prevDefault = T.settings.chatProviderId;
+    T.settings.chatProviderId = 'free';
+    const ca = { id: 'pa', title: 'a', messages: [], providerId: 'p2' };
+    const cb = { id: 'pb', title: 'b', messages: [] };
+    T.conversations.pa = ca; T.conversations.pb = cb;
+    // 显式指定接口的对话用 p2；未指定（老数据/新对话）跟随默认 free
+    T.setActive('pa');
+    ok('对话独立接口：pa 用 p2', T.currentProvider().id === 'p2');
+    ok('对话独立接口：限额跟随所选接口', T.providerMaxChars(ca) === 200000 && T.providerMaxChars(cb) === 80000);
+    T.setActive('pb');
+    ok('未指定接口的对话回落默认', T.currentProvider().id === 'free');
+    ok('anyConvUsesProvider：有对话用 p2 才为真', T.anyConvUsesProvider('p2') === true && T.anyConvUsesProvider('local') === false);
+    delete T.conversations.pa; delete T.conversations.pb;
+    T.settings.providers = T.settings.providers.filter(x => x.id !== 'p2');
+    T.settings.chatProviderId = prevDefault;
+    T.setActive(cid);
+}
+
+// ========== 绑定偏离判定 / 摘要抑制 ==========
+{
+    ok('已绑定且可用：处于增量态（不再附历史摘要）', T.dsBindSettledFor({ dsBind: { sid: 's1' } }, true) === true);
+    ok('pending / 不可用：不抑制摘要', T.dsBindSettledFor({ dsBind: { sid: '' } }, true) === false && T.dsBindSettledFor({ dsBind: { sid: 's1' } }, false) === false);
+    const tagged = { dsBind: { sid: 's1' }, messages: [{ role: 'user', content: 'a', dsSid: 's1' }, { role: 'assistant', content: 'b', dsSid: 's1' }] };
+    ok('全部消息都属于该官网会话：无需重建', T.dsBindNeedsReseed(tagged) === false);
+    const mixed = { dsBind: { sid: 's1' }, messages: [{ role: 'user', content: 'a', dsSid: 's1' }, { role: 'user', content: 'b' }] };
+    ok('穿插了其它接口消息（无 dsSid）：需要重建', T.dsBindNeedsReseed(mixed) === true);
+    const dirty = { dsBind: { sid: 's1', dirty: true }, messages: [{ role: 'user', content: 'a', dsSid: 's1' }] };
+    ok('编辑/重新生成/总结标记 dirty：需要重建', T.dsBindNeedsReseed(dirty) === true);
+    ok('pending 态不需要判定偏离', T.dsBindNeedsReseed({ dsBind: { sid: '' }, messages: [] }) === false);
 }
 
 console.log('\n============ 结果 ============');

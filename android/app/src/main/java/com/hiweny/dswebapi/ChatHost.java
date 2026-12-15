@@ -516,10 +516,28 @@ public final class ChatHost {
             try { ApiService.switchDeepSeekSession(sid == null ? "" : sid); } catch (Throwable t) { Util.log("dsSwitchSession 失败: " + t.getMessage()); }
         }
 
-        /** 会话绑定状态快照：当前官网会话 sid / 绑定 sid / 累计用量 / 上限 / 是否正在切换。 */
+        /** 会话绑定状态快照：当前官网会话 sid / 绑定 sid / 累计用量 / 上限 / 是否正在切换 / 绑定是否失效。 */
         @android.webkit.JavascriptInterface
         public String dsSessionState() {
             try { return ApiService.sessionStateJson(); } catch (Throwable t) { return "{}"; }
+        }
+
+        /** 会话绑定 ↔ 控制面板「无状态模式」开关同步（绑定中自动关闭，解绑恢复原值）。 */
+        @android.webkit.JavascriptInterface
+        public void dsSyncBindMode(boolean bound) {
+            try { ApiService.syncBindMode(sAppCtx, bound); } catch (Throwable t) { Util.log("dsSyncBindMode 失败: " + t.getMessage()); }
+        }
+
+        /** 按 sid 读取记住的官网会话累计用量（绑定对话上下文展示用）。 */
+        @android.webkit.JavascriptInterface
+        public String dsSessionTokens(String sid) {
+            try { return String.valueOf(ApiService.tokensForSidPublic(sid)); } catch (Throwable t) { return "0"; }
+        }
+
+        /** 按需刷新某条绑定会话的官方累计用量 / 失效状态（后台线程）。 */
+        @android.webkit.JavascriptInterface
+        public void dsProbeUsage(String sid) {
+            try { ApiService.asyncRefreshOfficialUsage(sid); } catch (Throwable t) { }
         }
 
         /** 前端初始化完成（含会话数据读盘），放行排队中的跳转指令。 */

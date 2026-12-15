@@ -242,9 +242,14 @@
             <div class="settings-section">
                 <div class="section-title">聊天服务</div>
                 <div class="setting-item">
-                    <label>当前使用</label>
+                    <label>当前对话使用 <span class="hint-text">(接口跟随对话)</span></label>
                     <select id="set-provider"></select>
                 </div>
+                <div class="setting-item">
+                    <label>新对话默认</label>
+                    <select id="set-default-provider"></select>
+                </div>
+                <div class="hint-text" id="provider-scope-hint" style="margin-top:-2px;margin-bottom:6px;line-height:1.5;"></div>
                 <div id="provider-list" class="provider-list"></div>
                 <div class="provider-actions">
                     <button id="provider-add" class="btn-small">＋ 添加 OpenAI 兼容接口</button>

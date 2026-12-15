@@ -269,6 +269,72 @@
            url.indexOf('/api/v0/chat/history_messages') !== -1;
   }
 
+  /* ---- 页面鉴权 token（仅在页面上下文内取用，不外传、不落盘） ---- */
+  function authToken() {
+    try {
+      var names = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i) || '';
+        if (/token/i.test(k)) names.push(k);
+      }
+      names.sort(function (a, b) { return (a.toLowerCase() === 'usertoken' ? -1 : 0) - (b.toLowerCase() === 'usertoken' ? -1 : 0); });
+      for (var n = 0; n < names.length; n++) {
+        var raw = localStorage.getItem(names[n]);
+        if (!raw) continue;
+        var t = raw;
+        for (var d = 0; d < 5 && typeof t === 'string'; d++) {
+          var ss = t.trim();
+          if (!ss) break;
+          if (ss.charAt(0) === '{' || ss.charAt(0) === '"') {
+            try {
+              var o = JSON.parse(ss);
+              t = (o && typeof o === 'object') ? (o.value !== undefined ? o.value : (o.token !== undefined ? o.token : (o.access_token || ''))) : o;
+            } catch (e) { break; }
+          } else { t = ss; break; }
+        }
+        if (typeof t === 'string' && t.length > 16 && !/[{}\"\s]/.test(t)) return t;
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  /* ---- 会话探测：用页面自己的登录态查官方历史接口，拿到真实累计用量 + 判断会话是否还在 ---- */
+  var _probeCache = {};
+  function probeSession(sid) {
+    try {
+      if (!sid) return;
+      var rec = _probeCache[sid] || (_probeCache[sid] = {});
+      rec.at = Date.now(); rec.state = 'pending'; rec.tokens = 0; rec.code = null; rec.msg = '';
+      var tk = authToken();
+      var headers = {};
+      if (tk) headers['Authorization'] = 'Bearer ' + tk;
+      window.fetch('/api/v0/chat/history_messages?chat_session_id=' + encodeURIComponent(sid), {
+        method: 'GET', credentials: 'include', headers: headers
+      }).then(function (r) {
+        return r.text().then(function (text) {
+          var code = null, msg = '', tok = 0, hasMsgs = false;
+          try {
+            var j = JSON.parse(text);
+            if (j && typeof j.code !== 'undefined') code = j.code;
+            msg = (j && j.msg) || '';
+            tok = findKeyNum(j, 'accumulated_token_usage', 6);
+            var bd = j && j.data && j.data.biz_data;
+            hasMsgs = !!(bd && bd.chat_messages);
+          } catch (e) {}
+          rec.code = code; rec.msg = String(msg).slice(0, 80); rec.tokens = tok;
+          if (r.ok && code === 0 && hasMsgs) rec.state = 'ok';
+          else if (r.status === 401 || r.status === 403 || code === 40003) rec.state = 'unauth';
+          else if (r.status === 404) rec.state = 'lost';
+          else if (r.ok && code !== null) rec.state = 'lost';
+          else rec.state = 'error';
+          if (rec.state === 'ok' && tok > 0) {
+            try { emit({ type: 'usage', sessionId: sid, tokens: tok }); } catch (e) {}
+          }
+        });
+      }).catch(function (e) { rec.state = 'error'; rec.msg = '' + e; });
+    } catch (e) {}
+  }
+
   /* ---- 官方用量（accumulated_token_usage）提取：历史接口 / SSE 流都可能带 ---- */
   function findKeyNum(obj, key, depth) {
     var best = 0;
@@ -924,7 +990,13 @@
       }));
     },
     sessionId: function () { return currentSessionId(); },
-    inputText: function () { var el = findInput(); return el ? (el.value || el.textContent || '') : ''; }
+    inputText: function () { var el = findInput(); return el ? (el.value || el.textContent || '') : ''; },
+    /** 请求探测某条官网会话（异步，结果用 probeResult 取） */
+    requestProbe: function (sid) { probeSession(String(sid || '')); return 'ok'; },
+    /** 取探测结果：{state: pending|ok|unauth|lost|error, tokens, code, msg, at} */
+    probeResult: function (sid) {
+      try { return JSON.stringify(_probeCache[String(sid || '')] || {}); } catch (e) { return '{}'; }
+    }
   };
 
   emit({ type: 'boot', url: location.href, loggedIn: location.href.indexOf('sign_in') === -1 });

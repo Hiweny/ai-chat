@@ -69,6 +69,8 @@ public class ShellActivity extends Activity {
     private int currentTab = TAB_MSG;
 
     private TextView tvService, tvWeb, tvLogin, tvCalls, tvCtx, tvLast, tvBase, tvKey, tvLog, tvLan;
+    private Switch swStateless;
+    private TextView hintStateless;
     /** 对话页是否正显示在前台（预切换据此避让，避免用户看着页面被刷新）。 */
     public static volatile boolean sWebVisible = false;
     public static boolean isWebVisible() { return sWebVisible; }
@@ -925,6 +927,7 @@ public class ShellActivity extends Activity {
                 }
             }
         });
+        if ("stateless".equals(key)) { swStateless = sw; hintStateless = h; }
         row.addView(sw);
         return row;
     }
@@ -1097,6 +1100,15 @@ public class ShellActivity extends Activity {
                               : "未开启（仅本机可访问）");
         }
         if (tvLog != null) tvLog.setText(Util.logText());
+        if (swStateless != null) {
+            boolean statelessVal = Util.prefs(this).getBoolean("stateless", true);
+            boolean inBind = Util.prefs(this).contains("stateless_before_bind");
+            if (swStateless.isChecked() != statelessVal) swStateless.setChecked(statelessVal);
+            swStateless.setEnabled(!inBind);
+            if (hintStateless != null) hintStateless.setText(inBind
+                    ? "会话绑定进行中：已自动切换为非无状态（增量模式），关闭绑定后自动恢复原设置"
+                    : "每次发送完整对话（不依赖官网会话记忆）");
+        }
     }
 
     /* ================= 文件选择 ================= */
