@@ -2047,7 +2047,8 @@ Example structure:
 
     function renderMath(root) {
         const text = root.textContent || '';
-        if (!/(\$\$|\\\(|\\\[)/.test(text)) return;
+        // 注意：行内公式 $...$ 只有一个 $，旧判断只认 $$ / \( / \[ 会把纯行内公式整段跳过
+        if (!/(\$|\\\(|\\\[|\\begin\{)/.test(text)) return;
         loadCssOnce(V.katexCss)
             .then(() => loadScriptOnce(V.katexJs))
             .then(() => loadScriptOnce(V.katexAuto))
@@ -3223,16 +3224,29 @@ Example structure:
     async function runIdleTurn(reason) {
         const conv = currentConv();
         if (!conv) return false;
+        // 绑定会话（本机接口 + 已绑定官网会话）：主动消息走增量——历史已经在官网会话里，不再附带；
+        // 绑定还没落定（种子尚未发出）时直接跳过，避免主动消息抢先当成种子把历史丢掉
+        let boundInc = false;
+        try {
+            if (IS_APP && providerOf(conv).id === 'local') {
+                const b = dsBindOf(conv);
+                if (b) {
+                    if (!b.sid) return false;
+                    boundInc = true;
+                }
+            }
+        } catch (e) { }
         // 时间尺度按"用户最后一条消息"算，而不是按 AI 自己的消息
         const lastUser = [...(conv.messages || [])].reverse().find(m => m.role === 'user');
         const gapMs = lastUser ? Math.max(0, Date.now() - (lastUser.timestamp || Date.now())) : 0;
         const gapTxt = gapMs < 60000 ? Math.round(gapMs / 1000) + ' 秒' : Math.round(gapMs / 60000) + ' 分钟';
-        const hist = (conv.messages || [])
+        const hist = boundInc ? '' : (conv.messages || [])
             .map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
 
         const system = buildIdleSystem(gapMs, reason);
         const tail = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。`
             + (reason === 'long' ? '\n（这是一次跨了很久的主动联系，不是刚才的对话在继续）' : '') + '\n'
+            + (boundInc ? '（本对话更早的内容就在当前会话里，接着聊即可，不用复述历史。）\n' : '')
             + (hist ? '【对话历史】\n' + hist + '\n\n' : '')
             + '【现在轮到你开口】';
 
@@ -4002,16 +4016,23 @@ Example structure:
 5. 图片消息会以「[发了一张图片，画面：英文描述]」的形式出现。请在摘要里把它归纳成一句中文（例如"给他发了一张雨夜街头撑着透明伞的自拍"），保留是谁要的、什么场景、什么感觉即可，不要照抄英文原文，也不要把每张图都单独列一行。
 6. 直接输出档案正文，不要前言、不要总结自己的总结。`;
 
-    async function requestSummary(existing, chunkText) {
+    async function requestSummary(existing, chunkText, boundCtx) {
         const now = new Date();
         const head = `【当前时间】${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-        const bodyText = `${head}
+        // 非绑定：保持原来的提示词不变；绑定会话：追加一句「只整理保留轮数之外的旧消息」的范围提醒
+        const scopeNote = boundCtx
+            ? `\n\n【范围说明】这次压缩发生在一个已绑定 DeepSeek 官网会话的对话里（官网会话里有完整对话）。你只需要整理下面给出的「待整理旧消息」——它们是保留最近 ${boundCtx.keepRounds} 轮之外更早的消息（共 ${boundCtx.oldCount} 条）。最近 ${boundCtx.keepCount} 条（最近 ${boundCtx.keepRounds} 轮）会原样保留，不要写进摘要，也不要凭记忆补充下面没给出的近期内容。`
+            : '';
+        const chunkBlock = boundCtx
+            ? `【待整理旧消息（仅整理这部分）】\n${chunkText}\n【待整理旧消息结束】`
+            : chunkText;
+        const bodyText = `${head}${scopeNote}
 
 【已有摘要】
 ${existing || '（无）'}
 
 【新增对话】
-${chunkText}
+${chunkBlock}
 
 【更新后的摘要】`;
 
@@ -4075,11 +4096,15 @@ ${chunkText}
         updateInputState();
         if (!silent) renderSystemMessage('\u{1F4DD} 正在压缩对话记忆...');
 
+        // 绑定态（本机接口 + 已有绑定）：总结请求走绑定会话，提示词追加范围说明（只整理保留轮数之外的旧消息）
+        const boundCtx = (IS_APP && providerOf(conv).id === 'local' && !!dsBindOf(conv))
+            ? { keepRounds, keepCount: keep.length, oldCount: toCompress.length }
+            : null;
         try {
             let summary = conv.summary || '';
             for (let i = 0; i < chunks.length; i++) {
                 if (chunks.length > 1 && !silent) renderSystemMessage(`\u{1F4DD} 压缩中 ${i + 1}/${chunks.length}...`);
-                summary = await requestSummary(summary, chunks[i]);
+                summary = await requestSummary(summary, chunks[i], boundCtx);
             }
             if (!summary) throw new Error('摘要为空');
 
