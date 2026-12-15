@@ -3760,48 +3760,59 @@ body.is-app #edit-panel.active {
 /* ========== 普通模式消息导航按钮（四个统一） ========== */
 .msg-nav-btn {
     position: absolute;
-    right: 24px;
-    width: 36px;
-    height: 36px;
+    right: 12px;
+    width: 32px;
+    height: 32px;
     padding: 0;
     border-radius: var(--radius-full);
-    border: 1px solid var(--border-color);
-    background: var(--bg-secondary);
-    color: var(--text-secondary);
+    /* 按钮底色更透、箭头不跟着透明（颜色由 color 单独给亮一点） */
+    background: rgba(255, 255, 255, 0.46);
+    border: 1px solid rgba(127, 127, 135, 0.18);
+    color: var(--text-primary);
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: var(--shadow-md);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.10);
     z-index: 10;
     opacity: 0;
     visibility: hidden;
     transform: translateX(46px);
     pointer-events: none;
-    transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.22s ease, visibility 0s linear 0.26s;
+    transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.22s ease, background 0.18s ease, color 0.18s ease, visibility 0s linear 0.26s;
+}
+
+html[data-theme="dark"] .msg-nav-btn {
+    background: rgba(34, 34, 40, 0.48);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.92);
+}
+
+.msg-nav-btn svg {
+    width: 17px;
+    height: 17px;
 }
 
 .msg-nav-btn.visible {
-    opacity: 0.82;
+    opacity: 1;
     visibility: visible;
     transform: translateX(0);
     pointer-events: auto;
-    transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.22s ease, visibility 0s;
+    transition: transform 0.26s cubic-bezier(0.2, 0.7, 0.3, 1), opacity 0.22s ease, background 0.18s ease, color 0.18s ease, visibility 0s;
 }
 
 .msg-nav-btn:hover {
-    opacity: 1;
     background: var(--accent);
     color: #fff;
     border-color: var(--accent);
 }
 
-/* 四个按钮等间距围绕屏幕竖直中点：上 双上 / 上 单上 / 下 单下 / 最下 双下 */
-#nav-top-btn { top: calc(50% - 117px); }
-#nav-up-btn { top: calc(50% - 51px); }
-#nav-down-btn { top: calc(50% + 15px); }
-#scroll-bottom-btn { top: calc(50% + 81px); }
+/* 四个按钮等间距围绕屏幕竖直中点：上 双上 / 上 单上 / 下 单下 / 最下 双下（按钮 32px，中心距 66px） */
+#nav-top-btn { top: calc(50% - 115px); }
+#nav-up-btn { top: calc(50% - 49px); }
+#nav-down-btn { top: calc(50% + 17px); }
+#scroll-bottom-btn { top: calc(50% + 83px); }
 
 @media (max-width: 768px) {
-    .msg-nav-btn { right: 16px; }
+    .msg-nav-btn { right: 8px; }
 }
