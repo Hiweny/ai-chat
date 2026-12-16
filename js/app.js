@@ -99,6 +99,7 @@
         showTimestamp: false,
         showThinking: true,       // 普通模式：显示 AI 回复的思考过程
         customSkills: [],         // 用户自定义 skill 定义（全局；启停状态跟随对话）
+        localModeDefault: 'incremental', // 新本机会话默认模式：incremental=增量模式（默认） / full=全量模式（控制面板「无状态模式」开）
     };
     // 出厂默认快照（导入「没有的数据用默认值」时用）
     const DEFAULT_SETTINGS_SNAPSHOT = JSON.parse(JSON.stringify(settings));
@@ -396,6 +397,16 @@
                     c.messages.forEach(m => { try { if (m) m.dsSid = c.dsBind.sid; } catch (e) { } });
                 }
                 if (c.dsBind && typeof c.dsBind === 'object') delete c.dsBind.dirty;   // 旧版「偏离」标记不再使用
+                // 统一模型（v1.0.42）：本机会话统一带上 dsMode（full / incremental）；不再有「未绑定」本机会话
+                if (c.providerId === 'local') {
+                    if (c.dsMode !== 'full' && c.dsMode !== 'incremental') {
+                        // 旧「已绑定」对话 → 增量；旧「未绑定」对话 → 增量（首次发送时把全部历史作为种子带入新官网会话）
+                        c.dsMode = 'incremental';
+                    }
+                    if (c.dsMode === 'incremental' && (!c.dsBind || typeof c.dsBind !== 'object')) {
+                        c.dsBind = { sid: '', since: Date.now(), boundAt: 0 };
+                    }
+                }
                 conversations[c.id] = c;
             });
         } catch (e) {
@@ -760,20 +771,6 @@ Example structure:
             ].join('\n')
         },
         {
-            id: 'recon_webapi', name: '网页 API 侦查', builtin: true, cat: 'net',
-            desc: '分析一个站点或文档页背后的公开 API：用内置联网搜索/打开/查看源码/查找定位/验证 JSON 端点，整理接口清单',
-            content: [
-                '【技能：网页 API 侦查】',
-                '适用：用户给出站点、文档页或页面链接，想找它背后的公开 JSON/HTTP 接口、参数、返回结构，或做接口调研时。只分析公开页面与公开接口，不绕过登录、不破解鉴权、不抓取隐私数据。',
-                '步骤（用内置联网完成，控制打开/搜索次数避免限流）：',
-                '1. 搜索定位：site:<域名> (api OR docs OR developer OR 接口) 或 inurl:<域名> api；若页面名已知，可加 "精确短语"。先找官方文档/开发文档/接口说明页。',
-                '2. 打开文档页：用 open 打开候选页面；用 find 搜索 "api"、"/v1"、"/api/"、"GET"、"POST"、"json"、"参数"、"返回" 等关键词定位；需要局部上下文用 loc / num_lines 读取行范围。',
-                '3. 看原始源码：对静态 HTML 页面用 view_source: true 打开，查找页面脚本里的 fetch/axios/XMLHttpRequest 调用、script src、link href、meta、data-* 属性、内联 JSON（如 __NEXT_DATA__、window.__INITIAL_STATE__）、以及 .json/.js 资源地址，从中提取候选接口路径、HTTP 方法和参数名。注意：纯前端动态渲染出的实时数据可能不在原始 HTML 中，此时优先看页面正文、Network 相关文档或直接试公开 JSON 端点。',
-                '4. 验证接口：对候选的 GET 公开端点用 open 直接打开（需要参数时使用文档示例或 ?limit=1 等安全参数），读取真实返回；用 find 定位关键字段确认结构。若返回 HTML/重定向/需要登录，记录为「需鉴权/未验证」，不要尝试绕过或伪造 Token。',
-                '5. 输出格式：用表格列出「接口地址 | 方法 | 参数（必填/可选） | 返回关键字段 | 来源（文档/源码/实测） | 状态（实测成功/文档标注/推测）」。把已实测成功与仅从源码推测的接口分开标注；摘录 1~2 段实际返回或源码原文作为依据；不要编造没读到的端点；如发现页面有公开的接口说明或数据目录链接，也一并列出。'
-            ].join('\n')
-        },
-        {
             id: 'meme', name: '梗鲸表情包', builtin: true, cat: 'net',
             desc: '聊天情绪/氛围合适时，找一张贴切的梗鲸表情包图片直链，用 Markdown 自然穿插在回复里（无需用户明说）',
             content: [
@@ -824,19 +821,6 @@ Example structure:
                 '2. 用 find 查关键词，拿行号与上下文。',
                 '3. 需要局部原文时用 loc 与 num_lines 读取行范围（例如 loc=100, num_lines=20）。',
                 '4. 基于实际读到的内容回答，引用时给页码/行号；读不到或文件损坏就如实说明，不要凭记忆编造。'
-            ].join('\n')
-        },
-        {
-            id: 'github', name: 'GitHub 项目速查', builtin: true, cat: 'net',
-            desc: '查 GitHub 仓库、README、代码或版本信息：搜索定位 + 打开/代理 raw 读取',
-            content: [
-                '【技能：GitHub 项目速查】',
-                '适用：用户问 GitHub 项目、仓库结构、README、代码用法或版本信息时。',
-                '方法（内置联网）：',
-                '1. 搜索建议：site:github.com <项目名或关键词>，或用 inurl:github.com + "精确短语"。',
-                '2. 打开仓库页或 README blob 页读取正文；需要原始文件时直接用 raw.githubusercontent.com 链接。',
-                '3. 直连打不开或超时，可在原链接前加代理前缀 https://gh.geekertao.top/ 再打开（如 https://gh.geekertao.top/https://raw.githubusercontent.com/...）。',
-                '4. 只引用真实读到的内容；动态数据（Star 数等）拿不到就说明，不要编造。'
             ].join('\n')
         }
     ];
@@ -1104,9 +1088,9 @@ Example structure:
         const sys = activeSystemPrompt();
         if (sys) parts.push(`【系统设定】\n${sys}\n【系统设定结束】`);
         parts.push(timeBlock(o.gapMs));
-        // 会话绑定已落定（增量模式）：历史已经在官网会话里，不再重复附【历史摘要】；系统设定等头部指令仍然每轮常驻
+        // 增量模式且种子已落定：历史已经在官网会话里，不再重复附【历史摘要】；全量模式每轮都要带摘要
         const summary = getSummary();
-        if (summary.trim() && !dsBindSettled()) parts.push(`【历史摘要】\n${summary.trim()}\n【历史摘要结束】`);
+        if (summary.trim() && !(localIncrementalOn(currentConv()) && dsBindSettled())) parts.push(`【历史摘要】\n${summary.trim()}\n【历史摘要结束】`);
 
         const _capBlock = capabilityBlock(caps);
         if (_capBlock) parts.push(_capBlock);
@@ -1259,12 +1243,20 @@ Example structure:
         return acc;
     }
 
-    // 统一返回 { text, toolCalls }
+    /** 从本机 WebAPI 响应里取会话元信息（ds_meta）：recalled=本轮防撤回拦截，sid=本轮实际所在的官网会话 */
+    function parseDsMeta(j, out) {
+        try {
+            if (j && j.ds_meta && typeof j.ds_meta === 'object') {
+                out.meta = { recalled: !!j.ds_meta.recalled, sid: String(j.ds_meta.session_id || ''), mode: String(j.ds_meta.mode || ''), error: !!j.ds_meta.error };
+            }
+        } catch (e) { }
+    }
+    // 统一返回 { text, toolCalls, meta }
     async function callChat(opts) {
         const { promptText, messages, onDelta, signal, tools, onActivity } = opts;
         const tick = () => { try { if (typeof onActivity === 'function') onActivity(); } catch (e) { } };
         const p = currentProvider();
-        const out = { text: '', reasoning: '', toolCalls: [] };
+        const out = { text: '', reasoning: '', toolCalls: [], meta: null };
         const emitReasoning = (r) => {
             if (!r) return;
             out.reasoning += r;
@@ -1278,34 +1270,48 @@ Example structure:
             let sendMessages = messages;
             const body = { model: p.model || 'gpt-3.5-turbo', messages: sendMessages, stream: true };
             if (p.id === 'local') {
-                if (opts.freshSession) body.ds_fresh_session = true;   // 总结分块：先换一条新官网会话再发
+                _turnMeta = null; _turnMetaConsumed = false;            // 本轮重新开始：任何失败/中止都不会沿用上一轮 meta
+                if (opts.freshSession) body.ds_fresh_session = true;   // 兼容旧字段：总结分块先换一条新官网会话再发
                 if (opts.summaryMode) body.ds_summary_mode = true;     // 总结请求放宽单次提示词上限
                 // 本应用的提示词里已经统一给了「本机内置联网能力」说明，禁止原生侧再追加旧的【联网能力】块，避免两份描述打架
                 body.ds_no_search_prompt = true;
-            }
-            const doneLocal = () => { try { if (p.id === 'local' && !opts.noBind) dsMarkDelivered(); } catch (e) { } };
-            if (p.id === 'local' && !opts.noBind) {
-                const bf = dsBindFieldForRequest();
-                if (bf) body.ds_session_bind = bf;
-                // 已绑定增量：期间在其它接口新增的消息不重建官网会话，直接并入本轮用户消息「补回」
-                if (bf && bf !== 'pending') {
-                    const bfTxt = dsNotesTextFor() + dsBackfillTextFor();
-                    if (bfTxt && Array.isArray(messages) && messages.length) {
-                        sendMessages = messages.slice();
-                        for (let i = sendMessages.length - 1; i >= 0; i--) {
-                            const m = sendMessages[i];
-                            if (m && m.role === 'user' && typeof m.content === 'string') {
-                                // 说明放在消息身份标签之后、正文之前，避免把 [用户]： 标签拆散
-                                const lm = m.content.match(/^\s*\[(?:用户|AI)\]\s*[:：]\s*/);
-                                const joined = lm ? (lm[0] + bfTxt + m.content.slice(lm[0].length)) : (bfTxt + m.content);
-                                sendMessages[i] = { ...m, content: joined };
-                                break;
+                if (opts.noBind || opts.summaryMode) {
+                    // 总结 / 后台工具请求：不参与对话的会话绑定，走全量模式（原生会确保空白官网会话）
+                    body.ds_mode = DS_FULL;
+                    body.ds_fresh_session = true;
+                } else {
+                    // 生成期间用户可能切走对话：本轮请求始终属于 turnConvId 对应的那个对话
+                    const _convReq = (turnConvId && conversations[turnConvId]) ? conversations[turnConvId] : currentConv();
+                    const _mode = localModeOf(_convReq);
+                    if (_mode === DS_FULL) {
+                        // 全量模式：每轮完整历史，原生在空白官网会话里发，不需要回填
+                        body.ds_mode = DS_FULL;
+                    } else {
+                        body.ds_mode = DS_INC;
+                        const bf = dsBindFieldForRequest(_convReq);
+                        body.ds_session_id = (bf && bf !== 'pending') ? bf : '';
+                        // 已落定增量的会话：把「待补回历史」（被撤回 / 来自其它接口 / 上轮中止未确认）+ 修订说明并入本轮用户消息
+                        if (bf && bf !== 'pending') {
+                            const bfTxt = dsNotesTextFor(_convReq) + dsBackfillTextFor(_convReq);
+                            if (bfTxt && Array.isArray(messages) && messages.length) {
+                                sendMessages = messages.slice();
+                                for (let i = sendMessages.length - 1; i >= 0; i--) {
+                                    const m = sendMessages[i];
+                                    if (m && m.role === 'user' && typeof m.content === 'string') {
+                                        // 说明放在消息身份标签之后、正文之前，避免把 [用户]： 标签拆散
+                                        const lm = m.content.match(/^\s*\[(?:用户|AI)\]\s*[:：]\s*/);
+                                        const joined = lm ? (lm[0] + bfTxt + m.content.slice(lm[0].length)) : (bfTxt + m.content);
+                                        sendMessages[i] = { ...m, content: joined };
+                                        break;
+                                    }
+                                }
+                                body.messages = sendMessages;
                             }
                         }
-                        body.messages = sendMessages;
                     }
                 }
             }
+            const doneLocal = () => { try { if (p.id === 'local' && !opts.noBind && out.meta) { _turnMeta = out.meta; _turnMetaConsumed = false; } } catch (e) { } };
             if (Array.isArray(tools) && tools.length) {
                 body.tools = tools;
                 body.tool_choice = 'auto';
@@ -1326,6 +1332,7 @@ Example structure:
             const ct = resp.headers.get('content-type') || '';
             if (ct.includes('application/json')) {
                 const j = await resp.json();
+                parseDsMeta(j, out);
                 const c0 = (j.choices && j.choices[0]) || {};
                 const msg = c0.message || {};
                 const rtxt = (msg && (msg.reasoning_content || msg.reasoning)) || '';
@@ -1363,6 +1370,7 @@ Example structure:
                     if (data === '[DONE]') break outer;
                     try {
                         const j = JSON.parse(data);
+                        parseDsMeta(j, out);
                         const c0 = (j.choices && j.choices[0]) || {};
                         const d = c0.delta || {};
                         const rc = (typeof d.reasoning_content === 'string' && d.reasoning_content)
@@ -1386,6 +1394,7 @@ Example structure:
                         if (!data || data === '[DONE]') continue;
                         try {
                             const j = JSON.parse(data);
+                            parseDsMeta(j, out);
                             const c0 = (j.choices && j.choices[0]) || {};
                             const d = c0.delta || {};
                             const rc = (typeof d.reasoning_content === 'string' && d.reasoning_content)
@@ -1783,6 +1792,8 @@ Example structure:
             c.messages.push(m);
             c.updatedAt = Date.now();
             if (m.role === 'assistant') {
+                // 本机增量：本轮回复落地后结算送达 / 防撤回状态（确认已进入服务端上下文，或标记待补回）
+                try { dsSettleTurn(c, m); } catch (e) { }
                 // 新回复落地：不在这个对话 / 不在前台 → 未读 + 通知；在当前对话但没看最新 → 红点
                 try { markIncoming(cid, m); } catch (e) { }
             }
@@ -2389,7 +2400,7 @@ Example structure:
             if (!on) return;
             const st = localApiState() || {};
             if (st.running && st.webReady) {
-                // 已经就绪：把当前对话对应的官网会话对齐一下（绑定→恢复 sid / 未绑定→新开）
+                // 已经就绪：把当前对话对应的官网会话对齐一下（增量已落定→恢复 sid；其余不动，发送时由 ApiService 保证）
                 notifyLocalSessionSwitch(currentConv());
                 return;
             }
@@ -2400,7 +2411,7 @@ Example structure:
                 _apiSyncBusy = false;
                 if (ok) {
                     if (!silent) showToast('本机服务已就绪', 'success', 1400);
-                    notifyLocalSessionSwitch(currentConv());   // 绑定对话恢复官网会话 / 未绑定对话新开
+                    notifyLocalSessionSwitch(currentConv());   // 增量已落定→恢复官网会话；待种子/全量→不动（发送时由 ApiService 保证）
                 } else showToast('本机服务启动较慢，可去控制面板查看状态', 'warning', 2400);
             });
         } catch (e) { _apiSyncBusy = false; }
@@ -2877,6 +2888,7 @@ Example structure:
         // waifu 模式：必须走多气泡流程，否则 ||| 拆出来的多条会全挤在一个气泡里
         if (isWaifuMode()) { runWaifuTurn(); return; }
         turnConvId = activeConvId;
+        _turnMeta = null; _turnMetaConsumed = false;
         const tailMsg = getMessages().slice(-1)[0];
         const regenOpts = (tailMsg && tailMsg.role === 'user' && Array.isArray(tailMsg.images) && tailMsg.images.length)
             ? { noImage: true, hasImages: true } : undefined;
@@ -3142,7 +3154,7 @@ Example structure:
             } catch (e) { console.warn('上传图入库失败', e); }
         }
         if (imageIds.length) userMsgObj.images = imageIds;
-        dsTagMsg(currentConv(), userMsgObj);   // 绑定已落定时：本机发出的消息直接视为属于该官网会话
+        dsTagMsg(currentConv(), userMsgObj);   // 本机增量模式：标记为待确认（本轮正常回复落地后才转为已进入官网会话）
         getMessages().push(userMsgObj);
         renderMessage(userMsgObj, true);
 
@@ -3236,8 +3248,9 @@ Example structure:
         let prompt = buildPrompt(userMsg, undefined, opts);
         const cap = providerMaxChars();
         const warnAt = providerWarnChars();
-        // 绑定对话：历史在官网会话里，不走本地自动压缩（压缩会让本地与官网会话脱节，改走重置重建）
-        const _bindOn = !!(dsBindAvailable() && dsBindOf(currentConv()));
+        // 增量模式：历史在官网会话里，不走本地按字符数的自动压缩（改走官网用量 70% 阈值自动总结并换新会话）
+        _turnMeta = null; _turnMetaConsumed = false;
+        const _bindOn = localIncrementalOn(currentConv());
         if (settings.autoCompact && !_bindOn && prompt.length > Math.min(warnAt, cap)) {
             renderSystemMessage(`\u26a0\ufe0f 上下文已达 ${prompt.length} 字符，正在自动压缩旧消息...`);
             const ok = await compactConversation({ manual: false, silent: false });
@@ -3946,14 +3959,14 @@ Example structure:
     async function runIdleTurn(reason) {
         const conv = currentConv();
         if (!conv) return false;
-        // 绑定会话（本机接口 + 已绑定官网会话）：主动消息走增量——历史已经在官网会话里，不再附带；
+        // 增量模式（本机接口 + 已落定 sid）：主动消息走增量——历史已经在官网会话里，不再附带；
         // 绑定还没落定（种子尚未发出）时直接跳过，避免主动消息抢先当成种子把历史丢掉
         let boundInc = false;
         try {
-            if (IS_APP && providerOf(conv).id === 'local') {
+            if (localIncrementalOn(conv)) {
                 const b = dsBindOf(conv);
                 if (b) {
-                    if (!b.sid) return false;
+                    if (!b.sid) return false;   // 种子还没发出：主动消息不能抢先当种子（会丢掉历史）
                     boundInc = true;
                 }
             }
@@ -4820,8 +4833,9 @@ ${chunkBlock}
         updateInputState();
         if (!silent) renderSystemMessage('\u{1F4DD} 正在压缩对话记忆...');
 
-        // 绑定态（本机接口 + 已有绑定）：总结请求走绑定会话，提示词追加范围说明（只整理保留轮数之外的旧消息）
-        const boundCtx = (IS_APP && providerOf(conv).id === 'local' && !!dsBindOf(conv))
+        // 增量模式（本机接口 + incremental）：总结后换新官网会话，提示词追加范围说明（只整理保留轮数之外的旧消息）
+        const isIncLocal = (IS_APP && providerOf(conv).id === 'local' && localModeOf(conv) === DS_INC && !!dsBindOf(conv));
+        const boundCtx = isIncLocal
             ? { keepRounds, keepCount: keep.length, oldCount: toCompress.length }
             : null;
         // 本机 webapi 总结要多次调用 DeepSeek 网页：整个分块过程持续锁住网页（请求之间也不解锁）
@@ -4829,16 +4843,17 @@ ${chunkBlock}
         if (lockWebPage) { try { window.AIChatNative.webLock(); } catch (e) { } }
         try {
             let summary = conv.summary || '';
-            const wasBound = !!dsBindOf(conv);
+            const wasBound = isIncLocal;
             const isLocal = providerOf(conv).id === 'local';
             // 绑定对话 + 本机 webapi：总结分块在一批临时官网会话里跑（不占用原绑定会话的剩余上下文），
             // 一个临时会话累计太多就换一条新的接着总结；全部总结完再带着摘要＋最近消息换绑新会话
             let sumSessionChars = 0;
             for (let i = 0; i < chunks.length; i++) {
                 let fresh = false;
-                if (IS_APP && isLocal && wasBound) {
+                if (IS_APP && isLocal) {
                     const est = 1200 + (summary || '').length + (boundCtx ? 600 : 0) + chunks[i].length;
-                    if (i === 0 || sumSessionChars + est > SUMMARY_SESSION_CHARS) {
+                    // 增量模式：一批临时会话里总结，累计到上限就换新；全量模式：每块都在空白会话里发
+                    if (i === 0 || wasBound !== true || sumSessionChars + est > SUMMARY_SESSION_CHARS) {
                         fresh = true;
                         sumSessionChars = 0;
                     }
@@ -4860,7 +4875,7 @@ ${chunkBlock}
             saveAll();
             rebuildMessagesUI();
             updateStats();
-            if (!silent) showToast(wasBound ? '已总结，并换绑到新的官网会话（下条消息带上系统设定＋摘要＋最近对话）' : '对话已压缩，摘要已置顶', 'success', wasBound ? 3200 : 2500);
+            if (!silent) showToast(wasBound ? '已总结，并切换到新的官网会话（下条消息带上系统设定＋摘要＋最近对话）' : '对话已压缩，摘要已置顶', 'success', wasBound ? 3200 : 2500);
             return true;
         } catch (e) {
             console.error('压缩失败', e);
@@ -4892,6 +4907,7 @@ ${chunkBlock}
             mode: 'normal',
             providerId: 'local',
             skills: { enabled: {} },
+            dsMode: 'incremental',
             dsBind: { sid: '', since: Date.now(), boundAt: 0 },
             messages: [],
             summary: '',
@@ -4924,13 +4940,19 @@ ${chunkBlock}
     function createConversation(title, focusInput = true) {
         const id = uid();
         ensureProviders();
-        conversations[id] = {
+        const _pid = settings.chatProviderId;
+        const _newConv = {
             id, title: title || '新对话', titleLocked: false, aiAvatar: '', selfPortrait: '',
             mode: settings.defaultMode || 'normal',
-            providerId: settings.chatProviderId,
+            providerId: _pid,
             messages: [], summary: '',
             createdAt: Date.now(), updatedAt: Date.now(),
         };
+        if (_pid === 'local') {
+            _newConv.dsMode = settings.localModeDefault === DS_FULL ? DS_FULL : DS_INC;
+            if (_newConv.dsMode === DS_INC) _newConv.dsBind = { sid: '', since: Date.now(), boundAt: 0 };
+        }
+        conversations[id] = _newConv;
         activeConvId = id;
         notifyLocalSessionSwitch(conversations[id]);
         syncApiEngine(true);
@@ -4945,13 +4967,36 @@ ${chunkBlock}
         return id;
     }
 
-    // ========== 会话绑定（AIChat 对话 ↔ DeepSeek 官网会话，纯增量功能） ==========
-    // 不绑定 = 现有行为（每次发送完整上下文 + 切换对话新开官网会话）；
-    // 绑定后该对话固定使用一条官网会话：请求体带 ds_session_bind 让本机 API 走增量模式，
-    // 上下文用量复用 webapi 对该官网会话的累计计算；关闭绑定时若远未到上限会自动总结一次。
-    function dsBindAvailableFor(conv) {
-        try { return !!(IS_APP && providerOf(conv || currentConv()).id === 'local' && window.AIChatNative); } catch (e) { return false; }
+    // ========== 本机 WebAPI 会话模式：全量模式 / 增量模式 ==========
+    // 统一模型（v1.0.42 起）：
+    //   · 使用「本机网页 API」的 AIChat 会话只有两种模式：
+    //       - 全量模式 full（控制面板「无状态模式」打开）：每轮发送 系统设定＋摘要＋全部历史；
+    //         每次请求都在一条新的空白官网会话里发，不依赖 / 不污染服务端上下文，不需要智能回填。
+    //       - 增量模式 incremental（控制面板「无状态模式」关闭）：固定使用一条 DeepSeek 官网会话；
+    //         没有 sid 时先发「种子」（系统设定＋摘要＋全部历史），之后每轮只发新增量（依赖服务端上下文），并启用智能回填。
+    //   · 不再区分「未绑定 / 已绑定」：所有本机会话都有模式；右上角绑定按钮 / 解绑动作已移除。
+    //     换新官网会话只发生在：进入增量模式首次、上下文达阈值自动总结、手动总结、清空对话、官网会话失效重建、模式切换。
+    const DS_FULL = 'full';
+    const DS_INC = 'incremental';
+    function isLocalConv(conv) { const c = conv || currentConv(); if (!c) return false; try { if (c.providerId === 'local') return true; return providerOf(c).id === 'local'; } catch (e) { return false; } }
+    function localModeOf(conv) {
+        const c = conv || currentConv();
+        if (!c) return DS_INC;
+        if (c.dsMode === DS_FULL || c.dsMode === DS_INC) return c.dsMode;
+        // 兼容旧数据：有绑定记录视为增量；否则按全局默认
+        if (c.dsBind && typeof c.dsBind === 'object') return DS_INC;
+        return settings.localModeDefault === DS_FULL ? DS_FULL : DS_INC;
     }
+    function localIncrementalOn(conv) { return !!(IS_APP && isLocalConv(conv) && localModeOf(conv) === DS_INC); }
+    function ensureLocalConvMode(conv) {
+        try {
+            const c = conv || currentConv();
+            if (!c || !isLocalConv(c)) return;
+            if (c.dsMode !== DS_FULL && c.dsMode !== DS_INC) c.dsMode = localModeOf(c);
+            if (c.dsMode === DS_INC && !dsBindOf(c)) c.dsBind = { sid: '', since: Date.now(), boundAt: 0 };
+        } catch (e) { }
+    }
+    function dsBindAvailableFor(conv) { return !!(IS_APP && isLocalConv(conv || currentConv()) && window.AIChatNative); }
     function dsBindAvailable() { return dsBindAvailableFor(currentConv()); }
     function dsBindOf(conv) {
         const b = conv && conv.dsBind;
@@ -4962,33 +5007,65 @@ ${chunkBlock}
         const b = dsBindOf(conv);
         return !!(avail && b && b.sid);
     }
-    function dsBindSettled(conv) {
-        return dsBindSettledFor(conv || currentConv(), dsBindAvailable());
-    }
-    /** 把当前对话的绑定态同步给控制面板「无状态模式」开关（绑定中强制非无状态，解绑恢复原值） */
+    function dsBindSettled(conv) { return dsBindSettledFor(conv || currentConv(), dsBindAvailable()); }
+    /** 把当前对话的模式同步到控制面板「无状态模式」开关显示（开=全量模式，关=增量模式） */
+    let _panelModeSeen = null;
     function syncBindModePref(conv) {
         try {
             const c = conv === undefined ? currentConv() : conv;
-            const bound = !!(IS_APP && providerOf(c).id === 'local' && dsBindOf(c) && window.AIChatNative);
-            if (window.AIChatNative && window.AIChatNative.dsSyncBindMode) window.AIChatNative.dsSyncBindMode(bound);
+            const full = !!(c && isLocalConv(c) && localModeOf(c) === DS_FULL);
+            if (window.AIChatNative && window.AIChatNative.dsSyncBindMode) {
+                window.AIChatNative.dsSyncBindMode(full);
+                _panelModeSeen = full;
+            }
         } catch (e) { }
     }
-    /** 绑定对话是否偏离了官网会话（穿插了其它接口的消息 / 编辑重发 / 重新生成 / 总结 / 删除消息） */
-    /** 历史被「用户修订」（编辑重发 / 重新生成 / 删除消息）：不换绑官网会话，
+    /** 切换某个本机会话的模式（全量 ⇄ 增量）。切到增量时直接进入「待种子」状态：下一条消息整段喂入新官网会话。 */
+    function setLocalMode(conv, mode, opts) {
+        try {
+            const c = conv || currentConv();
+            if (!c || !isLocalConv(c)) return false;
+            const want = mode === DS_FULL ? DS_FULL : DS_INC;
+            const prev = localModeOf(c);
+            c.dsMode = want;
+            if (want === DS_INC) {
+                if (!dsBindOf(c) || prev !== DS_INC) {
+                    const old = dsBindOf(c) || {};
+                    c.dsBind = { sid: '', since: old.since || Date.now(), boundAt: 0, prevSid: String(old.sid || old.prevSid || '') };
+                    (c.messages || []).forEach(m => { try { delete m.dsSid; delete m.dsPending; delete m.dsRecalled; } catch (e) { } });
+                    try { c.dsNotes = []; } catch (e) { }
+                }
+            }
+            saveAll();
+            if (c === currentConv()) {
+                notifyLocalSessionSwitch(c);
+                updateContextUsage();
+                updateStats();
+            }
+            if (!(opts && opts.silent)) {
+                showToast(want === DS_FULL
+                    ? '已切换为全量模式：每轮发送完整历史（不依赖官网会话记忆，不需要回填）'
+                    : '已切换为增量模式：下一条消息会把系统设定＋摘要＋最近对话带入一条新的官网会话', 'info', 3000);
+            }
+            return true;
+        } catch (e) { return false; }
+    }
+    /** 历史被「用户修订」（编辑重发 / 重新生成 / 删除消息）：不换官网会话，
      *  只记一条修订说明，随下一条增量消息一起告诉模型以本对话最新记录为准。 */
     function addDsEditNote(conv, text) {
         try {
             const c = conv || currentConv();
             if (!c || !text) return;
+            if (!isLocalConv(c) || localModeOf(c) !== DS_INC) return;
             const b = dsBindOf(c);
-            if (!b || !b.sid) return;                 // 未绑定/待建立种子时无需记录（种子会带完整历史）
+            if (!b || !b.sid) return;                 // 还没落定种子：种子请求本身就带最新完整历史
             if (!Array.isArray(c.dsNotes)) c.dsNotes = [];
             c.dsNotes.push({ at: Date.now(), text: String(text).slice(0, 600) });
             if (c.dsNotes.length > 5) c.dsNotes = c.dsNotes.slice(-5);
             saveAll();
         } catch (e) { }
     }
-    /** 拼「历史修订说明」文本（随下一条本机增量消息一起发出，送达后清空） */
+    /** 拼「历史修订说明」文本（随下一条本机增量消息一起发出，送达确认后清空） */
     function dsNotesTextFor(conv) {
         try {
             const c = conv || currentConv();
@@ -4999,8 +5076,9 @@ ${chunkBlock}
             return '（补充：用户刚才改过上面的对话记录——' + items.join('；') + '。以当前对话记录为准）\n\n';
         } catch (e) { return ''; }
     }
-    /** 找出还没进过这条官网会话的消息（按时间顺序；排除正在发送的最后一条用户消息） */
-    function dsBackfillMsgs(conv) {
+    /** 找出还没被服务端确认、需要补回的消息（增量模式；按时间顺序；排除正在发送的最后一条用户消息）。
+     *  一条消息算「待补回」= 标了 dsPending（被撤回 / 中止 / 本轮暂未确认）或它的 dsSid 不是当前官网会话（来自其它接口）。 */
+    function dsPendingMsgs(conv) {
         const c = conv || currentConv();
         const b = dsBindOf(c);
         if (!b || !b.sid) return [];
@@ -5011,78 +5089,168 @@ ${chunkBlock}
         const out = [];
         for (let i = 0; i < end; i++) {
             const m = msgs[i];
-            if (m && m.dsSid !== sid) out.push(m);
+            if (!m || (m.role !== 'user' && m.role !== 'assistant') || m.type === 'image') continue;
+            if (m.dsError) continue;   // 错误提示不是真实对话内容，不参与补回
+            if (m.dsPending || m.dsSid !== sid) out.push(m);
         }
         return out;
     }
-    /** 把「其它接口新增的历史」拼成补回文本（原生增量只发本轮用户消息，这里把缺的历史并入本轮） */
+    const dsBackfillMsgs = dsPendingMsgs;
+    /** 把待补回的历史拼成文本，附在本轮用户消息前面一起发出（增量模式） */
     function dsBackfillTextFor(conv) {
         try {
             const c = conv || currentConv();
             if (!c) return '';
-            const missed = dsBackfillMsgs(c);
+            const missed = dsPendingMsgs(c);
             if (!missed.length) return '';
             const body = missed.map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
-            return '【补回历史】以下消息是刚才在其它接口继续时新增的，请当作同一段对话的已有上下文（不要复述）：\n'
+            return '【补回历史】以下消息是此前的对话轮次，服务端上下文里目前缺少它们（被官网撤回、请求中断或来自其它接口）。请把它们当作已经发生过的对话上下文，不要复述、不要确认、直接接着回答本轮：\n'
                 + body + '\n【补回历史结束】\n\n';
         } catch (e) { return ''; }
     }
-    /** 请求成功后：把当前已发送的消息全部标记为「已进入这条官网会话」 */
-    function dsMarkDelivered(conv) {
-        try {
-            const c = conv || currentConv();
-            if (!c) return;
-            if (providerOf(c).id !== 'local') return;
-            const b = dsBindOf(c);
-            if (!b || !b.sid) return;
-            const sid = String(b.sid);
-            let changed = false;
-            (c.messages || []).forEach(m => { try { if (m && m.dsSid !== sid) { m.dsSid = sid; changed = true; } } catch (e) { } });
-            if (Array.isArray(c.dsNotes) && c.dsNotes.length) { c.dsNotes = []; changed = true; }
-            if (changed) saveAll();
-        } catch (e) { }
-    }
-    /** 给消息打上「它属于哪条官网会话」的标记（只在绑定已落定且当前接口为本机时） */
+    function dsHasBackfill(conv) { try { return dsPendingMsgs(conv).length > 0; } catch (e) { return false; } }
+    /** 给消息打上「待确认」标记（只有正常回复落地后才转成已确认） */
     function dsTagMsg(conv, msg) {
         try {
             const c = conv || currentConv();
             if (!msg || !c) return;
-            if (!dsBindAvailableFor(c)) return;
+            if (!isLocalConv(c) || localModeOf(c) !== DS_INC) return;
             const b = dsBindOf(c);
             if (b && b.sid) msg.dsSid = String(b.sid);
+            if (msg.type !== 'image' && (msg.role === 'user' || msg.role === 'assistant')) msg.dsPending = true;
         } catch (e) { }
     }
-    /** 换绑：退回 pending（下一条消息作为种子，带全部上下文：系统设定＋历史摘要＋最近对话，进入新的官网会话） */
+    function dsMarkPrevUserPending(c, fromMsg) {
+        try {
+            const msgs = (c && c.messages) || [];
+            let start = fromMsg ? msgs.indexOf(fromMsg) : msgs.length;
+            if (start < 0) start = msgs.length;
+            for (let i = start - 1; i >= 0; i--) {
+                const m = msgs[i];
+                if (m && m.role === 'user') { m.dsPending = true; break; }
+            }
+        } catch (e) { }
+    }
+    /** 本轮本机增量回复的 meta（由 callChat 在收到 ds_meta 时写入） */
+    let _turnMeta = null;
+    let _turnMetaConsumed = false;
+    let _lastRecallToastAt = 0;
+    function _recallToast() {
+        try {
+            const now = Date.now();
+            if (now - _lastRecallToastAt < 8000) return;
+            _lastRecallToastAt = now;
+            showToast('本轮回复被官网撤回：内容已保留在本机，下一轮会自动把它补回官网上下文', 'info', 3400);
+        } catch (e) { }
+    }
+    /** 一轮本机增量回复落地后的结算（pushToTurnConv 调用）：
+     *  · meta 且未撤回 → 本轮连同随本轮注入的补回历史都被服务端接收：全部消息标为已确认、清空补回状态与修订说明；
+     *  · meta 且被撤回 → 本轮 user+assistant 记为待补回，下一轮从最早一条待补回消息起整段补回；
+     *  · 没有 meta（中止 / 失败）→ 同样记为待补回。 */
+    function dsSettleTurn(conv, amsg) {
+        try {
+            const c = conv || currentConv();
+            if (!c || !amsg) return;
+            if (!isLocalConv(c) || localModeOf(c) !== DS_INC) return;
+            const b = dsBindOf(c);
+            if (!b) return;
+            const meta = _turnMeta;
+            if (_turnMetaConsumed) {
+                if (meta && meta.recalled || !meta) { amsg.dsPending = true; }
+                else delete amsg.dsPending;
+                if (meta && meta.recalled) amsg.dsRecalled = true;
+                if (b.sid && amsg.type !== 'image') amsg.dsSid = String(b.sid);
+                return;
+            }
+            _turnMetaConsumed = true;
+            const wasSeed = !b.sid;
+            if (meta && meta.sid && String(meta.sid) !== String(b.sid || '')) {
+                // 以本轮实际所在的官网会话为准（种子落定 / 万一页面漂移也能自动对齐）
+                b.sid = String(meta.sid);
+                b.boundAt = b.boundAt || Date.now();
+                delete b.prevSid;
+            }
+            const sid = b.sid ? String(b.sid) : '';
+            const msgs = c.messages || [];
+            if (meta && !meta.recalled) {
+                if (sid) {
+                    msgs.forEach(m => {
+                        if (!m || (m.role !== 'user' && m.role !== 'assistant') || m.type === 'image') return;
+                        m.dsSid = sid;
+                        delete m.dsPending;
+                    });
+                }
+                delete amsg.dsPending;
+                if (Array.isArray(c.dsNotes) && c.dsNotes.length) c.dsNotes = [];
+            } else if (meta && meta.recalled) {
+                amsg.dsRecalled = true;
+                amsg.dsPending = true;
+                if (sid) amsg.dsSid = sid;
+                const idx = msgs.indexOf(amsg);
+                if (wasSeed && sid && idx > 0) {
+                    // 种子轮被撤回：种子提示词里更早的历史已被服务端接收，只有本轮 user+assistant 需要补回
+                    let ui = idx - 1;
+                    while (ui >= 0 && !(msgs[ui] && msgs[ui].role === 'user')) ui--;
+                    for (let i = 0; i < ui; i++) {
+                        const m = msgs[i];
+                        if (m && (m.role === 'user' || m.role === 'assistant') && m.type !== 'image') { m.dsSid = sid; delete m.dsPending; }
+                    }
+                }
+                dsMarkPrevUserPending(c, amsg);
+                _recallToast();
+            } else {
+                amsg.dsPending = true;
+                if (meta && meta.error) amsg.dsError = true;
+                if (sid) amsg.dsSid = sid;
+                dsMarkPrevUserPending(c, amsg);
+            }
+            try { saveAll(); } catch (e) { }
+        } catch (e) { }
+    }
+    /** 兼容旧调用：把当前对话全部消息视为已进入当前官网会话（测试/导入用） */
+    function dsMarkDelivered(conv) {
+        try {
+            const c = conv || currentConv();
+            if (!c || providerOf(c).id !== 'local') return;
+            const b = dsBindOf(c);
+            if (!b || !b.sid) return;
+            const sid = String(b.sid);
+            (c.messages || []).forEach(m => { if (m && (m.role === 'user' || m.role === 'assistant')) { m.dsSid = sid; delete m.dsPending; } });
+            if (Array.isArray(c.dsNotes) && c.dsNotes.length) c.dsNotes = [];
+            saveAll();
+        } catch (e) { }
+    }
+    /** 换新（退回待种子）：下一条消息带 系统设定＋摘要＋最近对话 进入新的官网会话 */
     function dsBindResetToSeed(conv, reason) {
         const c = conv || currentConv();
         const b = dsBindOf(c);
         if (!b) return false;
         c.dsBind = { sid: '', since: b.since || Date.now(), boundAt: 0, prevSid: String(b.sid || b.prevSid || '') };
-        (c.messages || []).forEach(m => { try { delete m.dsSid; } catch (e) { } });
+        (c.messages || []).forEach(m => { try { delete m.dsSid; delete m.dsPending; delete m.dsRecalled; } catch (e) { } });
         try { c.dsNotes = []; } catch (e) { }
         try { saveAll(); } catch (e) { }
         dsNativeSwitch('', c);
         syncBindModePref(c);
         if (reason) {
-            try { showToast('会话绑定：' + reason + '，已换绑新的官网会话（下一条消息带上系统设定＋摘要＋最近对话）', 'info', 3800); } catch (e) { }
+            try { showToast('新的官网会话已就绪：' + reason + '（下一条消息带上系统设定＋摘要＋最近对话）', 'info', 3400); } catch (e) { }
         }
         return true;
     }
-    /** 总结完成后换绑新的官网会话（摘要留在本对话里；新会话种子=系统设定＋摘要＋最近对话） */
+    /** 总结完成后换新官网会话（摘要留在本对话里；新会话种子=系统设定＋摘要＋最近对话） */
     function dsRebindAfterSummary(conv) {
         try {
             const c = conv || currentConv();
-            const b = dsBindOf(c);
-            if (!b) return false;
+            if (!dsBindOf(c) || !isLocalConv(c) || localModeOf(c) !== DS_INC) return false;
             return dsBindResetToSeed(c, '');
         } catch (e) { return false; }
     }
-    /** 请求体里的绑定标记：'' 不绑定 / 'pending' 绑定待首次落定（种子） / '<sid>' 已绑定（增量） */
+    /** 请求体里的增量标记：'pending' 待落定种子 / '<sid>' 已落定；全量或非本机返回 '' */
     function dsBindFieldForRequest(conv) {
         const c = conv || currentConv();
         if (!dsBindAvailable() || !c) return '';
+        if (localModeOf(c) !== DS_INC) return '';
         const b = dsBindOf(c);
-        if (!b) return '';
+        if (!b) return 'pending';
         if (!b.sid) return 'pending';
         return String(b.sid);
     }
@@ -5140,36 +5308,23 @@ ${chunkBlock}
             return len > Math.floor(DS_SEED_MAX_CHARS * 0.9);
         } catch (e) { return false; }
     }
-    function updateDsBindBtn() {
-        const btn = $('#ds-bind-btn');
-        if (!btn) return;
-        const avail = dsBindAvailable();
-        btn.hidden = !avail;
-        if (!avail) return;
-        const on = !!dsBindOf(currentConv());
-        btn.classList.toggle('on', on);
-        let tip = on ? '会话绑定：已绑定（点击关闭）' : '会话绑定：未绑定（点击开启）';
-        if (on) {
-            const b = dsBindOf(currentConv());
-            if (!b.sid) tip = '会话绑定：待建立（下一条消息会把系统设定＋摘要＋全部历史种进新建的官网会话）';
-        }
-        btn.title = tip;
-        btn.setAttribute('aria-label', tip);
-    }
-    /** 绑定对话首次回复后，把官网会话 sid 落到对话上，并给已有消息统一打标 */
+    /** 右上角绑定按钮已移除；保留空函数兼容旧调用点 */
+    function updateDsBindBtn() { }
+    /** 增量对话首次回复后，把官网会话 sid 落到对话上（兜底：正常情况下 callChat 的 ds_meta 已即时写入） */
     function syncDsBindFromNative() {
         try {
             const c = currentConv();
+            if (!c || !isLocalConv(c) || localModeOf(c) !== DS_INC) return;
             const b = dsBindOf(c);
-            if (!b || b.sid) return;
+            if (!b) return;
+            if (b.sid) return;
             const st = dsNativeState();
-            // 正在等着换绑到新官网会话时，原生状态里可能还残留旧 sid：必须跳过，直到真正出现新 sid
+            // 正在等着换新官网会话时，原生状态里可能还残留旧 sid：必须跳过，直到真正出现新 sid
             if (st && st.sid && String(st.sid) !== String(b.prevSid || '')) {
                 b.sid = String(st.sid);
                 delete b.prevSid;
                 b.boundAt = b.boundAt || Date.now();
-                delete b.dirty;
-                (c.messages || []).forEach(m => { try { m.dsSid = b.sid; } catch (e) { } });
+                (c.messages || []).forEach(m => { try { if (m && (m.role === 'user' || m.role === 'assistant')) { m.dsSid = b.sid; delete m.dsPending; } } catch (e) { } });
                 try { c.dsNotes = []; } catch (e) { }
                 saveAll();
                 if (window.AIChatNative && window.AIChatNative.dsProbeUsage) {
@@ -5178,104 +5333,24 @@ ${chunkBlock}
             }
         } catch (e) { }
     }
-    async function enableDsBindForConv(conv) {
-        const histCount = ((conv && conv.messages) || []).filter(m => m && (m.role === 'user' || m.role === 'assistant')).length;
-        const hasHist = histCount > 0;
-        const hasSummary = !!(conv && (conv.summary || '').trim());
-        const msg = '开启会话绑定？\n\n'
-            + '· 这个对话会绑定到一条新的 DeepSeek 官网会话：\n'
-            + (hasHist
-                ? '  当前对话已有 ' + histCount + ' 条历史消息' + (hasSummary ? '（另有历史摘要）' : '') + '——下一条消息会把「系统设定＋'
-                    + (hasSummary ? '摘要＋' : '') + '全部历史」一次性发进新官网会话作为初始上下文，之后每轮只发新消息\n'
-                : '  下一条消息会把「系统设定」发进新官网会话作为初始上下文，之后每轮只发新消息\n')
-            + '· 上下文用量按官网会话的官方累计用量统计，提醒阈值固定 70%（达到后自动总结并换绑新官网会话）\n'
-            + '· 切换对话回到这条官网会话；切到别的接口时绑定休眠，之后在别的接口新增的消息会在切回后补进官网会话\n'
-            + '· 编辑重发 / 重新生成 / 删除消息不改绑，只在下一条消息里附一段修订说明\n\n'
-            + '注意：关闭绑定时若用量不到 50% 且对话够长，会自动总结一次。';
-        if (!confirm(msg)) return;
-        // 已有大量历史：种子要一次发出去，超过单次建议上限会被压缩截断 → 建议先总结
-        if (dsPromptTooLong(conv) && dsCompressibleCount(conv) > 0) {
-            const len = buildPrompt('').length;
-            const doSum = confirm('当前对话已有约 ' + len + ' 字符历史，超过绑定种子建议长度（' + DS_SEED_MAX_CHARS + ' 字符）。\n\n'
-                + '开启绑定后的第一条消息会把这整段上下文发给新官网会话，超长部分会被中段压缩。\n'
-                + '建议先总结对话（把旧消息压成摘要＋保留最近 ' + (settings.recentRounds || 10) + ' 轮）再开启绑定。\n\n'
-                + '确定 = 先总结再绑定；取消 = 不总结直接绑定');
-            if (doSum) {
-                showToast('正在总结对话…', 'info', 1600);
-                try { await compactConversation({ manual: false, silent: false, noBind: true }); } catch (e) { }
-            }
-        }
-        const _stEnable = dsNativeState() || {};
-        conv.dsBind = { sid: '', since: Date.now(), boundAt: 0, prevSid: String(_stEnable.sid || '') };
-        (conv.messages || []).forEach(m => { try { delete m.dsSid; } catch (e) { } });
-        try { conv.dsNotes = []; } catch (e) { }
-        saveAll();
-        dsNativeSwitch('', conv);            // 先新开一条官网会话，下一条消息作为种子把上下文带进去
-        syncBindModePref(conv);
-        updateDsBindBtn(); updateContextUsage();
-        showToast(hasHist
-            ? '已开启会话绑定；下一条消息会把现有全部历史带进新建的官网会话'
-            : '已开启会话绑定；下一条消息将开启新的官网会话', 'success', 2800);
-    }
-    async function disableDsBindForConv(conv) {
-        const st = dsNativeState() || {};
-        const limit = Number(st.limit) || 1000000;
-        const tokens = conv && dsBindOf(conv) && dsBindOf(conv).sid ? Math.max(Number(st.tokens) || 0, dsNativeTokens(dsBindOf(conv).sid)) : 0;
-        const pct = Math.min(100, Math.round(tokens * 100 / limit));
-        const SAFE_PCT = 50;                    // 「远远没到官网会话上限」才自动总结
-        const farFromLimit = pct <= SAFE_PCT;
-        const compressible = dsCompressibleCount(conv) > 0;
-        const willSum = farFromLimit && compressible;
-        let msg = '关闭会话绑定？\n\n关闭后回到普通模式：每次发送完整上下文，切换对话时新开官网会话。';
-        if (willSum) msg += '\n\n当前官网会话用量约 ' + pct + '%，远未到上限：将自动为你总结这个对话（等同右上角总结按钮），让上下文用量在普通模式下也能继续跑。';
-        else if (!farFromLimit) msg += '\n\n当前官网会话用量约 ' + pct + '%，不算宽裕：不自动总结（总结请求本身也占用该会话上下文）；关闭后可手动点总结按钮。';
-        else msg += '\n\n对话内容不多，无需自动总结。';
-        if (!confirm(msg)) return;
-        let didSum = false;
-        if (willSum) {
-            showToast('正在总结对话…', 'info', 1600);
-            try { didSum = await compactConversation({ manual: false, silent: false, noBind: true }); } catch (e) { didSum = false; }
-        }
-        delete conv.dsBind;
-        (conv.messages || []).forEach(m => { try { delete m.dsSid; } catch (e) { } });
-        saveAll();
-        dsNativeSwitch('', conv);            // 回到普通模式：新开官网会话，避免继续往旧绑定会话里重复塞上下文
-        syncBindModePref(conv);
-        updateDsBindBtn(); updateContextUsage(); updateStats();
-        if (willSum && didSum) showToast('已关闭会话绑定，并已自动总结对话', 'success', 2400);
-        else if (willSum && !didSum) showToast('已关闭会话绑定（自动总结未完成，可稍后点总结按钮）', 'warning', 2800);
-        else if (!farFromLimit) showToast('已关闭会话绑定（未自动总结，可稍后点总结按钮）', 'info', 2800);
-        else showToast('已关闭会话绑定', 'info', 1800);
-    }
-    async function toggleDsBind() {
-        if (!dsBindAvailable()) { showToast('会话绑定只在「本机网页 API」下可用', 'info', 2200); return; }
-        if (isGenerating) { showToast('正在生成中，等这一轮结束再切换会话绑定', 'info', 2200); return; }
-        const conv = currentConv();
-        if (!conv) { showToast('先进入一个对话', 'info'); return; }
-        if (!dsBindOf(conv)) await enableDsBindForConv(conv);
-        else await disableDsBindForConv(conv);
-    }
-
     /** 绑定会话失效（官网被删 / 换账号）：长对话先总结，再退回 pending 在新的官网会话续上 */
     let _dsLostBusy = false;
     async function dsReseedBoundConv(conv) {
-        const b = dsBindOf(conv);
-        if (!b) return;
-        // 正在生成中（请求中途发现绑定失效）：不在这里压缩（会打断当前气泡渲染），直接以「系统提示＋最近对话」重建
+        if (!conv) return;
+        const b = dsBindOf(conv) || { since: Date.now() };
+        // 正在生成中（请求中途发现会话失效）：不在这里压缩（会打断当前气泡渲染），直接以「系统提示＋最近对话」重建
         const needSum = !isGenerating && dsPromptTooLong(conv) && dsCompressibleCount(conv) > 0;
         if (needSum) {
-            // 暂时卸下绑定再总结，避免总结请求进到官网会话里
-            delete conv.dsBind;
-            saveAll();
-            dsNativeSwitch('');
+            // 总结请求走独立空白会话（noBind），总结完成后 compactConversation 自身会把增量会话重置为待种子
             try { await compactConversation({ manual: false, silent: false }); } catch (e) { }
         }
-        conv.dsBind = { sid: '', since: (b && b.since) || Date.now(), boundAt: 0 };
-        (conv.messages || []).forEach(m => { try { delete m.dsSid; } catch (e) { } });
+        const b2 = dsBindOf(conv) || b;
+        conv.dsBind = { sid: '', since: b2.since || Date.now(), boundAt: 0, prevSid: String(b2.sid || b.sid || '') };
+        (conv.messages || []).forEach(m => { try { delete m.dsSid; delete m.dsPending; delete m.dsRecalled; } catch (e) { } });
         saveAll();
         dsNativeSwitch('', conv);
         syncBindModePref(conv);
-        if (needSum) showToast('对话较长，已先总结并在新官网会话重建绑定', 'success', 2800);
+        if (needSum) showToast('对话较长，已先总结并在新官网会话重建上下文', 'success', 2800);
         else if (isGenerating && dsPromptTooLong(conv)) showToast('对话较长：本次以「系统提示＋最近对话」重建上下文，稍后可点总结再继续', 'info', 3200);
     }
     async function handleBoundLost(conv, src) {
@@ -5285,18 +5360,19 @@ ${chunkBlock}
             if (!b || !b.sid) return;
             if (_dsLostBusy) return;
             _dsLostBusy = true;
-            showToast('绑定的官网会话已失效（被删除或换了账号），将在新的官网会话里续上', 'error', 3600);
+            showToast('增量模式的官网会话已失效（被删除或换了账号），将在新的官网会话里续上', 'error', 3600);
             await dsReseedBoundConv(conv);
             updateContextUsage(); updateDsBindBtn();
         } catch (e) { } finally { _dsLostBusy = false; }
     }
-    /** APK 定时轮询：绑定会话失效检测 + 上下文用量刷新 */
+    /** APK 定时轮询（仅当前会话为增量模式）：官网会话失效检测 + 上下文用量刷新 + 自动总结 */
     function dsPollBind() {
         try {
             if (!IS_APP) return;
             const conv = currentConv();
             if (!conv) return;
-            const b = dsBindAvailable() ? dsBindOf(conv) : null;
+            if (!localIncrementalOn(conv)) return;
+            const b = dsBindOf(conv);
             if (!b) return;
             if (b.sid) {
                 const st = dsNativeState();
@@ -5330,7 +5406,7 @@ ${chunkBlock}
             if (Date.now() - last < 60000) return;              // 失败后 1 分钟内不重复尝试
             _boundCompactAt[sid] = Date.now();
             _boundCompactBusy = true;
-            showToast('官网会话用量已达 ' + DS_BIND_LIMIT_PCT + '%，正在自动总结并换绑新的官网会话…', 'info', 3200);
+            showToast('官网会话用量已达 ' + DS_BIND_LIMIT_PCT + '%，正在自动总结并切换到新的官网会话…', 'info', 3200);
             const doIt = async () => {
                 try {
                     const compressible = dsCompressibleCount(conv) > 0;
@@ -5339,14 +5415,19 @@ ${chunkBlock}
                         if (ok) return;
                     }
                     // 没有可压缩的旧消息（或总结失败）：直接换绑新的官网会话（上下文原样带入）
-                    dsBindResetToSeed(conv, '官网会话接近上限，已换绑新的官网会话');
+                    dsBindResetToSeed(conv, '官网会话接近上限，已切换到新的官网会话');
                 } catch (e) { } finally { _boundCompactBusy = false; }
             };
             doIt();
         } catch (e) { _boundCompactBusy = false; }
     }
 
-    /** 本机网页 API：当前选中的对话真的换了，才新建官网会话（只是回列表看一眼不算换）；绑定对话则恢复对应官网会话 */
+    /** 本机网页 API：切到某个本机会话时把页面恢复到它对应的官网会话（增量模式且有 sid 时）；
+     *  · 增量模式且已有 sid  → 恢复（打开）那条官网会话；
+     *  · 增量模式但还没 sid  → 什么都不做（下一条消息发送时由原生确保在空白会话里做种子，避免无谓的新开会话）；
+     *  · 全量模式            → 什么都不做（每轮发送时由原生在空白会话里发，不依赖页面当前会话）；
+     *  · 非本机会话          → 只同步控制面板模式显示，不动官网页面。
+     *  真正「新开官网会话」只发生在发送时由 ApiService 按 ds_mode / ds_session_id 强制保证，切换会话本身不再新开。 */
     let pendingLocalSessionSwitch = false;
 
     function flushPendingLocalSessionSwitch() {
@@ -5360,13 +5441,35 @@ ${chunkBlock}
             if (!IS_APP) return;
             const target = conv || currentConv();
             const isLocal = providerOf(target).id === 'local';
-            // 控制面板「无状态模式」跟随当前对话的绑定状态（绑定中自动置为非无状态，解绑后恢复用户原值）
+            // 控制面板「无状态模式」显示当前对话的模式（开=全量，关=增量）
             syncBindModePref(target);
-            if (!isLocal) return;
+            if (!isLocal || !target) return;
+            if (localModeOf(target) !== DS_INC) return;
             const b = dsBindOf(target);
-            const sid = b && b.sid ? b.sid : '';
-            dsNativeSwitch(sid, target);
-            if (sid) { try { window.AIChatNative && window.AIChatNative.dsProbeUsage && window.AIChatNative.dsProbeUsage(sid); } catch (e) { } }
+            const sid = b && b.sid ? String(b.sid) : '';
+            if (!sid) return;
+            if (window.AIChatNative && window.AIChatNative.dsSwitchSession) {
+                window.AIChatNative.dsSwitchSession(sid);
+            }
+            try { window.AIChatNative && window.AIChatNative.dsProbeUsage && window.AIChatNative.dsProbeUsage(sid); } catch (e) { }
+        } catch (e) { }
+    }
+
+    /** 控制面板「无状态模式」开关 → 当前本机会话模式（开=全量 full，关=增量 incremental）。
+     *  用户拨动原生开关后 prefs.stateless 变化，这里轮询发现后应用到当前对话，并记为以后新对话的默认模式。 */
+    function dsSyncPanelToggle() {
+        try {
+            if (!IS_APP) return;
+            const st = localApiState() || {};
+            if (typeof st.stateless !== 'boolean') return;
+            if (_panelModeSeen === null) { syncBindModePref(currentConv()); return; }
+            if (st.stateless === _panelModeSeen) return;
+            _panelModeSeen = st.stateless;
+            const mode = st.stateless ? DS_FULL : DS_INC;
+            settings.localModeDefault = mode;
+            const c = currentConv();
+            if (c && isLocalConv(c)) { setLocalMode(c, mode); }
+            else { saveAll(); showToast(st.stateless ? '新对话默认：全量模式（无状态模式开）' : '新对话默认：增量模式（无状态模式关）', 'info', 2400); }
         } catch (e) { }
     }
 
@@ -5380,7 +5483,7 @@ ${chunkBlock}
             return;
         }
         // 两个都用本机 webapi 的对话：前一个还在生成时切走，不打断生成，
-        // 排队等它生成完，再按切会话规则给新对话恢复/新建 DeepSeek 官网会话
+        // 排队等它生成完，再把页面恢复到新对话对应的官网会话（仅增量已落定时需要）
         const _srcConv = turnConvId ? conversations[turnConvId] : null;
         const _deferLocalSwitch = !!(isGenerating && _srcConv && !isWaifuMode()
             && providerOf(_srcConv).id === 'local' && providerOf(conversations[id]).id === 'local');
@@ -5399,7 +5502,7 @@ ${chunkBlock}
         if (_deferLocalSwitch) {
             pendingLocalSessionSwitch = true;   // 等生成结束后由 finally 里补做切换
         } else {
-            notifyLocalSessionSwitch(conversations[id]);   // 真正换了选中对话，才通知本机 API 开新会话（绑定对话→恢复对应官网会话）
+            notifyLocalSessionSwitch(conversations[id]);   // 切到另一个本机增量会话且有 sid→恢复对应官网会话；其余不动（不再因切会话新开）
         }
         // 待发图片属于上一条对话，切走就清掉，避免串到别的对话里
         if (pendingImages.length) { pendingImages.splice(0); renderAttachPreview(); }
@@ -5445,13 +5548,13 @@ ${chunkBlock}
     async function clearCurrentConversation() {
         if (isGenerating) return;
         const clearConv = currentConv();
-        const clearBound = !!(clearConv && dsBindOf(clearConv));
-        if (!confirm(clearBound
-            ? '清空当前对话？其中的图片也会一并删除。\n（这个对话已绑定官网会话：清空后保留绑定，并换绑一条新的官网会话——下一条消息只带系统设定重新开始；官网里的旧会话仍保留在官网）'
+        const clearInc = !!(clearConv && isLocalConv(clearConv) && localModeOf(clearConv) === DS_INC && dsBindOf(clearConv));
+        if (!confirm(clearInc
+            ? '清空当前对话？其中的图片也会一并删除。\n（这个对话是增量模式：清空后会切换到一条新的官网会话——下一条消息只带系统设定重新开始；官网里的旧会话仍保留在官网）'
             : '清空当前对话？其中的图片也会一并删除。')) return;
         const conv = clearConv;
         if (conv) {
-            const oldBind = clearBound ? dsBindOf(conv) : null;
+            const oldBind = clearInc ? dsBindOf(conv) : null;
             const ids = (conv.messages || [])
                 .filter(m => m.type === 'image' && m.imageId)
                 .map(m => m.imageId);
@@ -5461,13 +5564,15 @@ ${chunkBlock}
             conv.messages = [];
             conv.summary = '';
             conv.compressedCount = 0;
+            try { delete conv.dsNotes; } catch (e) { }
             if (oldBind) {
-                // 清空 = 没有长历史了：保留绑定，直接换绑新的官网会话（pending，下一条消息只带系统设定）
-                // prevSid 记住旧 sid：在原生真正切到新会话之前，不许把旧 sid 同步回这个 pending 对话
+                // 清空 = 没有长历史了：保留增量模式，直接换一条新的官网会话（待种子，下一条消息只带系统设定）
+                // prevSid 记住旧 sid：在原生真正切到新会话之前，不许把旧 sid 同步回这个待种子对话
                 conv.dsBind = { sid: '', since: oldBind.since || Date.now(), boundAt: 0, prevSid: String(oldBind.sid || oldBind.prevSid || '') };
                 dsNativeSwitch('', conv);
                 syncBindModePref(conv);
-            } else if (providerOf(conv).id === 'local') {
+            } else if (isLocalConv(conv) && localModeOf(conv) === DS_INC) {
+                ensureLocalConvMode(conv);
                 dsNativeSwitch('', conv);
             }
             updateDsBindBtn();
@@ -5476,7 +5581,7 @@ ${chunkBlock}
         saveAll();
         updateContextUsage();
         updateStats();
-        showToast(clearBound ? '对话已清空，已换绑新的官网会话' : '对话已清空', 'info', 1800);
+        showToast(clearInc ? '对话已清空，已切换到新的官网会话' : '对话已清空', 'info', 1800);
     }
 
     async function clearAllData() {
@@ -5754,7 +5859,7 @@ ${chunkBlock}
         const p = currentProvider();
         updateDsBindBtn();
         const convNow = currentConv();
-        const bind = dsBindAvailable() ? dsBindOf(convNow) : null;
+        const bind = (IS_APP && isLocalConv(convNow) && localModeOf(convNow) === DS_INC) ? dsBindOf(convNow) : null;
         if (bind) {
             syncDsBindFromNative();
             const st = dsNativeState() || {};
@@ -5770,7 +5875,7 @@ ${chunkBlock}
             if (!sid) mainTxt = '待建立（发送下一条消息后按官网会话官方用量统计）';
             else if (switching && tokens <= 0) mainTxt = '切换中…';
             else mainTxt = fmtWan(tokens) + ' / ' + fmtWan(limit) + ' tokens（' + pct + '%）' + (switching ? ' · 切换中…' : '');
-            el.textContent = '上下文（官网会话）：' + mainTxt;
+            el.textContent = '上下文（增量模式·官网会话）：' + mainTxt;
             el.className = (pct >= warnPct) ? 'context-usage warning' : 'context-usage';
             const bm = document.getElementById('ctx-meter-fill');
             if (bm) {
@@ -5792,7 +5897,8 @@ ${chunkBlock}
         const warnPct = providerWarnPercent();
         const pct = Math.min(100, Math.round((len / limit) * 100));
         const extra = p.type === 'free' ? '；免费接口请求体硬上限 256 KB' : '';
-        el.textContent = `上下文：${len} 字符 / ${(bytes / 1024).toFixed(1)} KB（${pct}%，上限 ${limit}${extra}）`;
+        const _modeTagTxt = (IS_APP && isLocalConv(convNow) && localModeOf(convNow) === DS_FULL) ? '（全量模式·每轮完整发送）' : '';
+        el.textContent = `上下文${_modeTagTxt}：${len} 字符 / ${(bytes / 1024).toFixed(1)} KB（${pct}%，上限 ${limit}${extra}）`;
         el.className = (pct >= warnPct) ? 'context-usage warning' : 'context-usage';
 
         // 对话行为区的进度条
@@ -5840,8 +5946,10 @@ ${chunkBlock}
         ensureProviders();
         if (!settings.providers.some(x => x.id === id)) return;
         const conv = currentConv();
-        if (conv) conv.providerId = id;
-        else settings.chatProviderId = id;
+        if (conv) {
+            conv.providerId = id;
+            if (id === 'local') ensureLocalConvMode(conv);
+        } else settings.chatProviderId = id;
         saveAll();
         renderProviderList();
         renderProviderSelects();
@@ -5920,7 +6028,10 @@ ${chunkBlock}
                     if (!settings.providers.some(x => x.id === settings.chatProviderId)) settings.chatProviderId = settings.providers[0].id;
                     // 引用被删接口的对话回退到默认接口
                     Object.values(conversations).forEach(c => {
-                        if (c && c.providerId && !settings.providers.some(x => x.id === c.providerId)) c.providerId = settings.chatProviderId;
+                        if (c && c.providerId && !settings.providers.some(x => x.id === c.providerId)) {
+                            c.providerId = settings.chatProviderId;
+                            if (c.providerId === 'local') ensureLocalConvMode(c);
+                        }
                     });
                     saveAll(); renderProviderList(); renderProviderSelects(); refreshCtxInputs(); updateDsBindBtn();
                     syncApiEngine(true);
@@ -6187,31 +6298,31 @@ ${chunkBlock}
     function refreshCtxInputs() {
         const cp = currentProvider();
         const convNow = currentConv();
-        const bind = dsBindAvailable() ? dsBindOf(convNow) : null;
+        const bind = (IS_APP && isLocalConv(convNow) && localModeOf(convNow) === DS_INC) ? dsBindOf(convNow) : null;
         const nameEl = $('#ctx-provider-name');
         const maxInput = $('#set-maxlen');
         const warnInput = $('#set-warn');
         const hint = $('#bind-hint');
         if (bind) {
-            // 绑定会话：上限/阈值按官网会话口径展示并锁定（提醒阈值固定 70%）
+            // 增量模式：上限/阈值按官网会话口径展示并锁定（提醒阈值固定 70%）
             const st = dsNativeState() || {};
             const limit = Number(st.limit) || 1000000;
-            if (nameEl) nameEl.textContent = `当前：${cp.name} · 已绑定官网会话`;
+            if (nameEl) nameEl.textContent = `当前：${cp.name} · 增量模式`;
             if (maxInput) {
                 maxInput.value = limit;
                 maxInput.readOnly = true; maxInput.style.opacity = '0.55';
-                maxInput.title = '已绑定官网会话：上限按官网会话 tokens 计（在控制面板「上下文上限（tokens）」里改）';
+                maxInput.title = '增量模式：上限按官网会话 tokens 计（在控制面板「上下文上限（tokens）」里改）';
             }
             if (warnInput) {
                 warnInput.value = DS_BIND_LIMIT_PCT;
                 warnInput.readOnly = true; warnInput.style.opacity = '0.55';
-                warnInput.title = '绑定会话提醒阈值固定 ' + DS_BIND_LIMIT_PCT + '%：达到后自动总结并换绑新的官网会话';
+                warnInput.title = '增量模式提醒阈值固定 ' + DS_BIND_LIMIT_PCT + '%：达到后自动总结并切换到新的官网会话';
             }
             if (hint) {
                 hint.style.display = '';
-                hint.innerHTML = '当前对话已绑定 DeepSeek 官网会话' + (bind.sid ? '（' + String(bind.sid).slice(0, 8) + '）' : '（待建立）')
-                    + '：上下文按官网会话官方用量统计；提醒阈值锁定 ' + DS_BIND_LIMIT_PCT + '%（达到后自动总结并换绑新官网会话）；'
-                    + '上限/阈值这里显示的是官网口径（tokens）。清空对话会换绑新官网会话；切到别的接口时绑定休眠，切回后新增消息补进原会话；编辑/重新生成/删除消息不改绑，只在下一轮附一句修订说明。';
+                hint.innerHTML = '当前对话为增量模式，固定使用 DeepSeek 官网会话' + (bind.sid ? '（' + String(bind.sid).slice(0, 8) + '）' : '（待建立）')
+                    + '：上下文按官网会话官方用量统计；提醒阈值锁定 ' + DS_BIND_LIMIT_PCT + '%（达到后自动总结并切换到新官网会话）；'
+                    + '上限/阈值这里显示的是官网口径（tokens）。清空对话 / 手动总结会切换到新官网会话；切到别的接口时官网会话休眠，切回后新增消息自动补进原会话；编辑/重新生成/删除消息不换会话，只在下一轮附修订说明；被官网撤回的轮次会在下一轮自动补回。';
             }
             updateContextUsage();
             return;
@@ -6230,7 +6341,10 @@ ${chunkBlock}
         if (hint) {
             if (convNow) {
                 hint.style.display = '';
-                hint.innerHTML = '聊天接口与限额跟随当前对话；开启「会话绑定」后，上下文改按 DeepSeek 官网会话官方用量统计。';
+                const _isFullLocal = (IS_APP && isLocalConv(convNow) && localModeOf(convNow) === DS_FULL);
+                hint.innerHTML = '聊天接口与限额跟随当前对话；' + (_isFullLocal
+                    ? '当前本机会话为「全量模式」（控制面板「无状态模式」开）：每轮在空白官网会话里发送系统设定＋摘要＋全部历史，不依赖服务端记忆。'
+                    : '本机接口的全量 / 增量模式在控制面板「无状态模式」里切换（开=全量，关=增量）。');
             } else { hint.style.display = 'none'; hint.innerHTML = ''; }
         }
         updateContextUsage();
@@ -6541,8 +6655,8 @@ ${chunkBlock}
         settings.tavilyKey = ($('#set-searchkey').value || '').trim();
         savePromptsFromUI();
         const cp = currentProvider();
-        // 绑定会话时这两个输入框显示的是官网口径（tokens / 锁定 70%），不能写回接口设置
-        const boundNow = !!(dsBindAvailable() && dsBindOf(currentConv()));
+        // 增量模式时这两个输入框显示的是官网口径（tokens / 锁定 70%），不能写回接口设置
+        const boundNow = !!(dsBindAvailable() && isLocalConv(currentConv()) && localModeOf(currentConv()) === DS_INC && dsBindOf(currentConv()));
         if (!boundNow) {
             const wantMax = parseInt($('#set-maxlen').value, 10) || 80000;
             cp.maxChars = cp.type === 'free' ? 80000 : Math.min(1000000, Math.max(4000, wantMax));
@@ -6781,9 +6895,9 @@ ${chunkBlock}
                     const c = data.conversations[key];
                     if (!c || !c.id) continue;
                     if (!IS_APP) {
-                        // 网页端不认绑定：去掉 dsBind 与 dsSid 标记，会话其余内容（摘要/消息/人设/接口）照常保留
-                        try { delete c.dsBind; delete c.dsNotes; } catch (e) { }
-                        if (Array.isArray(c.messages)) c.messages.forEach(m => { try { if (m) delete m.dsSid; } catch (e) { } });
+                        // 网页端没有本机接口：去掉本机会话模式 / 绑定与送达标记，会话其余内容（摘要/消息/人设/接口）照常保留
+                        try { delete c.dsBind; delete c.dsNotes; delete c.dsMode; } catch (e) { }
+                        if (Array.isArray(c.messages)) c.messages.forEach(m => { try { if (m) { delete m.dsSid; delete m.dsPending; delete m.dsRecalled; } } catch (e) { } });
                     } else if (!c.providerId) {
                         c.providerId = settings.chatProviderId;
                     }
@@ -7102,7 +7216,6 @@ ${chunkBlock}
         });
 
         // 顶栏按钮
-        $('#ds-bind-btn').addEventListener('click', toggleDsBind);
         $('#summary-btn').addEventListener('click', manualSummary);
         $('#fullscreen-btn').addEventListener('click', toggleFullscreen);
         $('#settings-top-btn').addEventListener('click', openSettings);
@@ -7135,12 +7248,13 @@ ${chunkBlock}
                         if (typeof e.dark === 'boolean') window.__aichatTheme(e.dark);
                     } catch (x) { }
                 }, 5000);
-                // 会话绑定：定时刷新官网会话用量（官方累计值）并检测绑定会话是否失效（被删 / 换账号）
+                // 定时：① 同步控制面板「无状态模式」开关（用户可能在控制面板拨动过）② 仅增量模式刷新官网会话用量并检测失效
                 setInterval(() => {
                     try {
-                        if (!document.body.classList.contains('list-mode') && dsBindOf(currentConv())) dsPollBind();
+                        dsSyncPanelToggle();
+                        if (!document.body.classList.contains('list-mode') && localIncrementalOn(currentConv())) dsPollBind();
                     } catch (x) { }
-                }, 2500);
+                }, 2000);
             }
             // 跟随系统深浅色（设置里选「跟随系统」时）
             try {
@@ -7750,8 +7864,21 @@ ${chunkBlock}
             ensureDeepseekGirlPreset();
             settings._presetDeepseekGirlV1 = true;
         }
+        // v8：统一模型 —— 本机会话只有 全量(full) / 增量(incremental) 两种模式，预置会话固定默认增量
+        if (!settings._defaultsV8) {
+            if (settings.localModeDefault !== DS_FULL && settings.localModeDefault !== DS_INC) settings.localModeDefault = DS_INC;
+            const pg = conversations[PRESET_DEEPSEEK_GIRL.id];
+            if (pg && pg.providerId === 'local') {
+                pg.dsMode = DS_INC;
+                if (!pg.dsBind || typeof pg.dsBind !== 'object') pg.dsBind = { sid: '', since: Date.now(), boundAt: 0 };
+            }
+            Object.values(conversations).forEach(c => { if (c && c.providerId === 'local' && c.dsMode !== DS_FULL && c.dsMode !== DS_INC) c.dsMode = DS_INC; });
+            settings._defaultsV8 = true;
+            saveAll();
+        }
         ensureProviders();
         saveAll();
+        try { if (IS_APP) syncBindModePref(currentConv()); } catch (e) { }
 
         applyTheme();
         applyBackground();

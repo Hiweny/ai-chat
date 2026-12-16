@@ -79,7 +79,9 @@ src = src.replace(/\}\)\(\);\s*$/, `
         dsBackfillMsgs, dsBackfillTextFor, freshSettings, addDsEditNote, dsNotesTextFor, stripSpeakerLead,
         parseSkillCall, stripSkillCall, stripSkillStreaming, allSkills, convSkillEnabled, setConvSkillEnabled,
         buildSkillInjection, parseSkillImport, getPrompt, PROMPT_DEFAULTS,
-        skillCatalogBlock, imageGenOn, DEFAULT_AVATAR_USER, PRESET_DEEPSEEK_GIRL, setConvSkillEnabled };
+        skillCatalogBlock, imageGenOn, DEFAULT_AVATAR_USER, PRESET_DEEPSEEK_GIRL, setConvSkillEnabled,
+        localModeOf, setLocalMode, ensureLocalConvMode, dsPendingMsgs, dsTagMsg, dsSettleTurn, parseDsMeta, dsHasBackfill,
+        _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -473,13 +475,13 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('补回文本包含分隔标记与缺失历史', /【补回历史】/.test(T.dsBackfillTextFor(mixed)) && /\[AI\]：d/.test(T.dsBackfillTextFor(mixed)));
     ok('全部已标记：无需补回', T.dsBackfillMsgs(tagged).length === 0 && T.dsBackfillTextFor(tagged) === '');
     // 编辑/重新生成/删除：不改绑，改记修订说明
-    const cnote = { id: 'note1', dsBind: { sid: 's1' }, messages: [{ role: 'user', content: 'x', dsSid: 's1' }] };
+    const cnote = { id: 'note1', providerId: 'local', dsMode: 'incremental', dsBind: { sid: 's1' }, messages: [{ role: 'user', content: 'x', dsSid: 's1' }] };
     T.addDsEditNote(cnote, '用户删除了一条历史消息');
     ok('修订说明记录在对话上', Array.isArray(cnote.dsNotes) && cnote.dsNotes.length === 1);
     ok('修订说明压缩成一句话并含内容', /（补充：用户刚才改过上面的对话记录——/.test(T.dsNotesTextFor(cnote)) && T.dsNotesTextFor(cnote).includes('用户删除了一条历史消息'));
     for (let i = 0; i < 8; i++) T.addDsEditNote(cnote, 'note' + i);
     ok('修订说明最多保留最近 5 条', cnote.dsNotes.length === 5);
-    ok('未绑定对话不记录修订说明', (() => { const c2 = { messages: [] }; T.addDsEditNote(c2, 'x'); return !c2.dsNotes; })());
+    ok('种子未落定 / 全量模式不记录修订说明', (() => { const c2 = { providerId: 'local', dsMode: 'incremental', dsBind: { sid: '' }, messages: [] }; T.addDsEditNote(c2, 'x'); const c3 = { providerId: 'local', dsMode: 'full', dsBind: { sid: 's1' }, messages: [] }; T.addDsEditNote(c3, 'x'); return !c2.dsNotes && !c3.dsNotes; })());
     // 模型输出剥离说话人前缀
     ok('剥离 AI：前缀', T.stripSpeakerLead('AI：你好呀') === '你好呀');
     ok('剥离 【助手】：前缀', T.stripSpeakerLead('【助手】：你好') === '你好');
@@ -500,8 +502,9 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('stripSkillStreaming 正常文本不动', T.stripSkillStreaming('你好呀') === '你好呀');
 
     const ids = T.allSkills().map(x => x.id);
-    ok('内置技能包含 梗鲸表情包/动漫美少女图片/计算/PDF/GitHub/技能创建器',
-        ['meme', 'anime_pic', 'calc', 'pdf_read', 'github', 'skill_creator'].every(x => ids.includes(x)));
+    ok('内置技能包含 梗鲸表情包/动漫美少女图片/计算/PDF/技能创建器，且已移除 网页API侦查 / GitHub速查',
+        ['meme', 'anime_pic', 'calc', 'pdf_read', 'skill_creator'].every(x => ids.includes(x))
+        && !ids.includes('github') && !ids.includes('recon_webapi') && ids.length === 5);
     const c1 = { skills: { enabled: {} } };
     ok('对话内技能默认启用', T.convSkillEnabled(c1, 'meme') === true);
     T.setConvSkillEnabled(c1, 'meme', false);
@@ -518,17 +521,15 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     const imp = T.parseSkillImport('说明\n```skill\n{"name":"天气查询","desc":"查天气","content":"打开 wttr.in 查询"}\n```');
     ok('parseSkillImport 解析 skill 代码块', imp.name === '天气查询' && imp.desc === '查天气' && imp.content === '打开 wttr.in 查询');
     ok('skills 默认设置存在', Array.isArray(T.freshSettings().customSkills));
-    ok('内置技能新增 recon_webapi 且技能创建器排第一', T.allSkills()[0].id === 'skill_creator' && T.allSkills().some(x => x.id === 'recon_webapi'));
-    ok('技能分类：skill_creator 纯描述 / recon_webapi 联网 / 其他内置联网',
+    ok('技能创建器排第一且已无 recon_webapi/github', T.allSkills()[0].id === 'skill_creator' && !T.allSkills().some(x => x.id === 'recon_webapi' || x.id === 'github'));
+    ok('技能分类：skill_creator 纯描述 / 其他内置联网',
         T.allSkills().find(x => x.id === 'skill_creator').cat === 'prompt'
-        && T.allSkills().find(x => x.id === 'recon_webapi').cat === 'net'
         && T.allSkills().find(x => x.id === 'meme').cat === 'net');
     ok('技能目录按类别标注且无优先级/不必加载说法',
         /\[联网型\]/.test(T.skillCatalogBlock()) && /\[纯描述型\]/.test(T.skillCatalogBlock())
         && !/不必加载技能/.test(T.skillCatalogBlock()) && /不是二选一/.test(T.skillCatalogBlock()));
     const impNet = T.parseSkillImport('```skill\n{"name":"接口侦查","desc":"查接口","category":"net","content":"用 open 读 JSON"}\n```');
     ok('parseSkillImport 支持 category 分类', impNet.cat === 'net');
-    ok('网页 API 侦查技能包含 view_source 与输出表格要求', (() => { const x = T.allSkills().find(x => x.id === 'recon_webapi'); return /view_source/.test(x.content) && /接口地址/.test(x.content) && /不要尝试绕过/.test(x.content); })());
     ok('skill_creator 要求创建前先加载且输出 category', (() => { const x = T.allSkills().find(x => x.id === 'skill_creator'); return /必须先输出 @@skill@@/.test(x.content) && /"category"/.test(x.content); })());
     ok('预设会话 DeepSeek娘字段完整且默认本机绑定', T.PRESET_DEEPSEEK_GIRL.title === 'DeepSeek娘'
         && /DeepSeek娘/.test(T.PRESET_DEEPSEEK_GIRL.systemPrompt)
@@ -547,6 +548,99 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     }
 }
 
+
+// ========== 统一会话模型：全量 / 增量 模式 ==========
+{
+    ok('新对话默认模式为增量模式', T.freshSettings().localModeDefault === 'incremental');
+    const cf = { id: 'm1', providerId: 'local', dsMode: 'full', messages: [] };
+    ok('localModeOf 识别 full / incremental', T.localModeOf(cf) === 'full' && T.localModeOf({ providerId: 'local', dsMode: 'incremental' }) === 'incremental');
+    const ci = { id: 'm2', providerId: 'local', messages: [], dsBind: { sid: '' } };
+    ok('无 dsMode 旧数据：有 dsBind 视为增量', T.localModeOf(ci) === 'incremental');
+    const cnew = { id: 'm3', providerId: 'local', messages: [] };
+    T.ensureLocalConvMode(cnew);
+    ok('ensureLocalConvMode：增量模式自动补 dsBind', cnew.dsMode === 'incremental' && cnew.dsBind && cnew.dsBind.sid === '');
+    const cs = { id: 'm4', providerId: 'local', dsMode: 'incremental', dsBind: { sid: 'old-sid' }, messages: [{ role: 'user', content: 'a', dsSid: 'old-sid' }] };
+    T.setLocalMode(cs, 'full', { silent: true });
+    ok('切到全量模式：记录 dsMode=full', cs.dsMode === 'full');
+    T.setLocalMode(cs, 'incremental', { silent: true });
+    ok('切回增量模式：进入待种子状态（清空旧 sid 与 dsSid）', cs.dsBind.sid === '' && cs.dsBind.prevSid === 'old-sid' && !cs.messages[0].dsSid);
+}
+// ========== 增量模式：送达确认 + 智能回填状态机 ==========
+{
+    const c = { id: 'ar', providerId: 'local', dsMode: 'incremental', dsBind: { sid: 'S1' }, messages: [] };
+    const metaOf = (recalled, sid = 'S1') => ({ recalled: !!recalled, sid: sid, mode: 'incremental' });
+    // 第 1 轮：正常
+    const u1 = { role: 'user', content: '问题1' }, a1 = { role: 'assistant', content: '回答1' };
+    T.dsTagMsg(c, u1); c.messages.push(u1);
+    T._setTurnMetaForTest(metaOf(false));
+    T.dsTagMsg(c, a1); a1.dsSid = 'S1'; c.messages.push(a1); T.dsSettleTurn(c, a1);
+    ok('正常轮：user+assistant 均确认已进入服务端上下文', !u1.dsPending && !a1.dsPending && u1.dsSid === 'S1' && a1.dsSid === 'S1' && T.dsPendingMsgs(c).length === 0);
+    // 第 2 轮：被撤回
+    const u2 = { role: 'user', content: '问题2' }, a2 = { role: 'assistant', content: '回答2' };
+    T.dsTagMsg(c, u2); c.messages.push(u2);
+    T._setTurnMetaForTest(metaOf(true));
+    T.dsTagMsg(c, a2); c.messages.push(a2); T.dsSettleTurn(c, a2);
+    ok('被撤回轮：assistant 标 dsRecalled，本轮 user+assistant 记为待补回', a2.dsRecalled === true && u2.dsPending === true && a2.dsPending === true);
+    ok('第 2 轮被撤回后：待补回列表 = [问题2, 回答2]', T.dsPendingMsgs(c).length === 2 && T.dsPendingMsgs(c)[0].content === '问题2' && T.dsPendingMsgs(c)[1].content === '回答2');
+    const bf2 = T.dsBackfillTextFor(c);
+    ok('补回文本按顺序包含被撤回轮', /问题2/.test(bf2) && /回答2/.test(bf2) && bf2.indexOf('问题2') < bf2.indexOf('回答2') && /【补回历史】/.test(bf2));
+    // 第 3 轮：又被撤回 → 从第一条待补回（第 2 轮）起连续累积
+    const u3 = { role: 'user', content: '问题3' }, a3 = { role: 'assistant', content: '回答3' };
+    T.dsTagMsg(c, u3); c.messages.push(u3);
+    T._setTurnMetaForTest(metaOf(true));
+    T.dsTagMsg(c, a3); c.messages.push(a3); T.dsSettleTurn(c, a3);
+    const p3 = T.dsPendingMsgs(c);
+    ok('连续撤回：从第一个被撤回轮起累积 [问题2,回答2,问题3,回答3]', p3.length === 4 && p3.map(m => m.content).join(',') === '问题2,回答2,问题3,回答3');
+    // 第 4 轮：本轮正常 → 证明补回历史（及本轮）都进入服务端上下文，全部确认，恢复增量
+    const u4 = { role: 'user', content: '问题4' }, a4 = { role: 'assistant', content: '回答4' };
+    T.dsTagMsg(c, u4); c.messages.push(u4);
+    T._setTurnMetaForTest(metaOf(false));
+    T.dsTagMsg(c, a4); c.messages.push(a4); T.dsSettleTurn(c, a4);
+    ok('出现一次非撤回后：全部待补回清空（恢复普通增量投喂）', T.dsPendingMsgs(c).length === 0 && c.messages.every(m => !m.dsPending && m.dsSid === 'S1'));
+    // 再撤回同样处理
+    const u5 = { role: 'user', content: '问题5' }, a5 = { role: 'assistant', content: '回答5' };
+    T.dsTagMsg(c, u5); c.messages.push(u5);
+    T._setTurnMetaForTest(metaOf(true));
+    T.dsTagMsg(c, a5); c.messages.push(a5); T.dsSettleTurn(c, a5);
+    ok('之后再次撤回：只补 [问题5,回答5]', T.dsPendingMsgs(c).map(m => m.content).join(',') === '问题5,回答5');
+    // 其它接口新增的消息（无 dsSid）也会进入待补回
+    c.messages.push({ role: 'user', content: '别家提问' }, { role: 'assistant', content: '别家回答' });
+    const p6 = T.dsPendingMsgs(c);
+    ok('其它接口新增的消息并入补回列表末尾', p6.length === 4 && p6[2].content === '别家提问' && p6[3].content === '别家回答');
+}
+// ========== 增量种子 / 中止未确认 ==========
+{
+    const c = { id: 'seed', providerId: 'local', dsMode: 'incremental', dsBind: { sid: '' }, messages: [] };
+    const u0 = { role: 'user', content: '旧消息' }, a0 = { role: 'assistant', content: '旧回复' };
+    c.messages.push(u0, a0);
+    const u1 = { role: 'user', content: '首个增量问题' }, a1 = { role: 'assistant', content: '首个增量回答' };
+    T.dsTagMsg(c, u1); c.messages.push(u1);
+    T._setTurnMetaForTest({ recalled: false, sid: 'NEW1', mode: 'incremental' });
+    T.dsTagMsg(c, a1); c.messages.push(a1); T.dsSettleTurn(c, a1);
+    ok('种子正常：落到新 sid，并把全部历史确认进该 sid', c.dsBind.sid === 'NEW1' && c.messages.every(m => m.dsSid === 'NEW1' && !m.dsPending));
+    // 中止/无 meta：本轮记为待补回
+    const c2 = { id: 'ab', providerId: 'local', dsMode: 'incremental', dsBind: { sid: 'S2' }, messages: [{ role: 'user', content: 'q1', dsSid: 'S2' }, { role: 'assistant', content: 'a1', dsSid: 'S2' }] };
+    const u2 = { role: 'user', content: 'q2' }; T.dsTagMsg(c2, u2); c2.messages.push(u2);
+    T._setTurnMetaForTest(null);
+    T.dsSettleTurn(c2, u2);
+    ok('本轮中止/失败（无 meta）：记为待补回，不丢失', u2.dsPending === true && T.dsPendingMsgs(c2).length === 1);
+    // 种子轮被撤回：更早历史仍确认，只补当前轮
+    const c3 = { id: 'seed2', providerId: 'local', dsMode: 'incremental', dsBind: { sid: '' }, messages: [{ role: 'user', content: 'older u' }, { role: 'assistant', content: 'older a' }] };
+    const u3 = { role: 'user', content: 'seed u' }, a3 = { role: 'assistant', content: 'seed a' };
+    T.dsTagMsg(c3, u3); c3.messages.push(u3);
+    T._setTurnMetaForTest({ recalled: true, sid: 'NEW2', mode: 'incremental' });
+    T.dsTagMsg(c3, a3); c3.messages.push(a3); T.dsSettleTurn(c3, a3);
+    ok('种子轮被撤回：更早历史确认，只补当前轮 user+assistant', c3.dsBind.sid === 'NEW2' && !c3.messages[0].dsPending && T.dsPendingMsgs(c3).map(m => m.content).join(',') === 'seed u,seed a');
+}
+// ========== 响应 meta 解析 ==========
+{
+    const o = { meta: null };
+    T.parseDsMeta({ ds_meta: { recalled: true, session_id: 'abc', mode: 'incremental' } }, o);
+    ok('parseDsMeta 解析 recalled / session_id', o.meta && o.meta.recalled === true && o.meta.sid === 'abc' && o.meta.mode === 'incremental');
+    const o2 = { meta: null };
+    T.parseDsMeta({ choices: [] }, o2);
+    ok('普通分片不影响 meta', o2.meta === null);
+}
 console.log('\n============ 结果 ============');
 for (const [st, n, e] of R) console.log(`${st}  ${n}${e ? '  (' + e + ')' : ''}`);
 const fails = R.filter(r => r[0] === 'FAIL').length;

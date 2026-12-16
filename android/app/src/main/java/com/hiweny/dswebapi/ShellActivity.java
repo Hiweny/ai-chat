@@ -814,7 +814,7 @@ public class ShellActivity extends Activity {
         set.addView(makeRow("超时（秒）", "timeout"));
         set.addView(makeRowCycle("思考策略", "thinking_mode", new String[]{"auto", "on", "off"}, "跟随/强制开/强制关"));
         set.addView(makeRowCycle("搜索策略", "search_mode", new String[]{"auto", "on", "off"}, "DeepSeek 自带的联网搜索：默认开（服务端完成，优先于 AIChat 的联网）"));
-        set.addView(makeSwitch("无状态模式", "每次发送完整对话（不依赖官网会话记忆）", "stateless"));
+        set.addView(makeSwitch("无状态模式（全量模式）", "开 = 全量模式：每轮在空白官网会话里发送完整历史＋摘要（不依赖服务端记忆，不需要回填）；关 = 增量模式：固定一条官网会话，只发新增量（依赖服务端上下文，带智能回填）。跟随当前 AI Chat 本机会话自动同步", "stateless"));
         set.addView(makeSwitch("自动新开对话", "上下文达阈值时自动新建对话，并尽力删除旧会话", "auto_newchat"));
         set.addView(makeRow("上下文上限（tokens）", "context_tokens"));
         set.addView(makeRow("单次输入上限（字符）", "max_prompt_chars"));
@@ -934,7 +934,7 @@ public class ShellActivity extends Activity {
         col.addView(h);
         row.addView(col);
         Switch sw = new Switch(this);
-        boolean defOn = "keep_screen".equals(key) || "stateless".equals(key)
+        boolean defOn = "keep_screen".equals(key)
                 || "auto_newchat".equals(key) || "pre_switch".equals(key);
         sw.setChecked(Util.prefs(this).getBoolean(key, defOn));
         sw.setOnCheckedChangeListener((b, checked) -> {
@@ -1147,13 +1147,12 @@ public class ShellActivity extends Activity {
         }
         if (tvLog != null) tvLog.setText(Util.logText());
         if (swStateless != null) {
-            boolean statelessVal = Util.prefs(this).getBoolean("stateless", true);
-            boolean inBind = Util.prefs(this).contains("stateless_before_bind");
+            boolean statelessVal = Util.prefs(this).getBoolean("stateless", false);
             if (swStateless.isChecked() != statelessVal) swStateless.setChecked(statelessVal);
-            swStateless.setEnabled(!inBind);
-            if (hintStateless != null) hintStateless.setText(inBind
-                    ? "会话绑定进行中：已自动切换为非无状态（增量模式），关闭绑定后自动恢复原设置"
-                    : "每次发送完整对话（不依赖官网会话记忆）");
+            swStateless.setEnabled(true);
+            if (hintStateless != null) hintStateless.setText(statelessVal
+                    ? "全量模式：每轮在空白官网会话里发送完整历史＋摘要（不依赖服务端记忆）"
+                    : "增量模式：固定一条官网会话，只发新增量（依赖服务端上下文，带智能回填）");
         }
     }
 

@@ -482,7 +482,7 @@ public class ApiService extends Service {
     }
 
     /** 每轮回复结束后累计会话上下文；达到阈值则自动新建对话并尽力删除旧会话。 */
-    private void afterReply(JSONObject r, String promptText) {
+    private void afterReply(JSONObject r, String promptText, boolean noRotate) {
         try {
             long promptTok = estTokens(promptText);
             long accTok = r == null ? 0L : r.optLong("accTokens", 0L);
@@ -503,7 +503,7 @@ public class ApiService extends Service {
                 pct = newChatThresholdPct();
                 long threshold = limit * pct / 100;
                 boundHere = !sid.isEmpty() && sid.equals(sBoundSessionId);
-                if (autoNewChat() && !boundHere && threshold > 0 && used >= threshold && inflight.get() <= 1) {
+                if (autoNewChat() && !boundHere && !noRotate && threshold > 0 && used >= threshold && inflight.get() <= 1) {
                     rememberTokens(sid, used);
                     rotate = true;
                     sSessionTokens = 0;
@@ -634,25 +634,20 @@ public class ApiService extends Service {
         return false;
     }
 
-    /** 会话绑定 ↔ 控制面板「无状态模式」开关同步：绑定中强制非无状态（走增量），解绑恢复用户原值。 */
-    public static void syncBindMode(Context ctx, boolean bound) {
+    /** 前端当前对话模式 ↔ 控制面板「无状态模式」开关同步：开(full)=全量模式，关(incremental)=增量模式。
+     *  说明：AI Chat 的每个本机请求都会显式带 ds_mode，不依赖这个 pref；它只用于控制面板开关的显示与
+     *  旧客户端 / 其它 OpenAI 客户端走「无 ds_mode」兼容路径时的默认行为。 */
+    public static void syncBindMode(Context ctx, boolean fullMode) {
         if (ctx == null) { ApiService s = sInstance; if (s != null) ctx = s; }
         if (ctx == null) ctx = sCtx;
         if (ctx == null) return;
         try {
             android.content.SharedPreferences sp = Util.prefs(ctx);
             boolean cur = sp.getBoolean("stateless", true);
-            if (bound) {
-                if (!sp.contains("stateless_before_bind")) sp.edit().putBoolean("stateless_before_bind", cur).apply();
-                if (cur) {
-                    sp.edit().putBoolean("stateless", false).apply();
-                    Util.log("会话绑定开启 → 无状态模式自动切为关闭（增量模式）");
-                }
-            } else if (sp.contains("stateless_before_bind")) {
-                boolean prev = sp.getBoolean("stateless_before_bind", true);
-                sp.edit().putBoolean("stateless", prev).remove("stateless_before_bind").apply();
-                if (prev != cur) Util.log("会话绑定关闭 → 无状态模式恢复为 " + (prev ? "开启" : "关闭"));
-            }
+            android.content.SharedPreferences.Editor ed = sp.edit();
+            if (sp.contains("stateless_before_bind")) ed.remove("stateless_before_bind");
+            if (cur != fullMode) ed.putBoolean("stateless", fullMode);
+            ed.apply();
         } catch (Throwable ignored) {}
     }
 
@@ -889,17 +884,29 @@ public class ApiService extends Service {
 
         final String model = body.optString("model", "deepseek");
         final boolean stream = body.optBoolean("stream", false);
-        // 会话绑定标记（前端请求体带）：'' 不绑定；'pending' 绑定待落定（本次仍发完整上下文做种子）；
-        // '<sid>' 已绑定到该官网会话（本次走增量模式，历史交给官网会话记忆）
-        final boolean freshSession = body.optBoolean("ds_fresh_session", false);   // 总结分块：先换新官网会话再发
+        // ===== 本机会话模式（AI Chat 前端统一模型）=====
+        //   ds_mode = "full"        全量模式（控制面板「无状态模式」开）：每轮完整历史，每次请求在新的空白官网会话里发，不依赖服务端上下文、不需要回填
+        //   ds_mode = "incremental" 增量模式（控制面板「无状态模式」关）：固定一条官网会话；ds_session_id 为空=种子（完整上下文），非空=增量（只发新增量）
+        //   兼容旧客户端：没有 ds_mode 时按旧的 ds_session_bind / stateless 开关处理
+        final boolean freshSession = body.optBoolean("ds_fresh_session", false);   // 总结分块 / 后台请求：先确保在空白官网会话里再发
         final boolean summaryMode = body.optBoolean("ds_summary_mode", false);     // 总结请求：放宽单次提示词上限
-        final String bindRaw = body.optString("ds_session_bind", "").trim();
-        final boolean bindPending = "pending".equals(bindRaw);
+        final String modeRaw = body.optString("ds_mode", "").trim();
+        final boolean explicitFull = "full".equals(modeRaw);
+        final boolean explicitInc = "incremental".equals(modeRaw);
+        final String legacyBind = body.optString("ds_session_bind", "").trim();
+        final boolean legacyBound = !explicitFull && !explicitInc && !legacyBind.isEmpty();
+        final boolean incManaged = explicitInc || legacyBound;      // 由本服务管理官网会话的增量模式
+        final boolean fullManaged = explicitFull;                   // 由本服务管理官网会话的全量模式（每轮空白会话）
+        final String bindRaw = explicitInc ? body.optString("ds_session_id", "").trim() : legacyBind;
+        final boolean bindPending = incManaged && (bindRaw.isEmpty() || "pending".equals(bindRaw));
         final String bindSid = bindPending ? "" : bindRaw;
-        final boolean bindMode = bindPending || !bindSid.isEmpty();
-        // pending（绑定刚开启、官网会话还没落定）：这次要发完整上下文把旧对话「种」进新官网会话；
-        // 已绑定（sid）：走增量模式，只带新消息，历史交给官网会话记忆
-        final boolean stateless = bindPending ? true : (bindMode ? false : Util.prefs(this).getBoolean("stateless", true));
+        final boolean bindMode = incManaged;
+        // PromptBuilder 的 stateless 参数语义 = 「完整上下文」：
+        //   全量模式 / 增量种子 → true；增量已落定 → false（只发增量）；旧客户端 → 沿用控制面板 stateless 开关
+        final boolean stateless = fullManaged ? true
+                : incManaged ? bindPending
+                : Util.prefs(this).getBoolean("stateless", true);
+        final String modeTag = fullManaged ? "full" : (incManaged ? "incremental" : "legacy");
         // 控制面板「搜索策略」默认开启：交给 DeepSeek 网页自带的联网搜索（服务端完成）
         final boolean webSearchOn = "on".equals(Util.prefs(this).getString("search_mode", "on"));
         // 前端（AI Chat）已在系统提示词里提供本机内置联网能力说明时，不再注入旧的内置 WEB_SEARCH_NOTE，避免两份描述重复
@@ -907,7 +914,7 @@ public class ApiService extends Service {
 
         // 绑定模式（种子 / 增量）：官网会话容量远大于本机默认 3.8 万字符上限，上限放宽到 22 万字符
         // （前端装种前会在超 18 万字符时先总结；残留超长由 PromptBuilder 中段压缩，保留系统指令＋摘要＋最近对话）
-        final int promptCap = (bindMode || summaryMode) ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
+        final int promptCap = (bindMode || fullManaged || summaryMode) ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
         final PromptBuilder.Result pb;
         try { pb = PromptBuilder.build(body, stateless, promptCap, maxRefImages(), webSearchOn && !noSearchPrompt); }
         catch (Exception e) { try { res.sendJson(400, errJson("Bad request: " + e.getMessage(), "invalid_request_error")); } catch (Exception ignored) {} return; }
@@ -943,8 +950,8 @@ public class ApiService extends Service {
         chatExec.submit(() -> {
             lockWeb();
             try {
-                // 总结分块：先换来一条新的空白官网会话，避免吃到旧会话的剩余上下文/记忆
-                if (freshSession && !bindPending) {
+                // ① 全量模式（含总结 / 后台请求）：每次都在一条新的空白官网会话里发——不依赖、不污染服务端上下文
+                if (fullManaged || (freshSession && !incManaged)) {
                     boolean blank = false;
                     try {
                         if (WebHost.isReady() && WebHost.currentSessionId().isEmpty()) {
@@ -953,10 +960,10 @@ public class ApiService extends Service {
                     } catch (Throwable ignored) {}
                     if (!blank) {
                         synchronized (switchLock) { blank = newChatWithFallbackLocked(); }
-                        Util.log("总结分块：准备新的官网会话 " + (blank ? "ok" : "未确认（继续尝试发送）"));
+                        Util.log((fullManaged ? "全量模式" : "总结分块") + "：准备空白官网会话 " + (blank ? "ok" : "未确认（继续尝试发送）"));
                     }
                 }
-                // 绑定种子（pending）：必须落在一条全新的空白官网会话里，避免旧会话记忆混进来
+                // ② 增量模式 · 种子（待落定）：必须落在一条全新的空白官网会话里，避免旧会话记忆混进来
                 if (bindPending) {
                     boolean blank = false;
                     try {
@@ -970,10 +977,10 @@ public class ApiService extends Service {
                             sBoundLost = false;
                             blank = newChatWithFallbackLocked();
                         }
-                        Util.log("绑定种子：准备空白官网会话 " + (blank ? "ok" : "未确认（继续尝试发送）"));
+                        Util.log("增量种子：准备空白官网会话 " + (blank ? "ok" : "未确认（继续尝试发送）"));
                     }
-                } else if (bindMode && !bindSid.isEmpty()) {
-                    // 绑定会话：先把页面切到/确认在该会话上，再发消息（增量模式只带新消息）
+                } else if (incManaged && !bindSid.isEmpty()) {
+                    // ③ 增量模式 · 已落定：先把页面切到/确认在该官网会话上，再发消息（只带新增量）
                     if (!bindSid.equals(sBoundSessionId)) { sBoundSessionId = bindSid; sBoundLost = false; }
                     if (!bindSid.equals(WebHost.currentSessionId()) || !WebHost.isReady()) {
                         boolean okRes = resumeSession(bindSid);
@@ -982,15 +989,15 @@ public class ApiService extends Service {
                             JSONObject pr = probeSessionViaPage(bindSid);
                             String pst = pr == null ? "" : pr.optString("state", "");
                             if (!pst.isEmpty()) sProbeState.put(bindSid, pst);
-                            Util.log("绑定会话恢复未完成(" + shortId(bindSid) + ")，页面探测=" + pst + " code=" + (pr == null ? "" : pr.optString("code")));
+                            Util.log("增量会话恢复未完成(" + shortId(bindSid) + ")，页面探测=" + pst + " code=" + (pr == null ? "" : pr.optString("code")));
                             if ("lost".equals(pst) || "unauth".equals(pst)) {
                                 sBoundLost = true;
-                                String msg = "BOUND_SESSION_LOST:绑定的官网会话已失效（在官网被删除或当前账号无权访问）：请重试，AI Chat 会在新的官网会话里自动重建绑定";
+                                String msg = "BOUND_SESSION_LOST:增量模式的官网会话已失效（在官网被删除或当前账号无权访问）：请重试，AI Chat 会在新的官网会话里自动重建";
                                 res.sendJson(400, errJson(msg, "bound_session_lost"));
-                                lastCallInfo = "绑定会话已失效";
+                                lastCallInfo = "增量会话已失效";
                                 return;
                             }
-                            Util.log("绑定会话恢复未完成(" + shortId(bindSid) + ")，直接尝试发送");
+                            Util.log("增量会话恢复未完成(" + shortId(bindSid) + ")，直接尝试发送");
                         }
                     }
                     // 发送前用官方累计用量校准一次（节流），避免本地估算漂移导致展示/上限判断不准
@@ -998,9 +1005,9 @@ public class ApiService extends Service {
                     long usedNow, limNow;
                     synchronized (ctxLock) { usedNow = sSessionTokens; limNow = contextLimitTokens(); }
                     if (limNow > 0 && usedNow * 100 / limNow >= 98) {
-                        String msg = "绑定的官网会话上下文已满（" + (usedNow * 100 / limNow) + "%）：请关闭会话绑定，或先总结对话后再继续";
+                        String msg = "增量模式的官网会话上下文已满（" + (usedNow * 100 / limNow) + "%）：请先总结对话（会自动切换到新的官网会话）后再继续";
                         res.sendJson(400, errJson(msg, "context_length_exceeded"));
-                        lastCallInfo = "绑定会话已满";
+                        lastCallInfo = "增量会话已满";
                         return;
                     }
                 }
@@ -1009,8 +1016,8 @@ public class ApiService extends Service {
                     JSONObject r = DeepSeekController.get().attachFile(a.name, a.mime, a.base64, 150);
                     if (!r.optBoolean("ok")) Util.log("附件挂载失败: " + a.name + " " + r.optString("error"));
                 }
-                if (stream) runStream(model, pb, res, toolNames, toolDefs, bindMode);
-                else runBlocking(model, pb, res, toolNames, toolDefs, bindMode);
+                if (stream) runStream(model, pb, res, toolNames, toolDefs, modeTag);
+                else runBlocking(model, pb, res, toolNames, toolDefs, modeTag);
                 long cost = System.currentTimeMillis() - t0;
                 okCalls.incrementAndGet();
                 lastCallInfo = "成功 · " + (cost / 1000.0) + "s · " + (pb.attachments.size() > 0 ? pb.attachments.size() + "附件 · " : "");
@@ -1038,8 +1045,24 @@ public class ApiService extends Service {
         }
     }
 
+    /** 响应元信息：recalled=本轮是否被防撤回拦截；session_id=本轮实际所在的官网会话；mode=full / incremental / legacy */
+    private static JSONObject buildMeta(JSONObject r, String modeTag) { return buildMeta(r, modeTag, false); }
+    private static JSONObject buildMeta(JSONObject r, String modeTag, boolean error) {
+        JSONObject m = new JSONObject();
+        try {
+            m.put("recalled", r != null && r.optBoolean("recalled"));
+            String sid = r == null ? "" : r.optString("sessionId", "");
+            if (sid.isEmpty()) { try { sid = WebHost.currentSessionId(); } catch (Throwable ignored) {} }
+            m.put("session_id", sid == null ? "" : sid);
+            m.put("mode", modeTag == null ? "" : modeTag);
+            m.put("error", error);
+        } catch (Exception ignored) {}
+        return m;
+    }
+
     private void runBlocking(String model, PromptBuilder.Result pb, HttpBridgeServer.Response res,
-                             java.util.Set<String> toolNames, JSONArray toolDefs, boolean bindMode) throws Exception {
+                             java.util.Set<String> toolNames, JSONArray toolDefs, String modeTag) throws Exception {
+        final boolean bindMode = "incremental".equals(modeTag);
         int timeout = Util.prefs(this).getInt("timeout", 300);
         JSONObject r = DeepSeekController.get().sendPrompt(pb.text, null, timeout);
         String thinking = r.optString("thinking");
@@ -1050,9 +1073,9 @@ public class ApiService extends Service {
         boolean hitLimit = lookContextLimit(err0) || lookContextLimitText(content, thinking);
         boolean hitRef = lookTooManyRefFiles(err0);
         if (hitLimit || hitRef) {
-            if (bindMode) {
-                Util.log((hitRef ? "绑定会话命中附件数量上限" : "绑定会话命中上下文上限") + " → 不自动新开对话，返回错误");
-                res.sendJson(400, errJson("绑定的官网会话" + (hitRef ? "附件过多" : "上下文已满") + "：请关闭会话绑定，或先总结对话后再继续", "context_length_exceeded"));
+            if (bindMode || "full".equals(modeTag)) {
+                Util.log((hitRef ? "会话命中附件数量上限" : "上下文过长") + "（" + modeTag + "）→ 不自动新开对话，返回错误");
+                res.sendJson(400, errJson("增量模式的官网会话" + (hitRef ? "附件过多" : "上下文已满") + "：请先总结对话（会自动切换到新的官网会话）后再继续", "context_length_exceeded"));
                 lastCallInfo = "绑定会话已满";
                 return;
             }
@@ -1075,17 +1098,19 @@ public class ApiService extends Service {
         long created = System.currentTimeMillis() / 1000;
         JSONObject out = OpenAiAdapter.buildCompletion(id, model, created, cr.thinking, cr.content, cr.toolCalls,
                 cr.finishReason, OpenAiAdapter.estTokens(pb.text), OpenAiAdapter.estTokens(cr.content + cr.thinking));
+        try { out.put("ds_meta", buildMeta(r, modeTag)); } catch (Exception ignored) {}
         res.sendJson(out.toString());
         lastCallInfo = "成功 · " + (cr.toolCalls != null ? "工具调用" : cr.content.length() + "字")
                 + (r.optBoolean("recalled") ? " · 防撤回" : "");
-        afterReply(r, pb.text);
+        afterReply(r, pb.text, !"legacy".equals(modeTag));
     }
 
     /* ================= 流式 ================= */
 
     private static final int HOLD = 32;
 
-    private void runStream(String model, PromptBuilder.Result pb, HttpBridgeServer.Response res, final java.util.Set<String> toolNames, final JSONArray toolDefs, final boolean bindMode) {
+    private void runStream(String model, PromptBuilder.Result pb, HttpBridgeServer.Response res, final java.util.Set<String> toolNames, final JSONArray toolDefs, final String modeTag) {
+        final boolean bindMode = "incremental".equals(modeTag);
         int timeout = Util.prefs(this).getInt("timeout", 300);
         final String id = OpenAiAdapter.newId();
         final long created = System.currentTimeMillis() / 1000;
@@ -1148,7 +1173,7 @@ public class ApiService extends Service {
                         if (!ok) {
                             String errStr = r.optString("error", "UNKNOWN");
                             if (bindMode && lookContextLimit(errStr)) {
-                                errStr = "绑定的官网会话上下文已满：请关闭会话绑定，或先总结对话后再继续";
+                                errStr = "增量模式的官网会话上下文已满：请先总结对话（会自动切换到新的官网会话）后再继续";
                             }
                             if ("TIMEOUT".equals(errStr) && emitted[0] > 0) {
                                 // 上游超时但已经输出了一部分：保留正文直接收尾，别在末尾追加一行 [错误]
@@ -1158,6 +1183,11 @@ public class ApiService extends Service {
                                 writeChunk(res, lock, OpenAiAdapter.chunk(id, model, created, delta("content", "\n[错误] " + errStr), null));
                             }
                             writeChunk(res, lock, OpenAiAdapter.chunk(id, model, created, emptyDelta(), "stop"));
+                            try {
+                                JSONObject mwrap = new JSONObject();
+                                mwrap.put("ds_meta", buildMeta(r, modeTag, true));
+                                writeChunk(res, lock, mwrap.toString());
+                            } catch (Exception ignored) {}
                             finishSse(res, lock);
                             lastCallInfo = "失败: " + errStr;
                             return;
@@ -1196,7 +1226,12 @@ public class ApiService extends Service {
                             writeChunk(res, lock, OpenAiAdapter.chunk(id, model, created, emptyDelta(), "stop"));
                             lastCallInfo = "成功 · " + content.length() + "字" + (r.optBoolean("recalled") ? " · 防撤回" : "");
                         }
-                        afterReply(r, pb.text);
+                        try {
+                            JSONObject mwrap = new JSONObject();
+                            mwrap.put("ds_meta", buildMeta(r, modeTag));
+                            writeChunk(res, lock, mwrap.toString());
+                        } catch (Exception ignored) {}
+                        afterReply(r, pb.text, !"legacy".equals(modeTag));
                         finishSse(res, lock);
                     } catch (Exception e) {
                         Util.log("流式收尾异常: " + e.getMessage());

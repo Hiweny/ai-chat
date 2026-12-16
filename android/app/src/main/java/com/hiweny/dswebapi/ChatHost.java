@@ -544,6 +544,7 @@ public final class ChatHost {
                 o.put("webReady", WebHost.isReady());
                 o.put("loggedIn", ApiService.isLoggedInText().startsWith("已登录"));
                 o.put("searchOn", "on".equals(Util.prefs(sAppCtx).getString("search_mode", "on")));
+                o.put("stateless", Util.prefs(sAppCtx).getBoolean("stateless", false));
                 return o.toString();
             } catch (Throwable t) {
                 return "{}";
@@ -568,10 +569,10 @@ public final class ChatHost {
             try { return ApiService.sessionStateJson(); } catch (Throwable t) { return "{}"; }
         }
 
-        /** 会话绑定 ↔ 控制面板「无状态模式」开关同步（绑定中自动关闭，解绑恢复原值）。 */
+        /** 前端当前对话模式 ↔ 控制面板「无状态模式」开关同步（true=全量模式/开关开，false=增量模式/开关关）。 */
         @android.webkit.JavascriptInterface
-        public void dsSyncBindMode(boolean bound) {
-            try { ApiService.syncBindMode(sAppCtx, bound); } catch (Throwable t) { Util.log("dsSyncBindMode 失败: " + t.getMessage()); }
+        public void dsSyncBindMode(boolean fullMode) {
+            try { ApiService.syncBindMode(sAppCtx, fullMode); } catch (Throwable t) { Util.log("dsSyncBindMode 失败: " + t.getMessage()); }
         }
 
         /** 按 sid 读取记住的官网会话累计用量（绑定对话上下文展示用）。 */
