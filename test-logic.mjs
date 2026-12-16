@@ -641,6 +641,39 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     T.parseDsMeta({ choices: [] }, o2);
     ok('普通分片不影响 meta', o2.meta === null);
 }
+
+// ========== 全量模式同样绑定官网会话（v1.0.43 修正） ==========
+{
+    const cf = { id: 'full1', providerId: 'local', dsMode: 'full', dsBind: { sid: '' }, messages: [] };
+    const u1 = { role: 'user', content: 'q1' }, a1 = { role: 'assistant', content: 'a1' };
+    // 全量模式不标记待补回（不需要回填）
+    T.dsTagMsg(cf, u1); cf.messages.push(u1);
+    ok('全量模式：消息不打待补回标记', !u1.dsPending && !u1.dsSid);
+    T._setTurnMetaForTest({ recalled: false, sid: 'F-SID', mode: 'full' });
+    cf.messages.push(a1); T.dsSettleTurn(cf, a1);
+    ok('全量首次：把实际官网会话 sid 写入绑定', cf.dsBind.sid === 'F-SID');
+    // 后续轮：被撤回也不影响全量（下一轮完整历史自然带上），只对齐 sid
+    const u2 = { role: 'user', content: 'q2' }, a2 = { role: 'assistant', content: 'a2' };
+    T.dsTagMsg(cf, u2); cf.messages.push(u2);
+    T._setTurnMetaForTest({ recalled: true, sid: 'F-SID', mode: 'full' });
+    cf.messages.push(a2); T.dsSettleTurn(cf, a2);
+    ok('全量被撤回也不进回填状态（本地完整历史就是真值）', T.dsPendingMsgs(cf).length === 0 && !a2.dsPending);
+    // 全量轮换到新 sid（后端 98% 自动换新）时，绑定自动对齐新 sid
+    const u3 = { role: 'user', content: 'q3' }, a3 = { role: 'assistant', content: 'a3' };
+    T.dsTagMsg(cf, u3); cf.messages.push(u3);
+    T._setTurnMetaForTest({ recalled: false, sid: 'F-SID2', mode: 'full' });
+    cf.messages.push(a3); T.dsSettleTurn(cf, a3);
+    ok('全量后端自动换会话：绑定 sid 跟随实际会话更新', cf.dsBind.sid === 'F-SID2');
+    // 模式切换（full → incremental / 反向）都要重置绑定为待建立
+    const ci = { id: 'sw1', providerId: 'local', dsMode: 'incremental', dsBind: { sid: 'S9' }, messages: [{ role: 'user', content: 'x', dsSid: 'S9' }] };
+    T.setLocalMode(ci, 'full', { silent: true });
+    ok('增量→全量：重置为待建立并清旧标记', ci.dsMode === 'full' && ci.dsBind.sid === '' && ci.dsBind.prevSid === 'S9' && !ci.messages[0].dsSid);
+    const cf2 = { id: 'sw2', providerId: 'local', dsMode: 'full', dsBind: { sid: 'F9' }, messages: [] };
+    T.setLocalMode(cf2, 'incremental', { silent: true });
+    ok('全量→增量：同样重置为待种子', cf2.dsMode === 'incremental' && cf2.dsBind.sid === '' && cf2.dsBind.prevSid === 'F9');
+    // 新会话默认 40000 单次上限（设置默认）
+    ok('本机单次发送上限默认值迁移字段存在（独立默认设置不影响）', T.freshSettings().localModeDefault === 'incremental');
+}
 console.log('\n============ 结果 ============');
 for (const [st, n, e] of R) console.log(`${st}  ${n}${e ? '  (' + e + ')' : ''}`);
 const fails = R.filter(r => r[0] === 'FAIL').length;

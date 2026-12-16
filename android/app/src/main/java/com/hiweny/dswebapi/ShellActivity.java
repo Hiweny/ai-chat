@@ -814,7 +814,7 @@ public class ShellActivity extends Activity {
         set.addView(makeRow("超时（秒）", "timeout"));
         set.addView(makeRowCycle("思考策略", "thinking_mode", new String[]{"auto", "on", "off"}, "跟随/强制开/强制关"));
         set.addView(makeRowCycle("搜索策略", "search_mode", new String[]{"auto", "on", "off"}, "DeepSeek 自带的联网搜索：默认开（服务端完成，优先于 AIChat 的联网）"));
-        set.addView(makeSwitch("无状态模式（全量模式）", "开 = 全量模式：每轮在空白官网会话里发送完整历史＋摘要（不依赖服务端记忆，不需要回填）；关 = 增量模式：固定一条官网会话，只发新增量（依赖服务端上下文，带智能回填）。跟随当前 AI Chat 本机会话自动同步", "stateless"));
+        set.addView(makeSwitch("无状态模式（全量模式）", "开 = 全量模式：每轮在绑定的官网会话里发送完整历史＋摘要（单次约 4 万字上限，不依赖服务端记忆，不需要回填）；关 = 增量模式：同一条绑定官网会话只发新增量（依赖服务端上下文，带智能回填）。跟随当前 AI Chat 本机会话自动同步", "stateless"));
         set.addView(makeSwitch("自动新开对话", "上下文达阈值时自动新建对话，并尽力删除旧会话", "auto_newchat"));
         set.addView(makeRow("上下文上限（tokens）", "context_tokens"));
         set.addView(makeRow("单次输入上限（字符）", "max_prompt_chars"));
@@ -1151,8 +1151,8 @@ public class ShellActivity extends Activity {
             if (swStateless.isChecked() != statelessVal) swStateless.setChecked(statelessVal);
             swStateless.setEnabled(true);
             if (hintStateless != null) hintStateless.setText(statelessVal
-                    ? "全量模式：每轮在空白官网会话里发送完整历史＋摘要（不依赖服务端记忆）"
-                    : "增量模式：固定一条官网会话，只发新增量（依赖服务端上下文，带智能回填）");
+                    ? "全量模式：每轮在绑定官网会话里发送完整历史＋摘要（单次约 4 万字上限，不依赖服务端记忆）"
+                    : "增量模式：同一条绑定官网会话只发新增量（依赖服务端上下文，带智能回填）");
         }
     }
 

@@ -356,12 +356,17 @@ public class ApiService extends Service {
     private int maxPromptChars() {
         android.content.SharedPreferences sp = Util.prefs(this);
         if (!sp.getBoolean("prompt_limit_migrated_v2", false)) {
-            int v = sp.getInt("max_prompt_chars", 38000);
-            // 旧默认 1500000（对应官网早期的 2621440 硬上限）现在必然被拒，统一迁到 38000
-            if (v > 100000) sp.edit().putInt("max_prompt_chars", 38000).apply();
+            int v = sp.getInt("max_prompt_chars", 40000);
+            // 旧默认 1500000（对应官网早期的 2621440 硬上限）现在必然被拒，统一迁移
+            if (v > 100000) sp.edit().putInt("max_prompt_chars", 40000).apply();
             sp.edit().putBoolean("prompt_limit_migrated_v2", true).apply();
         }
-        return Math.max(0, sp.getInt("max_prompt_chars", 38000));
+        if (!sp.getBoolean("prompt_limit_migrated_v3", false)) {
+            int v = sp.getInt("max_prompt_chars", 40000);
+            if (v == 38000) sp.edit().putInt("max_prompt_chars", 40000).apply();
+            sp.edit().putBoolean("prompt_limit_migrated_v3", true).apply();
+        }
+        return Math.max(0, sp.getInt("max_prompt_chars", 40000));
     }
 
     /** 单请求图片附件数量上限（0=不限；网页端实测成功 40 张、失败 52 张，默认取 40）。 */
@@ -885,8 +890,10 @@ public class ApiService extends Service {
         final String model = body.optString("model", "deepseek");
         final boolean stream = body.optBoolean("stream", false);
         // ===== 本机会话模式（AI Chat 前端统一模型）=====
-        //   ds_mode = "full"        全量模式（控制面板「无状态模式」开）：每轮完整历史，每次请求在新的空白官网会话里发，不依赖服务端上下文、不需要回填
+        //   ds_mode = "full"        全量模式（控制面板「无状态模式」开）：每轮发送完整历史（单次上限约 4 万字符），同一条绑定官网会话里发，
+        //                           不依赖服务端上下文、不需要回填；换绑时机 = 首次 / 总结 / 清空 / 失效 / 模式切换 / 官网用量达阈值
         //   ds_mode = "incremental" 增量模式（控制面板「无状态模式」关）：固定一条官网会话；ds_session_id 为空=种子（完整上下文），非空=增量（只发新增量）
+        //   两种模式都绑定一条官网会话（ds_session_id）；区别只是 PromptBuilder 发全量还是增量，以及换绑时机。
         //   兼容旧客户端：没有 ds_mode 时按旧的 ds_session_bind / stateless 开关处理
         final boolean freshSession = body.optBoolean("ds_fresh_session", false);   // 总结分块 / 后台请求：先确保在空白官网会话里再发
         final boolean summaryMode = body.optBoolean("ds_summary_mode", false);     // 总结请求：放宽单次提示词上限
@@ -896,9 +903,9 @@ public class ApiService extends Service {
         final String legacyBind = body.optString("ds_session_bind", "").trim();
         final boolean legacyBound = !explicitFull && !explicitInc && !legacyBind.isEmpty();
         final boolean incManaged = explicitInc || legacyBound;      // 由本服务管理官网会话的增量模式
-        final boolean fullManaged = explicitFull;                   // 由本服务管理官网会话的全量模式（每轮空白会话）
-        final String bindRaw = explicitInc ? body.optString("ds_session_id", "").trim() : legacyBind;
-        final boolean bindPending = incManaged && (bindRaw.isEmpty() || "pending".equals(bindRaw));
+        final boolean fullManaged = explicitFull;                   // 由本服务管理官网会话的全量模式
+        final String bindRaw = (explicitInc || explicitFull) ? body.optString("ds_session_id", "").trim() : legacyBind;
+        final boolean bindPending = (incManaged || fullManaged) && (bindRaw.isEmpty() || "pending".equals(bindRaw));
         final String bindSid = bindPending ? "" : bindRaw;
         final boolean bindMode = incManaged;
         // PromptBuilder 的 stateless 参数语义 = 「完整上下文」：
@@ -912,9 +919,9 @@ public class ApiService extends Service {
         // 前端（AI Chat）已在系统提示词里提供本机内置联网能力说明时，不再注入旧的内置 WEB_SEARCH_NOTE，避免两份描述重复
         final boolean noSearchPrompt = body.optBoolean("ds_no_search_prompt", false);
 
-        // 绑定模式（种子 / 增量）：官网会话容量远大于本机默认 3.8 万字符上限，上限放宽到 22 万字符
-        // （前端装种前会在超 18 万字符时先总结；残留超长由 PromptBuilder 中段压缩，保留系统指令＋摘要＋最近对话）
-        final int promptCap = (bindMode || fullManaged || summaryMode) ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
+        // 增量模式（种子 / 增量）与总结请求：官网会话容量远大于本机 4 万字符单次上限，放宽到 22 万字符；
+        // 全量模式：严格按本机单次发送上限（约 4 万字符），因为它的「上下文」口径就是 DeepSeek 单次会话的发送上限
+        final int promptCap = (incManaged || summaryMode) ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
         final PromptBuilder.Result pb;
         try { pb = PromptBuilder.build(body, stateless, promptCap, maxRefImages(), webSearchOn && !noSearchPrompt); }
         catch (Exception e) { try { res.sendJson(400, errJson("Bad request: " + e.getMessage(), "invalid_request_error")); } catch (Exception ignored) {} return; }
@@ -950,21 +957,10 @@ public class ApiService extends Service {
         chatExec.submit(() -> {
             lockWeb();
             try {
-                // ① 全量模式（含总结 / 后台请求）：每次都在一条新的空白官网会话里发——不依赖、不污染服务端上下文
-                if (fullManaged || (freshSession && !incManaged)) {
-                    boolean blank = false;
-                    try {
-                        if (WebHost.isReady() && WebHost.currentSessionId().isEmpty()) {
-                            blank = DeepSeekController.get().evalState().optBoolean("ready", false);
-                        }
-                    } catch (Throwable ignored) {}
-                    if (!blank) {
-                        synchronized (switchLock) { blank = newChatWithFallbackLocked(); }
-                        Util.log((fullManaged ? "全量模式" : "总结分块") + "：准备空白官网会话 " + (blank ? "ok" : "未确认（继续尝试发送）"));
-                    }
-                }
-                // ② 增量模式 · 种子（待落定）：必须落在一条全新的空白官网会话里，避免旧会话记忆混进来
-                if (bindPending) {
+                // ① 需要空白官网会话的请求：
+                //    · 总结 / 后台请求（freshSession）：每次换一块空白会话，不占用 / 不污染原绑定会话
+                //    · 首次建立绑定（bindPending：全量 / 增量模式还没有 sid）：种子请求必须落在空白会话里
+                if (freshSession || bindPending) {
                     boolean blank = false;
                     try {
                         if (WebHost.isReady() && WebHost.currentSessionId().isEmpty()) {
@@ -973,14 +969,13 @@ public class ApiService extends Service {
                     } catch (Throwable ignored) {}
                     if (!blank) {
                         synchronized (switchLock) {
-                            sBoundSessionId = "";
-                            sBoundLost = false;
+                            if (bindPending) { sBoundSessionId = ""; sBoundLost = false; }
                             blank = newChatWithFallbackLocked();
                         }
-                        Util.log("增量种子：准备空白官网会话 " + (blank ? "ok" : "未确认（继续尝试发送）"));
+                        Util.log((freshSession ? "总结/后台请求" : (fullManaged ? "全量模式首次" : "增量模式种子")) + "：准备空白官网会话 " + (blank ? "ok" : "未确认（继续尝试发送）"));
                     }
-                } else if (incManaged && !bindSid.isEmpty()) {
-                    // ③ 增量模式 · 已落定：先把页面切到/确认在该官网会话上，再发消息（只带新增量）
+                } else if ((incManaged || fullManaged) && !bindSid.isEmpty()) {
+                    // ② 两种模式都已绑定 sid：先把页面切到 / 确认在该官网会话上（全量发完整历史，增量发新增量）
                     if (!bindSid.equals(sBoundSessionId)) { sBoundSessionId = bindSid; sBoundLost = false; }
                     if (!bindSid.equals(WebHost.currentSessionId()) || !WebHost.isReady()) {
                         boolean okRes = resumeSession(bindSid);
@@ -989,15 +984,15 @@ public class ApiService extends Service {
                             JSONObject pr = probeSessionViaPage(bindSid);
                             String pst = pr == null ? "" : pr.optString("state", "");
                             if (!pst.isEmpty()) sProbeState.put(bindSid, pst);
-                            Util.log("增量会话恢复未完成(" + shortId(bindSid) + ")，页面探测=" + pst + " code=" + (pr == null ? "" : pr.optString("code")));
+                            Util.log("绑定会话恢复未完成(" + shortId(bindSid) + ")，页面探测=" + pst + " code=" + (pr == null ? "" : pr.optString("code")));
                             if ("lost".equals(pst) || "unauth".equals(pst)) {
                                 sBoundLost = true;
-                                String msg = "BOUND_SESSION_LOST:增量模式的官网会话已失效（在官网被删除或当前账号无权访问）：请重试，AI Chat 会在新的官网会话里自动重建";
+                                String msg = "BOUND_SESSION_LOST:本机绑定的官网会话已失效（在官网被删除或当前账号无权访问）：请重试，AI Chat 会在新的官网会话里自动重建";
                                 res.sendJson(400, errJson(msg, "bound_session_lost"));
-                                lastCallInfo = "增量会话已失效";
+                                lastCallInfo = "绑定会话已失效";
                                 return;
                             }
-                            Util.log("增量会话恢复未完成(" + shortId(bindSid) + ")，直接尝试发送");
+                            Util.log("绑定会话恢复未完成(" + shortId(bindSid) + ")，直接尝试发送");
                         }
                     }
                     // 发送前用官方累计用量校准一次（节流），避免本地估算漂移导致展示/上限判断不准
@@ -1005,10 +1000,19 @@ public class ApiService extends Service {
                     long usedNow, limNow;
                     synchronized (ctxLock) { usedNow = sSessionTokens; limNow = contextLimitTokens(); }
                     if (limNow > 0 && usedNow * 100 / limNow >= 98) {
-                        String msg = "增量模式的官网会话上下文已满（" + (usedNow * 100 / limNow) + "%）：请先总结对话（会自动切换到新的官网会话）后再继续";
-                        res.sendJson(400, errJson(msg, "context_length_exceeded"));
-                        lastCallInfo = "增量会话已满";
-                        return;
+                        if (incManaged) {
+                            String msg = "增量模式的官网会话上下文已满（" + (usedNow * 100 / limNow) + "%）：请先总结对话（会自动切换到新的官网会话）后再继续";
+                            res.sendJson(400, errJson(msg, "context_length_exceeded"));
+                            lastCallInfo = "增量会话已满";
+                            return;
+                        }
+                        // 全量模式：官方会话快满了 → 直接换一条空白官网会话（本轮仍是完整历史，不依赖旧会话上下文）
+                        synchronized (switchLock) {
+                            sBoundSessionId = "";
+                            sBoundLost = false;
+                            boolean okBlank = newChatWithFallbackLocked();
+                            Util.log("全量模式：官网会话用量 " + (usedNow * 100 / limNow) + "% → 自动换到新官网会话 " + (okBlank ? "ok" : "未确认"));
+                        }
                     }
                 }
                 // 附件：逐个注入官网，等待上传/解析
@@ -1073,8 +1077,8 @@ public class ApiService extends Service {
         boolean hitLimit = lookContextLimit(err0) || lookContextLimitText(content, thinking);
         boolean hitRef = lookTooManyRefFiles(err0);
         if (hitLimit || hitRef) {
-            if (bindMode || "full".equals(modeTag)) {
-                Util.log((hitRef ? "会话命中附件数量上限" : "上下文过长") + "（" + modeTag + "）→ 不自动新开对话，返回错误");
+            if (bindMode) {
+                Util.log((hitRef ? "会话命中附件数量上限" : "上下文过长") + "（incremental）→ 不自动新开对话，返回错误");
                 res.sendJson(400, errJson("增量模式的官网会话" + (hitRef ? "附件过多" : "上下文已满") + "：请先总结对话（会自动切换到新的官网会话）后再继续", "context_length_exceeded"));
                 lastCallInfo = "绑定会话已满";
                 return;
@@ -1174,6 +1178,8 @@ public class ApiService extends Service {
                             String errStr = r.optString("error", "UNKNOWN");
                             if (bindMode && lookContextLimit(errStr)) {
                                 errStr = "增量模式的官网会话上下文已满：请先总结对话（会自动切换到新的官网会话）后再继续";
+                            } else if (lookContextLimit(errStr)) {
+                                errStr = "上下文过长或官网会话已满：" + errStr;
                             }
                             if ("TIMEOUT".equals(errStr) && emitted[0] > 0) {
                                 // 上游超时但已经输出了一部分：保留正文直接收尾，别在末尾追加一行 [错误]
