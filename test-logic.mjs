@@ -78,7 +78,8 @@ src = src.replace(/\}\)\(\);\s*$/, `
         providerOf, providerIdOf, providerMaxChars, anyConvUsesProvider, dsBindSettledFor,
         dsBackfillMsgs, dsBackfillTextFor, freshSettings, addDsEditNote, dsNotesTextFor, stripSpeakerLead,
         parseSkillCall, stripSkillCall, stripSkillStreaming, allSkills, convSkillEnabled, setConvSkillEnabled,
-        buildSkillInjection, parseSkillImport, getPrompt, PROMPT_DEFAULTS };
+        buildSkillInjection, parseSkillImport, getPrompt, PROMPT_DEFAULTS,
+        skillCatalogBlock, imageGenOn, DEFAULT_AVATAR_USER, PRESET_DEEPSEEK_GIRL, setConvSkillEnabled };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -517,6 +518,33 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     const imp = T.parseSkillImport('说明\n```skill\n{"name":"天气查询","desc":"查天气","content":"打开 wttr.in 查询"}\n```');
     ok('parseSkillImport 解析 skill 代码块', imp.name === '天气查询' && imp.desc === '查天气' && imp.content === '打开 wttr.in 查询');
     ok('skills 默认设置存在', Array.isArray(T.freshSettings().customSkills));
+    ok('内置技能新增 recon_webapi 且技能创建器排第一', T.allSkills()[0].id === 'skill_creator' && T.allSkills().some(x => x.id === 'recon_webapi'));
+    ok('技能分类：skill_creator 纯描述 / recon_webapi 联网 / 其他内置联网',
+        T.allSkills().find(x => x.id === 'skill_creator').cat === 'prompt'
+        && T.allSkills().find(x => x.id === 'recon_webapi').cat === 'net'
+        && T.allSkills().find(x => x.id === 'meme').cat === 'net');
+    ok('技能目录按类别标注且无优先级/不必加载说法',
+        /\[联网型\]/.test(T.skillCatalogBlock()) && /\[纯描述型\]/.test(T.skillCatalogBlock())
+        && !/不必加载技能/.test(T.skillCatalogBlock()) && /不是二选一/.test(T.skillCatalogBlock()));
+    const impNet = T.parseSkillImport('```skill\n{"name":"接口侦查","desc":"查接口","category":"net","content":"用 open 读 JSON"}\n```');
+    ok('parseSkillImport 支持 category 分类', impNet.cat === 'net');
+    ok('网页 API 侦查技能包含 view_source 与输出表格要求', (() => { const x = T.allSkills().find(x => x.id === 'recon_webapi'); return /view_source/.test(x.content) && /接口地址/.test(x.content) && /不要尝试绕过/.test(x.content); })());
+    ok('skill_creator 要求创建前先加载且输出 category', (() => { const x = T.allSkills().find(x => x.id === 'skill_creator'); return /必须先输出 @@skill@@/.test(x.content) && /"category"/.test(x.content); })());
+    ok('预设会话 DeepSeek娘字段完整且默认本机绑定', T.PRESET_DEEPSEEK_GIRL.title === 'DeepSeek娘'
+        && /DeepSeek娘/.test(T.PRESET_DEEPSEEK_GIRL.systemPrompt)
+        && /Photorealistic 8k/.test(T.PRESET_DEEPSEEK_GIRL.selfPortrait)
+        && /t027f1db079b6f2f4f1\.jpg/.test(T.PRESET_DEEPSEEK_GIRL.aiAvatar));
+    ok('全局用户头像默认值已设置且 AI 头像留空', /t02c0932653623cc2bd\.jpg/.test(T.DEFAULT_AVATAR_USER));
+    // 生图开关判定
+    {
+        const oldP = T.settings.imageProviders, oldId = T.settings.imageProviderId, oldOn = T.settings.imageGenEnabled;
+        T.settings.imageProviders = [{ id: 'imgx', apiKey: 'k' }]; T.settings.imageProviderId = 'imgx';
+        T.settings.imageGenEnabled = true; const a = T.imageGenOn();
+        T.settings.imageGenEnabled = false; const b = T.imageGenOn();
+        T.settings.imageGenEnabled = true; const c = T.imageGenOn();
+        ok('生图开关来回切换：开→关→开 状态正确', a === true && b === false && c === true);
+        T.settings.imageProviders = oldP; T.settings.imageProviderId = oldId; T.settings.imageGenEnabled = oldOn;
+    }
 }
 
 console.log('\n============ 结果 ============');

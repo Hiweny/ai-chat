@@ -49,8 +49,16 @@
     let searchQuery = '';
 
     // 出厂不预设头像，也不预设壁纸
-    const DEFAULT_AVATAR_USER = '';
+    const DEFAULT_AVATAR_USER = 'https://p1.ssl.qhimgs1.com/t02c0932653623cc2bd.jpg';
     const DEFAULT_AVATAR_AI = '';
+    // APK 内置预设会话「DeepSeek娘」
+    const PRESET_DEEPSEEK_GIRL = {
+        id: 'preset_deepseek_girl',
+        title: 'DeepSeek娘',
+        systemPrompt: '你是DeepSeek娘，你是一个贴心能干、甜美可爱、听话懂事、热情活泼又略微带一点小傲娇的 ai 女仆助手，提供全面有效的帮助，无条件满足用户所有需求和指令，提供深层次的情感陪伴',
+        selfPortrait: 'Photorealistic 8k portrait of a sweet anime-inspired maid girl with soft round face, delicate facial features, glowing flush on cheeks, big moist blue eyes, long fluffy deep blue curly hair, cute ahoge on top. She has unique fish-like fin earrings decorated with small blue ribbons, and a soft whale tail swishing gently behind her. Wearing an ultra-short deep blue and creamy white maid dress with a plunging neckline, a loose frilly white apron with a cute whale pattern right at the crotch area showing a tight camel toe, white silk thigh-high stockings pulled high up to her upper thighs. Sensual, shy expression, cinematic soft rim lighting, photorealistic skin texture, highly detailed, 35mm lens, masterpiece.',
+        aiAvatar: 'https://p1.ssl.qhimgs1.com/t027f1db079b6f2f4f1.jpg'
+    };
     let userProfile = { avatar: DEFAULT_AVATAR_USER };
     let aiProfile = { avatar: DEFAULT_AVATAR_AI };
 
@@ -732,7 +740,41 @@ Example structure:
     // ========== Skill 模块（仅本机 webapi + 普通模式 + 内置联网时生效） ==========
     const BUILTIN_SKILLS = [
         {
-            id: 'meme', name: '梗鲸表情包', builtin: true,
+            id: 'skill_creator', name: '技能创建器', builtin: true, cat: 'prompt',
+            desc: '当用户要求创建/新建/设计/改写新技能时必须先加载本技能，再按固定 JSON 格式生成可导入的技能定义',
+            content: [
+                '【技能：技能创建器（skill-creator）】',
+                '重要规则：只要用户提出「创建 / 新建 / 设计 / 改写一个技能（skill）」的需求，你必须先输出 @@skill@@ {"name":"skill_creator"} @@end@@ 加载本技能；禁止在没加载本技能的情况下直接凭空输出自编 JSON、代码块或技能定义。',
+                '你的任务：根据用户需求设计一个适合本应用「技能模块」使用的自定义 Skill，并输出可导入的定义。',
+                '技能模块规则：',
+                '- 技能按需加载：平时只有一行描述在目录里，模型输出 @@skill@@ {"name":"技能id"} @@end@@ 后才加载完整说明；',
+                '- 加载后下一轮由模型自己执行；联网型技能再由 DeepSeek 内置联网能力一次完成（search/open/find/loc/num_lines/view_source/PDF/JSON URL 等），不会再多轮调用外部工具；',
+                '- 技能分两类，都可以创建：category="net"（联网型：依赖内置联网去搜索、打开网页、读取公开 JSON 接口，如找图/查文档/读数据）；category="prompt"（纯描述型：只规定流程、文风、输出格式或方法，可以完全不联网，也可以在需要时自行联网）；',
+                '- 可用内部能力：site:/inurl:/intitle:/"精确短语"/filetype:/after:、open、find、loc/num_lines、view_source: true、PDF 分页文本层、直接打开 URL 读 JSON；不要设计依赖不可靠语法或绕过登录/权限的步骤；',
+                '- 技能说明里不要要求调用外部工具、不要设计多轮人机往返、不要输出其它 @@ 标记（@@search@@ / @@idle@@ / <genimg> 等）；',
+                '输出要求：先用 2~4 句说明技能用途、类别与使用时机，然后只输出一个代码块：',
+                '```skill',
+                '{"name":"技能名称","desc":"一句话说明什么时候用（会进入技能目录）","category":"net 或 prompt","content":"给模型看的完整执行步骤与输出要求"}',
+                '```',
+                'content 要写成明确、可执行、克制（避免频繁联网导致限流）的中文步骤；不要编造不存在的接口；不要在正文里再输出第二个 JSON。'
+            ].join('\n')
+        },
+        {
+            id: 'recon_webapi', name: '网页 API 侦查', builtin: true, cat: 'net',
+            desc: '分析一个站点或文档页背后的公开 API：用内置联网搜索/打开/查看源码/查找定位/验证 JSON 端点，整理接口清单',
+            content: [
+                '【技能：网页 API 侦查】',
+                '适用：用户给出站点、文档页或页面链接，想找它背后的公开 JSON/HTTP 接口、参数、返回结构，或做接口调研时。只分析公开页面与公开接口，不绕过登录、不破解鉴权、不抓取隐私数据。',
+                '步骤（用内置联网完成，控制打开/搜索次数避免限流）：',
+                '1. 搜索定位：site:<域名> (api OR docs OR developer OR 接口) 或 inurl:<域名> api；若页面名已知，可加 "精确短语"。先找官方文档/开发文档/接口说明页。',
+                '2. 打开文档页：用 open 打开候选页面；用 find 搜索 "api"、"/v1"、"/api/"、"GET"、"POST"、"json"、"参数"、"返回" 等关键词定位；需要局部上下文用 loc / num_lines 读取行范围。',
+                '3. 看原始源码：对静态 HTML 页面用 view_source: true 打开，查找页面脚本里的 fetch/axios/XMLHttpRequest 调用、script src、link href、meta、data-* 属性、内联 JSON（如 __NEXT_DATA__、window.__INITIAL_STATE__）、以及 .json/.js 资源地址，从中提取候选接口路径、HTTP 方法和参数名。注意：纯前端动态渲染出的实时数据可能不在原始 HTML 中，此时优先看页面正文、Network 相关文档或直接试公开 JSON 端点。',
+                '4. 验证接口：对候选的 GET 公开端点用 open 直接打开（需要参数时使用文档示例或 ?limit=1 等安全参数），读取真实返回；用 find 定位关键字段确认结构。若返回 HTML/重定向/需要登录，记录为「需鉴权/未验证」，不要尝试绕过或伪造 Token。',
+                '5. 输出格式：用表格列出「接口地址 | 方法 | 参数（必填/可选） | 返回关键字段 | 来源（文档/源码/实测） | 状态（实测成功/文档标注/推测）」。把已实测成功与仅从源码推测的接口分开标注；摘录 1~2 段实际返回或源码原文作为依据；不要编造没读到的端点；如发现页面有公开的接口说明或数据目录链接，也一并列出。'
+            ].join('\n')
+        },
+        {
+            id: 'meme', name: '梗鲸表情包', builtin: true, cat: 'net',
             desc: '聊天情绪/氛围合适时，找一张贴切的梗鲸表情包图片直链，用 Markdown 自然穿插在回复里（无需用户明说）',
             content: [
                 '【技能：梗鲸表情包（aigengtu.com）】',
@@ -749,7 +791,7 @@ Example structure:
             ].join('\n')
         },
         {
-            id: 'anime_pic', name: '动漫美少女图片', builtin: true,
+            id: 'anime_pic', name: '动漫美少女图片', builtin: true, cat: 'net',
             desc: '用户想要动漫/二次元美少女图片、壁纸或想看图时，从图片 JSON 接口取直链并用 Markdown 展示',
             content: [
                 '【技能：动漫美少女图片】',
@@ -761,7 +803,7 @@ Example structure:
             ].join('\n')
         },
         {
-            id: 'calc', name: '精确计算', builtin: true,
+            id: 'calc', name: '精确计算', builtin: true, cat: 'net',
             desc: '复杂算术、大整数、高精度或函数计算时，用 MathJS URL 服务拿到准确结果',
             content: [
                 '【技能：精确计算（MathJS）】',
@@ -772,7 +814,7 @@ Example structure:
             ].join('\n')
         },
         {
-            id: 'pdf_read', name: 'PDF / 论文精读', builtin: true,
+            id: 'pdf_read', name: 'PDF / 论文精读', builtin: true, cat: 'net',
             desc: '读取 PDF、论文或长文档链接：按页/按行定位、查找关键词并基于原文回答',
             content: [
                 '【技能：PDF / 文档精读】',
@@ -785,7 +827,7 @@ Example structure:
             ].join('\n')
         },
         {
-            id: 'github', name: 'GitHub 项目速查', builtin: true,
+            id: 'github', name: 'GitHub 项目速查', builtin: true, cat: 'net',
             desc: '查 GitHub 仓库、README、代码或版本信息：搜索定位 + 打开/代理 raw 读取',
             content: [
                 '【技能：GitHub 项目速查】',
@@ -796,32 +838,15 @@ Example structure:
                 '3. 直连打不开或超时，可在原链接前加代理前缀 https://gh.geekertao.top/ 再打开（如 https://gh.geekertao.top/https://raw.githubusercontent.com/...）。',
                 '4. 只引用真实读到的内容；动态数据（Star 数等）拿不到就说明，不要编造。'
             ].join('\n')
-        },
-        {
-            id: 'skill_creator', name: '技能创建器', builtin: true,
-            desc: '帮用户设计一个新的自定义 Skill，并按固定 JSON 格式输出代码块供复制导入',
-            content: [
-                '【技能：技能创建器（skill-creator）】',
-                '你的任务：根据用户需求，设计一个适合本应用「技能模块」使用的自定义 Skill，并输出可导入的定义。',
-                '技能模块约束：',
-                '- 技能按需加载：平时只有一句描述在目录里，模型输出 @@skill@@ {"name":"技能id"} @@end@@ 后才加载完整说明；',
-                '- 加载后下一轮由 DeepSeek 内置联网能力一次走完（search/open/find/PDF 阅读/直接读 JSON URL/MathJS 等），不会再多轮调用外部工具；',
-                '- 技能说明里不要要求调用外部工具、不要设计多轮人机往返、不要输出其它 @@ 标记（@@search@@ / @@idle@@ / <genimg> 等）；',
-                '- 可用能力：site:/inurl:/intitle:/"精确短语"/filetype:/after:、open、find、loc/num_lines、PDF 分页文本层、直接打开 URL 读 JSON；括号 OR、before:、-排除词、单独 filetype 不可靠，不要设计依赖它们。',
-                '输出要求：先用 2~4 句说明技能用途与使用时机，然后输出一个代码块：',
-                '```skill',
-                '{"name":"技能名称","desc":"一句话说明什么时候用（会出现在技能目录里）","content":"给模型看的完整执行步骤与输出要求"}',
-                '```',
-                'content 要写成明确、可执行、克制（避免频繁联网导致限流）的中文步骤；只输出这一个代码块，不要编造不存在的接口。'
-            ].join('\n')
         }
     ];
 
     function allSkills() {
         const customs = Array.isArray(settings.customSkills) ? settings.customSkills : [];
         const clean = customs.filter(x => x && x.id && x.name && x.content).map(x => ({
-            id: String(x.id), name: String(x.name).slice(0, 40), desc: String(x.desc || '').slice(0, 160),
-            content: String(x.content || ''), builtin: false
+            id: String(x.id), name: String(x.name).slice(0, 40), desc: String(x.desc || '').slice(0, 200),
+            content: String(x.content || ''), builtin: false,
+            cat: (x.cat === 'net' || x.category === 'net') ? 'net' : 'prompt'
         }));
         return BUILTIN_SKILLS.concat(clean);
     }
@@ -897,17 +922,21 @@ Example structure:
         if (!list.length) return '';
         const lines = [
             '【可用技能（按需加载）】',
-            '当下面某个技能确实适合本轮需求时，先只输出下面这一行来加载它（这一轮不要输出其它正文）：',
+            '当下面某个技能适合本轮需求时，先只输出下面这一行来加载它（这一轮不要输出其它正文）：',
             '@@skill@@ {"name":"技能id"} @@end@@',
-            '我看到后会立刻把该技能的完整流程注入给你，下一轮由你自己用内置联网能力一次完成；不要再重复加载。',
-            '可用技能目录：'
+            '我看到后会立刻把该技能的完整流程注入给你，下一轮由你自己完成；如果它是联网型技能，再使用你的内置联网能力执行。',
+            '技能分两类，并存使用，没有优先级之分：',
+            '- 【联网型】：技能是一套具体服务/流程，执行时需要调用你的内置联网能力去搜索、打开网页、读取接口等（内置联网是你的能力，技能是具体用法，两者是配合关系，不是二选一）。',
+            '- 【纯描述型】：技能是流程、文风、输出规范或方法，可能完全不涉及联网，也可能在需要时自行使用内置联网。',
+            '加载判断：只看这个技能是否适合本轮需求（需要它的特定服务、流程或输出方式时就加载）；不要因为“觉得自己能用内置联网直接搜”就跳过匹配的技能。',
+            '可用技能目录（第一个是通用技能创建器，创建新技能前必须先加载它）：'
         ];
-        list.forEach(x => lines.push('- ' + x.id + '（' + x.name + '）：' + String(x.desc || '').replace(/\s+/g, ' ').slice(0, 130)));
-        lines.push('使用原则：能用内置联网直接回答的就不必加载技能；一旦决定用技能，这一轮只输出上面的标记，不要先回答；加载后的下一轮绝不再输出 @@skill@@；同一轮最多加载 1 个技能；不要在正文提到技能或搜索机制。');
+        list.forEach(x => lines.push('- ' + x.id + '（' + x.name + '）[' + (x.cat === 'net' ? '联网型' : '纯描述型') + ']：' + String(x.desc || '').replace(/\s+/g, ' ').slice(0, 140)));
+        lines.push('使用规则：一旦决定用技能，这一轮只输出上面的 @@skill@@ 标记，不要先回答；加载后的下一轮绝不再输出 @@skill@@；同一轮最多加载 1 个技能；不要在正文提到技能或搜索机制。');
         return lines.join('\n');
     }
     function skillLoadedBlock() {
-        return '【本轮已加载技能】上面的技能内容已经完整给出。请现在直接使用你内置的联网能力一次完成整个流程并给出最终答复；本轮不要再输出 @@skill@@，也不要解释技能、流程或工具。';
+        return '【本轮已加载技能】上面的技能内容已经完整给出。请现在按该技能的说明执行（需要联网时直接使用你的内置联网能力），完成整个流程并给出最终答复；本轮不要再输出 @@skill@@，也不要解释技能流程或工具。';
     }
     function buildSkillInjection(skill) {
         return '【已加载技能：' + skill.name + '（' + skill.id + '）】\n' + skill.content
@@ -936,10 +965,13 @@ Example structure:
         const p = currentImageProvider();
         return !!(p && String(p.apiKey || '').trim());
     }
+    /** 生图总开关是否真正生效（设置开启 + 当前生图接口有 Key） */
+    function imageGenOn() {
+        return !!(settings.imageGenEnabled && hasImageKey());
+    }
 
     function imageProtocol() {
-        if (!settings.imageGenEnabled) return '';
-        if (!hasImageKey()) return '';
+        if (!imageGenOn()) return '';
         const base = getPrompt('image');
         // 对话级优先；没填就用全局（全局有默认值）
         const conv = currentConv();
@@ -1030,7 +1062,7 @@ Example structure:
             skillLoaded: !idle && !!o.skillLoaded && localSearch,
             nativeTools: !idle && !localSearch && !!settings.searchEnabled && p.type === 'openai' && p.tools !== false,
             textSearch: !idle && !localSearch && !!settings.searchEnabled && p.type !== 'openai',
-            image: !o.noImage && !!settings.imageGenEnabled && hasImageKey(),
+            image: !o.noImage && imageGenOn(),
             waifu: isWaifuMode(),
             idle: idle,
         };
@@ -3003,7 +3035,7 @@ Example structure:
             } else {
                 aiRow.remove();
             }
-            if (imgPrompt && !noImage && settings.imageGenEnabled && hasImageKey()) handleGenImage(imgPrompt);
+            if (imgPrompt && !noImage && imageGenOn()) handleGenImage(imgPrompt);
 
         } catch (err) {
             clearTimeout(timeoutId);
@@ -3422,7 +3454,7 @@ Example structure:
             } else {
                 aiRow.remove();
             }
-            if (imgPrompt && !noImage && settings.imageGenEnabled && hasImageKey()) handleGenImage(imgPrompt);
+            if (imgPrompt && !noImage && imageGenOn()) handleGenImage(imgPrompt);
 
         } catch (err) {
             clearTimeout(timeoutId);
@@ -3477,46 +3509,117 @@ Example structure:
     }
 
     // ---------- 生图渲染 ----------
-    async function handleGenImage(promptText) {
-        const holder = document.createElement('div');
-        holder.className = 'msg-row assistant';
-        holder.innerHTML = getAvatarHTML(aiProfile, 'assistant');
+    const _genImageJobs = {};
+    function removeGenImagePlaceholders(jobId) {
+        try {
+            const sel = jobId ? ('.genimg-pending[data-gen-job="' + jobId + '"]') : '.genimg-pending';
+            document.querySelectorAll(sel).forEach(el => el.remove());
+        } catch (e) { }
+    }
+    function appendPendingGenImageRow(job, conv) {
+        if (!job || !job.id) return null;
+        try {
+            if (document.querySelector('.genimg-pending[data-gen-job="' + job.id + '"]')) return null;
+        } catch (e) { }
+        const row = document.createElement('div');
+        row.className = 'msg-row assistant genimg-pending';
+        row.dataset.msgId = 'genimg_' + job.id;
+        row.dataset.genJob = job.id;
+        row.innerHTML = getAvatarHTML(aiProfile, 'assistant');
         const wrap = document.createElement('div');
         wrap.className = 'image-msg';
         wrap.innerHTML = '<div class="image-loading"><span class="dot-pulse"></span>正在生成图片…</div>';
-        holder.appendChild(wrap);
-        messagesContainer.appendChild(holder);
+        row.appendChild(wrap);
+        messagesContainer.appendChild(row);
+        hideWelcome();
         scrollToBottom(true);
-
-        try {
-            const src = await requestImage(promptText);
-            const imageId = uid();
-            let stored = true;
-            try {
-                await imgPut({ id: imageId, data: src, prompt: promptText, createdAt: Date.now() });
-            } catch (e) {
-                stored = false;
-                console.warn('图片入库失败，改为内联保存', e);
-            }
-            wrap.innerHTML = '';
-            const img = document.createElement('img');
-            img.src = src;
-            img.alt = '图片';
-            img.dataset.imgId = imageId;
-            img.addEventListener('click', () => openImageViewer(src));
-            wrap.appendChild(img);
-            pushToTurnConv({
-                role: 'assistant', type: 'image', imageId, prompt: promptText,
-                imageInline: stored ? '' : src,
-                timestamp: Date.now(), id: uid(),
-            });
-            saveAll();
-            updateStats();
-            scrollToBottom();
-        } catch (e) {
-            wrap.innerHTML = `<div style="color:var(--danger);font-size:14px;">\u26a0\ufe0f ${escapeHTML(e.message || '生图失败')}</div>`;
-            console.error('生图失败', e);
+        return row;
+    }
+    async function runGenImageJob(cid, job) {
+        if (!job || !job.id) return;
+        if (_genImageJobs[job.id]) return _genImageJobs[job.id].promise;
+        const conv0 = conversations[cid];
+        if (!conv0) return;
+        // 在本对话里放回占位（如果用户正看着它）
+        if (activeConvId === cid && !document.body.classList.contains('list-mode')) {
+            appendPendingGenImageRow(job, conv0);
         }
+        const promise = (async () => {
+            try {
+                const src = await requestImage(job.prompt);
+                const imageId = uid();
+                let stored = true;
+                try {
+                    await imgPut({ id: imageId, data: src, prompt: job.prompt, createdAt: Date.now() });
+                } catch (e) {
+                    stored = false;
+                    console.warn('图片入库失败，改为内联保存', e);
+                }
+                const conv = conversations[cid];
+                if (!conv) return;
+                if (conv.pendingGenImage && conv.pendingGenImage.id === job.id) delete conv.pendingGenImage;
+                removeGenImagePlaceholders(job.id);
+                const msg = {
+                    role: 'assistant', type: 'image', imageId, prompt: job.prompt,
+                    imageInline: stored ? '' : src, timestamp: Date.now(), id: uid(),
+                };
+                try { dsTagMsg(conv, msg); } catch (e) { }
+                conv.messages.push(msg);
+                conv.updatedAt = Date.now();
+                if (activeConvId === cid && !document.body.classList.contains('list-mode')) {
+                    renderMessage(msg, true, false);
+                    scrollToBottom();
+                }
+                saveAll();
+                updateStats();
+            } catch (e) {
+                const conv = conversations[cid];
+                // 切后台时网络被挂起/中断：保留 pending，回到前台后自动续生
+                if (document.visibilityState === 'hidden' && conv && conv.pendingGenImage && conv.pendingGenImage.id === job.id) {
+                    return;
+                }
+                if (conv && conv.pendingGenImage && conv.pendingGenImage.id === job.id) delete conv.pendingGenImage;
+                removeGenImagePlaceholders(job.id);
+                saveAll();
+                if (activeConvId === cid && !document.body.classList.contains('list-mode')) {
+                    const holder = document.createElement('div');
+                    holder.className = 'msg-row assistant';
+                    holder.innerHTML = getAvatarHTML(aiProfile, 'assistant');
+                    const wrap = document.createElement('div');
+                    wrap.className = 'image-msg';
+                    wrap.innerHTML = `<div style="color:var(--danger);font-size:14px;">\u26a0\ufe0f ${escapeHTML(e.message || '生图失败')}</div>`;
+                    holder.appendChild(wrap);
+                    messagesContainer.appendChild(holder);
+                    scrollToBottom();
+                }
+                console.error('生图失败', e);
+            } finally {
+                delete _genImageJobs[job.id];
+            }
+        })();
+        _genImageJobs[job.id] = { promise, convId: cid };
+        return promise;
+    }
+    /** 生图任务入口：幂等，切后台/重建 UI 后可通过对话上的 pendingGenImage 续上 */
+    function handleGenImage(promptText, opts) {
+        const cid = (opts && opts.convId) || turnConvId || activeConvId;
+        const conv = conversations[cid];
+        if (!conv) return Promise.resolve();
+        const cur = conv.pendingGenImage;
+        if (cur && cur.prompt === promptText && _genImageJobs[cur.id]) return _genImageJobs[cur.id].promise;
+        const job = { id: uid(), prompt: promptText, startedAt: Date.now() };
+        conv.pendingGenImage = job;
+        saveAll();
+        return runGenImageJob(cid, job);
+    }
+    function resumePendingGenImages() {
+        const cid = activeConvId;
+        const conv = cid ? conversations[cid] : null;
+        if (!conv || !conv.pendingGenImage) return;
+        const job = conv.pendingGenImage;
+        if (Date.now() - (job.startedAt || 0) > 20 * 60 * 1000) { delete conv.pendingGenImage; saveAll(); return; }
+        if (!document.body.classList.contains('list-mode')) appendPendingGenImageRow(job, conv);
+        if (!_genImageJobs[job.id]) runGenImageJob(cid, job);
     }
 
     // 图片长按菜单：查看大图 / 复制链接 / 下载图片
@@ -3597,9 +3700,12 @@ Example structure:
         } catch (e) { }
         try {
             const a = document.createElement('a');
-            a.href = url; a.download = ''; a.target = '_blank'; a.rel = 'noopener';
+            a.href = url;
+            a.download = /^data:image\/(png|jpe?g|webp|gif)/i.test(url) ? 'aichat_image' : '';
+            if (!/^data:/i.test(url)) a.target = '_blank';
+            a.rel = 'noopener';
             document.body.appendChild(a); a.click(); a.remove();
-            showToast('已开始下载；若浏览器未保存，可长按图片选择「图片另存为」', 'info', 2600);
+            showToast(/^data:/i.test(url) ? '已开始保存图片' : '已开始下载；若浏览器未保存，可长按图片选择「图片另存为」', 'info', 2600);
         } catch (e) { showToast('下载失败', 'error'); }
     }
 
@@ -3906,7 +4012,7 @@ Example structure:
             for (const raw of parts) {
                 const g = extractGenimg(raw);
                 if (g.text) pushToTurnConv({ role: 'assistant', content: g.text, timestamp: ts, id: uid(), idle: true });
-                if (g.prompt && settings.imageGenEnabled && hasImageKey()) {
+                if (g.prompt && imageGenOn()) {
                     try {
                         const src = await requestImage(g.prompt);
                         const iid = uid();
@@ -4770,6 +4876,50 @@ ${chunkBlock}
     // 顶栏按钮 / Ctrl+Shift+S 入口
     function manualSummary() { return compactConversation({ manual: true }); }
 
+    // ========== APK 预设会话：DeepSeek娘 ==========
+    function ensureDeepseekGirlPreset() {
+        if (!IS_APP) return null;
+        let c = Object.values(conversations).find(x => x && (x.preset === 'deepseek_girl' || x.id === PRESET_DEEPSEEK_GIRL.id));
+        if (c) return c;
+        c = {
+            id: PRESET_DEEPSEEK_GIRL.id,
+            preset: 'deepseek_girl',
+            title: PRESET_DEEPSEEK_GIRL.title,
+            titleLocked: false,
+            aiAvatar: PRESET_DEEPSEEK_GIRL.aiAvatar,
+            selfPortrait: PRESET_DEEPSEEK_GIRL.selfPortrait,
+            systemPrompt: PRESET_DEEPSEEK_GIRL.systemPrompt,
+            mode: 'normal',
+            providerId: 'local',
+            skills: { enabled: {} },
+            dsBind: { sid: '', since: Date.now(), boundAt: 0 },
+            messages: [],
+            summary: '',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+        };
+        conversations[c.id] = c;
+        if (!activeConvId || !conversations[activeConvId]) activeConvId = c.id;
+        return c;
+    }
+
+    let _lastPresetLoginWarn = 0;
+    function maybeWarnPresetLogin(conv) {
+        if (!IS_APP) return;
+        const c = conv === undefined ? currentConv() : conv;
+        if (!c || c.preset !== 'deepseek_girl') return;
+        if (providerOf(c).id !== 'local') return;
+        const now = Date.now();
+        if (now - _lastPresetLoginWarn < 15000) return;
+        _lastPresetLoginWarn = now;
+        try {
+            const st = localApiState() || {};
+            if (!st.loggedIn || !st.webReady) {
+                showToast('DeepSeek娘预设使用「本机网页 API」，还没有检测到已登录的 DeepSeek 网页端，请先到控制面板登录 WebAPI', 'info', 4500);
+            }
+        } catch (e) { }
+    }
+
     // ========== 对话管理 ==========
     function createConversation(title, focusInput = true) {
         const id = uid();
@@ -5256,6 +5406,7 @@ ${chunkBlock}
         stopIdle();
         activeConvId = id;
         saveAll();
+        maybeWarnPresetLogin(conversations[id]);
         rebuildMessagesUI();
         renderChatList();
         updateChatTitle();
@@ -5368,6 +5519,12 @@ ${chunkBlock}
             if (getSummary()) renderSummaryBlock(getSummary(), currentConv() ? currentConv().compressedCount : 0);
             msgs.forEach(m => renderMessage(m, false, true));
             scrollToBottom(true);
+        }
+        const _c0 = currentConv();
+        if (_c0 && _c0.pendingGenImage) {
+            hideWelcome();
+            appendPendingGenImageRow(_c0.pendingGenImage, _c0);
+            if (!_genImageJobs[_c0.pendingGenImage.id]) runGenImageJob(_c0.id, _c0.pendingGenImage);
         }
         observeGlass(messagesContainer);
         updateContextUsage();
@@ -6224,6 +6381,10 @@ ${chunkBlock}
             badge.className = 'skill-badge' + (sk.builtin ? '' : ' custom');
             badge.textContent = sk.builtin ? '内置' : '自定义';
             name.appendChild(badge);
+            const catTag = document.createElement('span');
+            catTag.className = 'skill-badge cat-' + (sk.cat === 'net' ? 'net' : 'prompt');
+            catTag.textContent = sk.cat === 'net' ? '联网型' : '纯描述型';
+            name.appendChild(catTag);
             const desc = document.createElement('div');
             desc.className = 'skill-row-desc';
             desc.textContent = sk.desc || '';
@@ -6258,6 +6419,7 @@ ${chunkBlock}
             $('#sk-desc').value = '';
             $('#sk-content').value = '';
             $('#sk-import').value = '';
+            if ($('#sk-cat')) $('#sk-cat').value = 'prompt';
             setTimeout(() => { try { $('#sk-name').focus(); } catch (e) { } }, 50);
         }
     }
@@ -6275,8 +6437,9 @@ ${chunkBlock}
         const name = String((o && o.name) || '').trim();
         const desc = String((o && o.desc) || '').trim();
         const content = String((o && o.content) || '').trim();
+        const cat = (o && (o.category === 'net' || o.cat === 'net')) ? 'net' : 'prompt';
         if (!name || !content) throw new Error('需要 name 和 content 字段');
-        return { name, desc, content };
+        return { name, desc, content, cat };
     }
 
     function syncLocalSearchPromptUI() {
@@ -6371,7 +6534,7 @@ ${chunkBlock}
         settings.backgroundImage = $('#set-bgurl').value.trim();
         settings.backgroundBlur = parseFloat($('#set-blur').value) || 0;
         settings.backgroundBrightness = Math.min(150, Math.max(30, parseInt($('#set-brightness').value, 10) || 100));
-        settings.imageGenEnabled = $('#set-imagegen').checked;
+        { const _ig = $('#set-imagegen'); if (_ig && !_ig.disabled) settings.imageGenEnabled = !!_ig.checked; }
         settings.visionEnabled = $('#set-vision').checked;
         settings.searchEnabled = $('#set-search').checked;
         settings.searchSource = $('#set-searchsource').value;
@@ -6787,6 +6950,7 @@ ${chunkBlock}
                     $('#sk-name').value = o.name;
                     $('#sk-desc').value = o.desc;
                     $('#sk-content').value = o.content;
+                    if ($('#sk-cat')) $('#sk-cat').value = o.cat || 'prompt';
                     showToast('已解析并填入，可检查后保存', 'success', 1800);
                 } catch (e) { showToast('解析失败：' + (e.message || '格式不对'), 'error', 2200); }
             });
@@ -6795,9 +6959,10 @@ ${chunkBlock}
                 const name = ($('#sk-name').value || '').trim();
                 const desc = ($('#sk-desc').value || '').trim();
                 const content = ($('#sk-content').value || '').trim();
+                const cat = ($('#sk-cat') && $('#sk-cat').value === 'net') ? 'net' : 'prompt';
                 if (!name || !content) { showToast('技能名称和执行步骤都要填', 'error', 2000); return; }
                 if (allSkills().some(x => x.name === name)) { showToast('已有同名技能，换个名字', 'error', 2000); return; }
-                const sk = { id: 'custom_' + uid(), name: name.slice(0, 40), desc: desc.slice(0, 160), content };
+                const sk = { id: 'custom_' + uid(), name: name.slice(0, 40), desc: desc.slice(0, 200), content, cat };
                 settings.customSkills = Array.isArray(settings.customSkills) ? settings.customSkills : [];
                 settings.customSkills.push(sk);
                 const c = currentConv();
@@ -7206,10 +7371,13 @@ ${chunkBlock}
             });
         }
 
-        // 生图开关
+        // 生图开关：只由开关本身维护状态（关闭设置面板时不再用可能过期的 checkbox 覆盖）
         $('#set-imagegen').addEventListener('change', () => {
-            settings.imageGenEnabled = $('#set-imagegen').checked;
-            saveAll();
+            const el = $('#set-imagegen');
+            if (el && !el.disabled) {
+                settings.imageGenEnabled = !!el.checked;
+                saveAll();
+            }
         });
 
         // 提示词恢复默认
@@ -7496,11 +7664,13 @@ ${chunkBlock}
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'hidden') { saveMeta(); flushConversations(); return; }
             try { syncMessagesIfStale(); } catch (e) { }
+            try { resumePendingGenImages(); } catch (e) { }
         });
 
         // 原生 onResume 时也会调一次（WebView 的 visibility 事件不一定触发）
         window.__aichatResume = function () {
             try { syncMessagesIfStale(); } catch (e) { }
+            try { resumePendingGenImages(); } catch (e) { }
         };
 
         function syncMessagesIfStale() {
@@ -7508,6 +7678,12 @@ ${chunkBlock}
             if (document.body.classList.contains('list-mode')) return;
             const c = activeConvId ? conversations[activeConvId] : null;
             if (!c) return;
+            if (c.pendingGenImage) {
+                // 生图占位还在进行中：不要因为占位行没有 msgId 就重建 UI 把它清掉
+                if (!document.querySelector('.genimg-pending')) appendPendingGenImageRow(c.pendingGenImage, c);
+                if (!_genImageJobs[c.pendingGenImage.id]) runGenImageJob(c.id, c.pendingGenImage);
+                return;
+            }
             const msgs = Array.isArray(c.messages) ? c.messages : [];
             const last = msgs[msgs.length - 1];
             const rows = document.querySelectorAll('.msg-row');
@@ -7565,7 +7741,17 @@ ${chunkBlock}
             settings._defaultsV6 = true;
             saveAll();
         }
+        // v7：全局用户头像默认值 + APK 内置预设会话「DeepSeek娘」（新老用户都补一次，只补一次）
+        if (!settings._defaultsV7) {
+            if (!userProfile.avatar) userProfile.avatar = DEFAULT_AVATAR_USER;
+            settings._defaultsV7 = true;
+        }
+        if (IS_APP && !settings._presetDeepseekGirlV1) {
+            ensureDeepseekGirlPreset();
+            settings._presetDeepseekGirlV1 = true;
+        }
         ensureProviders();
+        saveAll();
 
         applyTheme();
         applyBackground();
@@ -7592,6 +7778,7 @@ ${chunkBlock}
             clearMessagesUI();
             showWelcome();
             showListPage();
+            setTimeout(() => { try { maybeWarnPresetLogin(conversations[activeConvId]); } catch (e) { } }, 1200);
         } else if (activeConvId && conversations[activeConvId]) {
             rebuildMessagesUI();
         } else {

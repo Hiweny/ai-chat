@@ -421,6 +421,7 @@ public final class ChatHost {
         @android.webkit.JavascriptInterface
         public void saveImage(String url) {
             try {
+                if (url != null && url.startsWith("data:image/")) { saveImageData(url); return; }
                 if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) { toast("图片地址无效"); return; }
                 Activity a = sActivity;
                 if (a == null) return;
@@ -450,6 +451,51 @@ public final class ChatHost {
                 toast("开始下载图片，完成后在「下载」里查看");
             } catch (Throwable t) {
                 Util.log("saveImage 失败: " + t.getMessage());
+                toast("下载失败：" + t.getMessage());
+            }
+        }
+
+        /** 保存生图接口返回的 data:image/...;base64 图片（写入系统「下载」目录） */
+        private void saveImageData(String dataUrl) {
+            try {
+                final Activity a = sActivity;
+                if (a == null) { toast("保存失败：页面不可用"); return; }
+                int comma = dataUrl.indexOf(',');
+                if (comma <= 0) { toast("图片数据无效"); return; }
+                String head = dataUrl.substring(0, comma);
+                String mime = "image/png";
+                int sm = head.indexOf("data:");
+                int em = head.indexOf(';');
+                if (sm >= 0 && em > sm + 5) mime = head.substring(sm + 5, em).trim();
+                String ext = "png";
+                if (mime.contains("jpeg") || mime.contains("jpg")) ext = "jpg";
+                else if (mime.contains("webp")) ext = "webp";
+                else if (mime.contains("gif")) ext = "gif";
+                byte[] bytes = android.util.Base64.decode(dataUrl.substring(comma + 1), android.util.Base64.DEFAULT);
+                if (bytes == null || bytes.length == 0) { toast("图片数据为空"); return; }
+                String name = "aichat_gen_" + System.currentTimeMillis() + "." + ext;
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    android.content.ContentValues v = new android.content.ContentValues();
+                    v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime);
+                    v.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
+                    android.net.Uri uri = a.getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                    if (uri == null) { toast("保存失败：无法创建文件"); return; }
+                    java.io.OutputStream os = a.getContentResolver().openOutputStream(uri);
+                    if (os == null) { toast("保存失败：无法写入文件"); return; }
+                    try { os.write(bytes); } finally { try { os.close(); } catch (Throwable ignored) {} }
+                    toast("图片已保存到「下载」");
+                } else {
+                    java.io.File dir = new java.io.File(a.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES), "AIChat");
+                    if (!dir.exists()) dir.mkdirs();
+                    java.io.File f = new java.io.File(dir, name);
+                    java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+                    try { fos.write(bytes); } finally { try { fos.close(); } catch (Throwable ignored) {} }
+                    try { android.media.MediaScannerConnection.scanFile(a, new String[]{f.getAbsolutePath()}, new String[]{mime}, null); } catch (Throwable ignored) {}
+                    toast("图片已保存：" + f.getAbsolutePath());
+                }
+            } catch (Throwable t) {
+                Util.log("saveImage(data) 失败: " + t.getMessage());
                 toast("下载失败：" + t.getMessage());
             }
         }

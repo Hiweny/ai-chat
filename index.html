@@ -38,7 +38,7 @@
         } catch (e) { }
     })();
     </script>
-    <link rel="stylesheet" href="css/style.css?v=20261216c">
+    <link rel="stylesheet" href="css/style.css?v=20261216d">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
@@ -465,7 +465,11 @@
                 </div>
                 <div id="skill-editor" class="skill-editor" hidden>
                     <input type="text" id="sk-name" placeholder="技能名称，例如：天气查询" maxlength="40">
-                    <input type="text" id="sk-desc" placeholder="何时使用（一句话，会进入技能目录）" maxlength="160">
+                    <input type="text" id="sk-desc" placeholder="何时使用（一句话，会进入技能目录）" maxlength="200">
+                    <select id="sk-cat" class="skill-cat-select">
+                        <option value="prompt">纯描述型（流程/文风/规范，可不联网）</option>
+                        <option value="net">联网型（依赖内置联网搜索/打开网页/读接口）</option>
+                    </select>
                     <textarea id="sk-content" rows="6" placeholder="技能执行步骤（给模型看的完整说明）"></textarea>
                     <div class="skill-import-box">
                         <div class="hint-text">可以从「技能创建器」输出的代码块导入：</div>
@@ -659,6 +663,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261216c"></script>
+    <script src="js/app.js?v=20261216d"></script>
 </body>
 </html>
