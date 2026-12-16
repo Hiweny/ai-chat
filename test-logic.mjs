@@ -76,7 +76,9 @@ src = src.replace(/\}\)\(\);\s*$/, `
         longIdle, longIdleSilent, longIdlePlan, longIdleActiveConv,
         dsBindOf, dsBindFieldForRequest, dsCompressibleCount, fmtWan, dsBindAvailable,
         providerOf, providerIdOf, providerMaxChars, anyConvUsesProvider, dsBindSettledFor,
-        dsBackfillMsgs, dsBackfillTextFor, freshSettings, addDsEditNote, dsNotesTextFor, stripSpeakerLead };
+        dsBackfillMsgs, dsBackfillTextFor, freshSettings, addDsEditNote, dsNotesTextFor, stripSpeakerLead,
+        parseSkillCall, stripSkillCall, stripSkillStreaming, allSkills, convSkillEnabled, setConvSkillEnabled,
+        buildSkillInjection, parseSkillImport, getPrompt, PROMPT_DEFAULTS };
 })();
 `);
 vm.runInContext(src, ctx, { filename: 'app.js' });
@@ -483,6 +485,33 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('正常内容不动', T.stripSpeakerLead('我觉得 AI 很厉害') === '我觉得 AI 很厉害');
     ok('freshSettings 返回独立默认对象', T.freshSettings().colorScheme === 'auto' && T.freshSettings() !== T.freshSettings());
     ok('思考过程开关默认开启', T.freshSettings().showThinking === true);
+}
+
+// ========== Skill 模块 ==========
+{
+    const sk = T.parseSkillCall('@@skill@@ {"name":"meme"} @@end@@');
+    ok('parseSkillCall 解析 JSON 标记', sk && sk.name === 'meme');
+    ok('parseSkillCall 容忍末尾缺 @@end@@', (T.parseSkillCall('@@skill@@ {"name":"calc"}') || {}).name === 'calc');
+    ok('parseSkillCall 容忍纯文本', (T.parseSkillCall('@@skill@@ meme @@end@@') || {}).name === 'meme');
+    ok('stripSkillCall 去掉完整标记', T.stripSkillCall('@@skill@@ {"name":"meme"} @@end@@') === '');
+    ok('stripSkillCall 去掉残缺标记', T.stripSkillCall('前文\n@@skill@@ {"name":"meme"') === '前文');
+    ok('stripSkillStreaming 隐藏半截标记', T.stripSkillStreaming('@@sk') === '' && T.stripSkillStreaming('@@skill@@{"name":"meme"}') === '');
+    ok('stripSkillStreaming 正常文本不动', T.stripSkillStreaming('你好呀') === '你好呀');
+
+    const ids = T.allSkills().map(x => x.id);
+    ok('内置技能包含 梗鲸表情包/动漫美少女图片/计算/PDF/GitHub/技能创建器',
+        ['meme', 'anime_pic', 'calc', 'pdf_read', 'github', 'skill_creator'].every(x => ids.includes(x)));
+    const c1 = { skills: { enabled: {} } };
+    ok('对话内技能默认启用', T.convSkillEnabled(c1, 'meme') === true);
+    T.setConvSkillEnabled(c1, 'meme', false);
+    ok('单个对话可关闭技能且不影响默认', T.convSkillEnabled(c1, 'meme') === false && T.convSkillEnabled({}, 'meme') === true);
+    const inj = T.buildSkillInjection(T.allSkills().find(x => x.id === 'meme'));
+    ok('技能注入文本包含流程并禁止再次调用', /site:aigengtu\.com/.test(inj) && /不要输出 @@skill@@/.test(inj));
+    ok('注入包含不暴露台词/大肥鱼说字段的要求', /不要写出「台词」「大肥鱼说」/.test(inj));
+    ok('本机联网能力说明包含已实测能力', /site:/.test(T.getPrompt('localSearch')) && /loc\/num_lines/.test(T.getPrompt('localSearch')) && /PDF/.test(T.getPrompt('localSearch')));
+    const imp = T.parseSkillImport('说明\n```skill\n{"name":"天气查询","desc":"查天气","content":"打开 wttr.in 查询"}\n```');
+    ok('parseSkillImport 解析 skill 代码块', imp.name === '天气查询' && imp.desc === '查天气' && imp.content === '打开 wttr.in 查询');
+    ok('skills 默认设置存在', Array.isArray(T.freshSettings().customSkills));
 }
 
 console.log('\n============ 结果 ============');

@@ -90,6 +90,7 @@
         colorScheme: 'auto',
         showTimestamp: false,
         showThinking: true,       // 普通模式：显示 AI 回复的思考过程
+        customSkills: [],         // 用户自定义 skill 定义（全局；启停状态跟随对话）
     };
     // 出厂默认快照（导入「没有的数据用默认值」时用）
     const DEFAULT_SETTINGS_SNAPSHOT = JSON.parse(JSON.stringify(settings));
@@ -108,6 +109,7 @@
 
     // 流式渲染 RAF 节流
     let rafPending = false;
+    let rafId = 0;
     let lastRenderTime = 0;
 
     // 网络状态
@@ -330,6 +332,8 @@
                 activeConvId = d.activeConvId || null;
             }
         } catch (e) { console.error('读取设置失败', e); }
+
+        if (!Array.isArray(settings.customSkills)) settings.customSkills = [];
 
         // ---- 1.4 识图提示词换成正式版：清掉旧的自写默认值（用户自己改过的保留） ----
         if (settings.visionPromptMigrated !== 2) {
@@ -633,6 +637,14 @@
 你知道今天几号、星期几、大概几点。需要时自然用上（对方说"好困"你知道是深夜），但不要主动报时间，也不要说"根据系统时间"。
 {gap}`,
 
+        localSearch: `【本机内置联网能力】
+你使用的是本机网页 API，已经开启 DeepSeek 服务端内置联网。需要实时信息、查资料、读网页/PDF、看接口数据时，你可以直接在心里使用内部联网能力完成：搜索、打开网页、页内查找关键词、按行号/行范围读取、阅读 PDF、直接打开 JSON/API 链接。对用户表现为你自己查到并整合了信息。
+注意：
+- 不要在给用户看的正文里输出任何查询语法、工具名、URL 操作过程；除【可用技能】明确允许的加载标记外，不要输出其它 @@ 标记；也不要说「我搜了一下/我打开了某个工具」，直接给结论即可。
+- 搜索语法建议（只用于你内部检索，不要写给用户看）：site:、inurl:、intitle:、"精确短语"、filetype:、after: 比较可靠；括号 OR、before:、单独的 filetype、-排除词不太可靠，尽量少依赖。
+- 打开网页后优先用 find 定位关键词，必要时用 loc/num_lines 读取行范围补原文；PDF 可按分页文本层与页码定位；JSON 接口可直接打开读取字段。
+- 不要凭空编造链接、数据或读不到的内容；查不到就如实说明。搜索/打开页面的次数适度，避免触发官网限流。`,
+
         get summary() { return SUMMARY_INSTRUCTION; },
 
         search: `【联网搜索】
@@ -699,6 +711,191 @@ Example structure:
         const custom = settings.prompts && settings.prompts[key];
         const v = (custom === undefined || custom === null) ? '' : String(custom).trim();
         return v || PROMPT_DEFAULTS[key] || '';
+    }
+
+    // ========== Skill 模块（仅本机 webapi + 普通模式 + 内置联网时生效） ==========
+    const BUILTIN_SKILLS = [
+        {
+            id: 'meme', name: '梗鲸表情包', builtin: true,
+            desc: '聊天情绪/氛围合适时，找一张贴切的梗鲸表情包图片直链，用 Markdown 自然穿插在回复里（无需用户明说）',
+            content: [
+                '【技能：梗鲸表情包（aigengtu.com）】',
+                '适用：对话情景需要表情包来传情、接梗或活跃气氛时主动使用，不需要用户明说。',
+                '步骤：',
+                '1. 用内置联网搜索：site:aigengtu.com <情感或画面关键词> 表情包（例如 委屈 / 摸鱼 / 开心 / 无语；可加 台词 或 大肥鱼说 提高命中）。',
+                '2. 从结果里找条目页 https://aigengtu.com/meme/<编号>，必要时打开读取。',
+                '3. 提取图片直链 https://img.aigengtu.com/meme/<编号>.<webp|jpg|png>（以页面实际为准），并理解它的语气。',
+                '4. 在回复里用 Markdown ![表情](直链) 直接展示，可以配一句自然口语，可穿插在句子之间。',
+                '硬性要求：',
+                '- 不要写出「台词」「大肥鱼说」「画面细节」「表情包」这些字段名，也不要解释找图过程或说用了技能/搜索；',
+                '- 只在合适时使用，一次最多 1 张，不要连续刷图；',
+                '- 必须使用真实搜到的直链；搜不到或打不开就用文字正常回复，不要编造链接。'
+            ].join('\n')
+        },
+        {
+            id: 'anime_pic', name: '动漫美少女图片', builtin: true,
+            desc: '用户想要动漫/二次元美少女图片、壁纸或想看图时，从图片 JSON 接口取直链并用 Markdown 展示',
+            content: [
+                '【技能：动漫美少女图片】',
+                '适用：用户明确想看动漫美少女图片、壁纸或换换心情看图时使用；普通聊天不要主动刷图。',
+                '接口（用内置联网直接打开 URL 读取 JSON，不要用外部工具）：',
+                '- 栗次元：https://t.alcy.cc/json?<分类>=<数量> ，例如 https://t.alcy.cc/json?moe=2 或 https://t.alcy.cc/json?ycy=1；返回 JSON 里的 data[].link 是图片直链。',
+                '- LoliAPI：https://www.loliapi.com/acg/<pc|pe|pp>/?type=json （pc=横屏、pe=竖屏、pp=头像）；返回 url / width / height。',
+                '要求：选择 1~3 条真实直链，用 Markdown ![图片](直链) 输出；可以配一两句自然的话；不要提接口、JSON、技能或调用过程；取不到就换分类/接口重试一次，仍失败则如实说明；不要编造链接。'
+            ].join('\n')
+        },
+        {
+            id: 'calc', name: '精确计算', builtin: true,
+            desc: '复杂算术、大整数、高精度或函数计算时，用 MathJS URL 服务拿到准确结果',
+            content: [
+                '【技能：精确计算（MathJS）】',
+                '适用：心算容易出错、需要高精度、大整数、函数或单位换算的计算。简单加减乘除直接算，不要调用。',
+                '用内置联网直接打开：https://api.mathjs.org/v4/?expr=<URL 编码后的表达式>',
+                '注意：MathJS 的 log 是自然对数（没有 ln）；大整数用 bignumber("...") 避免浮点误差；特殊字符要做 URL 编码。',
+                '把读到的结果自然写进回答；必要时四舍五入并说明精度；不要提 MathJS、接口或技能名。'
+            ].join('\n')
+        },
+        {
+            id: 'pdf_read', name: 'PDF / 论文精读', builtin: true,
+            desc: '读取 PDF、论文或长文档链接：按页/按行定位、查找关键词并基于原文回答',
+            content: [
+                '【技能：PDF / 文档精读】',
+                '适用：用户给出 PDF URL，或需要从论文、手册里精确找数据、章节、原文时。',
+                '方法（用内置联网）：',
+                '1. 直接打开 PDF URL；返回文本按分页标记 ===== Page N [text layer] ===== 组织，可据此定位页码。',
+                '2. 用 find 查关键词，拿行号与上下文。',
+                '3. 需要局部原文时用 loc 与 num_lines 读取行范围（例如 loc=100, num_lines=20）。',
+                '4. 基于实际读到的内容回答，引用时给页码/行号；读不到或文件损坏就如实说明，不要凭记忆编造。'
+            ].join('\n')
+        },
+        {
+            id: 'github', name: 'GitHub 项目速查', builtin: true,
+            desc: '查 GitHub 仓库、README、代码或版本信息：搜索定位 + 打开/代理 raw 读取',
+            content: [
+                '【技能：GitHub 项目速查】',
+                '适用：用户问 GitHub 项目、仓库结构、README、代码用法或版本信息时。',
+                '方法（内置联网）：',
+                '1. 搜索建议：site:github.com <项目名或关键词>，或用 inurl:github.com + "精确短语"。',
+                '2. 打开仓库页或 README blob 页读取正文；需要原始文件时直接用 raw.githubusercontent.com 链接。',
+                '3. 直连打不开或超时，可在原链接前加代理前缀 https://gh.geekertao.top/ 再打开（如 https://gh.geekertao.top/https://raw.githubusercontent.com/...）。',
+                '4. 只引用真实读到的内容；动态数据（Star 数等）拿不到就说明，不要编造。'
+            ].join('\n')
+        },
+        {
+            id: 'skill_creator', name: '技能创建器', builtin: true,
+            desc: '帮用户设计一个新的自定义 Skill，并按固定 JSON 格式输出代码块供复制导入',
+            content: [
+                '【技能：技能创建器（skill-creator）】',
+                '你的任务：根据用户需求，设计一个适合本应用「技能模块」使用的自定义 Skill，并输出可导入的定义。',
+                '技能模块约束：',
+                '- 技能按需加载：平时只有一句描述在目录里，模型输出 @@skill@@ {"name":"技能id"} @@end@@ 后才加载完整说明；',
+                '- 加载后下一轮由 DeepSeek 内置联网能力一次走完（search/open/find/PDF 阅读/直接读 JSON URL/MathJS 等），不会再多轮调用外部工具；',
+                '- 技能说明里不要要求调用外部工具、不要设计多轮人机往返、不要输出其它 @@ 标记（@@search@@ / @@idle@@ / <genimg> 等）；',
+                '- 可用能力：site:/inurl:/intitle:/"精确短语"/filetype:/after:、open、find、loc/num_lines、PDF 分页文本层、直接打开 URL 读 JSON；括号 OR、before:、-排除词、单独 filetype 不可靠，不要设计依赖它们。',
+                '输出要求：先用 2~4 句说明技能用途与使用时机，然后输出一个代码块：',
+                '```skill',
+                '{"name":"技能名称","desc":"一句话说明什么时候用（会出现在技能目录里）","content":"给模型看的完整执行步骤与输出要求"}',
+                '```',
+                'content 要写成明确、可执行、克制（避免频繁联网导致限流）的中文步骤；只输出这一个代码块，不要编造不存在的接口。'
+            ].join('\n')
+        }
+    ];
+
+    function allSkills() {
+        const customs = Array.isArray(settings.customSkills) ? settings.customSkills : [];
+        const clean = customs.filter(x => x && x.id && x.name && x.content).map(x => ({
+            id: String(x.id), name: String(x.name).slice(0, 40), desc: String(x.desc || '').slice(0, 160),
+            content: String(x.content || ''), builtin: false
+        }));
+        return BUILTIN_SKILLS.concat(clean);
+    }
+    function skillById(idOrName) {
+        const key = String(idOrName || '').trim();
+        if (!key) return null;
+        const list = allSkills();
+        return list.find(x => x.id === key) || list.find(x => x.name === key) || list.find(x => x.id === key.toLowerCase()) || null;
+    }
+    function convSkillEnabled(conv, id) {
+        try {
+            const e = conv && conv.skills && conv.skills.enabled;
+            if (e && typeof e[id] === 'boolean') return e[id];
+            return true;
+        } catch (e) { return true; }
+    }
+    function setConvSkillEnabled(conv, id, on) {
+        if (!conv) return;
+        if (!conv.skills || typeof conv.skills !== 'object') conv.skills = {};
+        if (!conv.skills.enabled || typeof conv.skills.enabled !== 'object') conv.skills.enabled = {};
+        conv.skills.enabled[id] = !!on;
+    }
+    function enabledSkillsFor(conv) {
+        const c = conv === undefined ? currentConv() : conv;
+        return allSkills().filter(x => convSkillEnabled(c, x.id));
+    }
+    /** 是否处于 Skill 可用状态：本机网页 API + 普通模式 + 内置联网开启 */
+    function skillModuleAvailable(conv, opts) {
+        const o = opts || {};
+        if (o.idle) return false;
+        const c = conv === undefined ? currentConv() : conv;
+        try {
+            const p = c ? providerOf(c) : currentProvider();
+            if (!p || p.id !== 'local') return false;
+            if (c && c.mode === 'waifu') return false;
+            if (!localSearchEnabled()) return false;
+        } catch (e) { return false; }
+        return true;
+    }
+    function parseSkillCall(text) {
+        const src = String(text || '');
+        let m = src.match(/@@skill@@([\s\S]*?)@@end@@/);
+        if (!m) m = src.match(/@@skill@@([\s\S]{0,240})/);
+        if (!m) return null;
+        const raw = String(m[1] || '').split('\n')[0].trim();
+        let name = '';
+        try {
+            const o = JSON.parse(raw);
+            name = String((o && (o.name || o.id || o.skill)) || '');
+        } catch (e) { name = ''; }
+        if (!name) {
+            const mm = raw.match(/"(?:name|id|skill)"\s*:\s*"([^"]+)"/);
+            if (mm) name = mm[1];
+        }
+        if (!name) name = raw.replace(/^[\s"'“”{}]+|[\s"'“”{}]+$/g, '').split(/[\s,，:：]/)[0] || '';
+        name = String(name).trim().slice(0, 60);
+        return name ? { name, raw } : null;
+    }
+    function stripSkillCall(text) {
+        return String(text || '').replace(/@@skill@@[\s\S]*?@@end@@/g, '').replace(/@@skill@@[\s\S]*$/g, '').trim();
+    }
+    /** 流式阶段隐藏 skill 标记（含输入到一半的 @ / @@sk / @@skill…） */
+    function stripSkillStreaming(text) {
+        let s = String(text || '').replace(/@@skill@@[\s\S]*?@@end@@/g, '');
+        const idx = s.indexOf('@@skill@@');
+        if (idx >= 0) return s.slice(0, idx);
+        const t = s.trimStart();
+        if (t && '@@skill@@'.startsWith(t) && /^@+$|^@@s(k(i(l(l)?)?)?)?$/.test(t)) return '';
+        return s;
+    }
+    function skillCatalogBlock() {
+        const list = enabledSkillsFor(currentConv());
+        if (!list.length) return '';
+        const lines = [
+            '【可用技能（按需加载）】',
+            '当下面某个技能确实适合本轮需求时，先只输出下面这一行来加载它（这一轮不要输出其它正文）：',
+            '@@skill@@ {"name":"技能id"} @@end@@',
+            '我看到后会立刻把该技能的完整流程注入给你，下一轮由你自己用内置联网能力一次完成；不要再重复加载。',
+            '可用技能目录：'
+        ];
+        list.forEach(x => lines.push('- ' + x.id + '（' + x.name + '）：' + String(x.desc || '').replace(/\s+/g, ' ').slice(0, 130)));
+        lines.push('使用原则：能用内置联网直接回答的就不必加载技能；一旦决定用技能，这一轮只输出上面的标记，不要先回答；加载后的下一轮绝不再输出 @@skill@@；同一轮最多加载 1 个技能；不要在正文提到技能或搜索机制。');
+        return lines.join('\n');
+    }
+    function skillLoadedBlock() {
+        return '【本轮已加载技能】上面的技能内容已经完整给出。请现在直接使用你内置的联网能力一次完成整个流程并给出最终答复；本轮不要再输出 @@skill@@，也不要解释技能、流程或工具。';
+    }
+    function buildSkillInjection(skill) {
+        return '【已加载技能：' + skill.name + '（' + skill.id + '）】\n' + skill.content
+            + '\n【技能说明结束】\n请直接使用你内置的能力执行上面的技能并完成用户的需求，本轮不要输出 @@skill@@，不要在正文提到技能或搜索机制。';
     }
 
     function currentVisionProvider() {
@@ -810,8 +1007,11 @@ Example structure:
         // 本机网页 API：控制面板的「搜索策略」开着时，联网由 DeepSeek 自带能力完成，
         // 前端就不再提供搜索工具/协议（两套搜索同时存在才会打架）
         const localSearch = localSearchEnabled();
+        const skillOk = skillModuleAvailable(undefined, { idle });
         return {
             localSearch: localSearch && !idle,
+            skills: !idle && skillOk && !o.noSkills && !o.skillLoaded,
+            skillLoaded: !idle && !!o.skillLoaded && localSearch,
             nativeTools: !idle && !localSearch && !!settings.searchEnabled && p.type === 'openai' && p.tools !== false,
             textSearch: !idle && !localSearch && !!settings.searchEnabled && p.type !== 'openai',
             image: !o.noImage && !!settings.imageGenEnabled && hasImageKey(),
@@ -822,7 +1022,9 @@ Example structure:
 
     function capabilityBlock(caps) {
         const on = [];
-        if (caps.localSearch) on.push('联网能力已开启（服务端自动完成，含联网搜索与阅读链接）：需要实时信息或对方给了网址时直接正常回答即可；不要输出任何标记或工具名，也不要说自己没有联网、不能打开网页');
+        if (caps.localSearch) on.push('本机内置联网已开启（服务端自动完成）：需要时可直接用内置能力搜索、打开网页/PDF、查找定位、读取 JSON 接口；详见下方能力说明，不要输出任何标记或工具名');
+        if (caps.skills) on.push('技能：按下方【可用技能】目录按需加载（只能按说明输出 @@skill@@ 标记）');
+        if (caps.skillLoaded) on.push('本轮已加载技能：直接用内置联网能力完成，不要再次调用 @@skill@@');
         if (caps.nativeTools) on.push('联网搜索：直接调用 web_search 工具（这是原生工具调用，不要输出任何文本标记）');
         if (caps.textSearch) on.push('联网搜索：只能输出 @@search@@ {"query":"关键词"} 和 @@end@@ 两行');
         if (caps.image) on.push('生图：在正文后另起一行输出 <genimg prompt="英文画面描述" />');
@@ -859,6 +1061,9 @@ Example structure:
         if (summary.trim() && !dsBindSettled()) parts.push(`【历史摘要】\n${summary.trim()}\n【历史摘要结束】`);
 
         parts.push(capabilityBlock(caps));
+        if (caps.localSearch && !caps.idle) parts.push(getPrompt('localSearch'));
+        if (caps.skills) parts.push(skillCatalogBlock());
+        if (caps.skillLoaded) parts.push(skillLoadedBlock());
         if (caps.waifu) parts.push(getPrompt('waifu'));
         if (!caps.waifu && !caps.idle) parts.push(markdownNote());
         if (caps.image) {
@@ -1118,6 +1323,30 @@ Example structure:
                     } catch (e) { /* 分片不完整，忽略 */ }
                 }
             }
+            // 收尾：把 dec 末尾残留和最后一行没有换行符的 data 也处理掉（否则尾句会丢）
+            try {
+                buf += dec.decode();
+                if (buf.trim()) {
+                    const tailLines = buf.split('\n');
+                    for (const tl of tailLines) {
+                        const line = tl.trim();
+                        if (!line.startsWith('data:')) continue;
+                        const data = line.slice(5).trim();
+                        if (!data || data === '[DONE]') continue;
+                        try {
+                            const j = JSON.parse(data);
+                            const c0 = (j.choices && j.choices[0]) || {};
+                            const d = c0.delta || {};
+                            const rc = (typeof d.reasoning_content === 'string' && d.reasoning_content)
+                                || (typeof d.reasoning === 'string' && d.reasoning)
+                                || (typeof d.thinking === 'string' && d.thinking) || '';
+                            if (rc) emitReasoning(rc);
+                            if (d.content) { out.text += d.content; onDelta(d.content); }
+                            if (Array.isArray(d.tool_calls)) d.tool_calls.forEach(tc => mergeToolCall(acc, tc));
+                        } catch (e) { }
+                    }
+                }
+            } catch (e) { }
             acc.forEach((c, i) => {
                 if (c && (c.name || c.arguments)) {
                     out.toolCalls.push({ id: c.id || ('call_' + i), name: c.name, arguments: c.arguments || '{}' });
@@ -1813,6 +2042,49 @@ Example structure:
         return st;
     }
 
+    // ========== 工具/技能调用块（与思考块同款无气泡、更窄） ==========
+    function createToolBlock(tool, opts) {
+        const block = document.createElement('div');
+        block.className = 'tool-block collapsed';
+        const head = document.createElement('button');
+        head.type = 'button';
+        head.className = `tool-pill bubble ${settings.bubbleStyle} assistant`;
+        head.setAttribute('aria-expanded', 'false');
+        const title = document.createElement('span');
+        title.className = 'tool-title';
+        const nm = (tool && (tool.name || tool.title)) || '技能';
+        title.textContent = (tool && tool.kind === 'skill') ? ('使用技能 · ' + nm) : ('工具 · ' + nm);
+        const caret = document.createElement('span');
+        caret.className = 'tool-caret';
+        caret.textContent = '▾';
+        head.appendChild(title);
+        head.appendChild(caret);
+        const body = document.createElement('div');
+        body.className = 'tool-body';
+        const text = document.createElement('div');
+        text.className = 'tool-text';
+        text.textContent = (tool && tool.detail) || '';
+        body.appendChild(text);
+        block.appendChild(head);
+        block.appendChild(body);
+        head.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const collapsed = block.classList.contains('collapsed');
+            block.classList.toggle('collapsed', !collapsed);
+            block.classList.toggle('expanded', collapsed);
+            head.setAttribute('aria-expanded', collapsed ? 'true' : 'false');
+            syncThinkAvatar(block.closest('.msg-row'));
+        });
+        return block;
+    }
+
+    function appendToolBlock(col, row, bubble, tool) {
+        const el = createToolBlock(tool);
+        col.insertBefore(el, bubble);
+        syncThinkAvatar(row);
+        return el;
+    }
+
     // ========== 渲染消息 ==========
     function renderMessage(msg, animate = true, skipScroll = false) {
         hideWelcome();
@@ -1892,6 +2164,9 @@ Example structure:
 
         if (msg.role === 'assistant' && settings.showThinking && msg.reasoning) {
             col.appendChild(createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 }));
+        }
+        if (msg.role === 'assistant' && Array.isArray(msg.tools) && msg.tools.length) {
+            msg.tools.forEach(t => { try { col.appendChild(createToolBlock(t)); } catch (e) { } });
         }
         col.appendChild(bubble);
 
@@ -2480,7 +2755,8 @@ Example structure:
         if (now - lastRenderTime < STREAM_THROTTLE_MS) return;
         rafPending = true;
         lastRenderTime = now;
-        requestAnimationFrame(() => {
+        rafId = requestAnimationFrame(() => {
+            rafId = 0;
             const cleaned = filterAd(text);
             aiContent.innerHTML = renderMarkdown(cleaned);
             // 边输出边装饰：代码块头部、多图横排要立刻跟上，不能等生成结束
@@ -2488,6 +2764,16 @@ Example structure:
             // 普通模式长回复：正文继续往下长，窗口滚动完全交给用户手势，不再自动拉到底
             rafPending = false;
         });
+    }
+
+    /** 收尾渲染：必须取消还在排队的旧帧，否则旧帧会用「少了一两句」的文本覆盖完整正文 */
+    function finalRender(aiContent, text, raw) {
+        if (rafId) { try { cancelAnimationFrame(rafId); } catch (e) { } rafId = 0; }
+        rafPending = false;
+        lastRenderTime = performance.now();
+        const cleaned = filterAd(text);
+        aiContent.innerHTML = raw ? String(text || '') : renderMarkdown(cleaned);
+        if (!raw) { try { highlightCode(aiContent); } catch (e) { } }
     }
 
     // ========== 重新生成 ==========
@@ -2674,8 +2960,7 @@ Example structure:
             const { text, prompt: imgPrompt } = extractGenimg(fullText);
             const final = filterAd(text);
             if (final) {
-                aiContent.innerHTML = renderMarkdown(final);
-                highlightCode(aiContent);
+                finalRender(aiContent, final);
                 think.finish();
                 pushToTurnConv(think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() }));
             } else {
@@ -2689,7 +2974,7 @@ Example structure:
                 // 收尾必须用原始 Markdown 源文本：以前取 DOM 的 textContent，
                 // 存进去的是渲染后的纯文本，切回对话后代码块/公式/表格全都变回一堆符号
                 let stopped = '';
-                try { stopped = filterAd(extractGenimg(stripGenimgStreaming(stripSearchCall(fullText))).text).trim(); } catch (e) { stopped = ''; }
+                try { stopped = filterAd(extractGenimg(stripGenimgStreaming(stripSearchCall(stripSkillCall(fullText)))).text).trim(); } catch (e) { stopped = ''; }
                 if (stopped) {
                     aiContent.innerHTML = renderMarkdown(stopped) + ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
                     try { highlightCode(aiContent); } catch (e) { }
@@ -2911,6 +3196,7 @@ Example structure:
         messagesContainer.appendChild(aiRow);
         scrollToBottom(true);
         const think = makeThinkStream(aiCol, aiRow, aiBubble);
+        const turnTools = [];
 
         isGenerating = true;
         updateInputState();
@@ -2946,8 +3232,8 @@ Example structure:
                     try{bumpTimeout();}catch(e){}
                     think.onContent();
                     fullText += d;
-                    const visible = stripGenimgStreaming(stripSearchCall(fullText));
-                    if (!visible && /@@search@@/.test(fullText)) {
+                    const visible = stripGenimgStreaming(stripSearchCall(stripSkillStreaming(fullText)));
+                    if (!visible && (/@@search@@/.test(fullText) || /@@skill@@/.test(fullText) || /^\s*@/.test(fullText))) {
                         aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
                         return;
                     }
@@ -2955,6 +3241,42 @@ Example structure:
                 },
             });
             clearTimeout(timeoutId);
+
+            // Skill 按需加载：模型先只输出 @@skill@@ 标记，前端注入完整技能说明后再请求一次；
+            // 第二轮由 DeepSeek 内置联网自己一次走完整个流程（不循环、不多轮，避免限流）
+            const skCall = parseSkillCall(fullText);
+            if (skCall && skillModuleAvailable()) {
+                const skDef = skillById(skCall.name);
+                if (skDef && convSkillEnabled(currentConv(), skDef.id)) {
+                    fullText = stripSkillCall(fullText);
+                    const toolObj = { kind: 'skill', id: skDef.id, name: skDef.name, detail: skDef.content };
+                    turnTools.push(toolObj);
+                    try { appendToolBlock(aiCol, aiRow, aiBubble, toolObj); } catch (e) { }
+                    aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                    fullText = '';
+                    const skillExtra = buildSkillInjection(skDef);
+                    const skillOpts = { ...(opts || {}), skillLoaded: true };
+                    prompt = fitPrompt(buildPrompt(userMsg, skillExtra, skillOpts));
+                    chatMessages = buildMessages(userMsg, skillExtra, skillOpts);
+                    await callChatRetry({
+                        promptText: prompt,
+                        messages: chatMessages,
+                        signal: abortController.signal,
+                        onActivity: bumpTimeout,
+                        tools: null,
+                        onReasoning: think.onReasoning,
+                        onDelta: (d) => {
+                            try{bumpTimeout();}catch(e){}
+                            think.onContent();
+                            fullText += d;
+                            throttledRender(aiContent, stripGenimgStreaming(stripSearchCall(stripSkillStreaming(fullText))));
+                        },
+                    });
+                } else {
+                    fullText = stripSkillCall(fullText);
+                    if (!fullText) fullText = '（技能「' + skCall.name + '」不存在或已在当前对话中关闭）';
+                }
+            }
 
             // 原生工具调用：模型自己决定要搜 → 真正执行 → 以 tool 消息回传 → 再答一次
             let didNativeSearch = false;
@@ -3035,13 +3357,14 @@ Example structure:
                 }
             }
 
-            const { text, prompt: imgPrompt } = extractGenimg(fullText);
+            const { text, prompt: imgPrompt } = extractGenimg(stripSkillCall(fullText));
             const final = filterAd(text);
             if (final) {
-                aiContent.innerHTML = renderMarkdown(final);
-                highlightCode(aiContent);
+                finalRender(aiContent, final);
                 think.finish();
-                pushToTurnConv(think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() }));
+                const _amsg = think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
+                if (turnTools.length) _amsg.tools = turnTools.slice();
+                pushToTurnConv(_amsg);
             } else {
                 aiRow.remove();
             }
@@ -3053,7 +3376,7 @@ Example structure:
                 // 收尾必须用原始 Markdown 源文本：以前取 DOM 的 textContent，
                 // 存进去的是渲染后的纯文本，切回对话后代码块/公式/表格全都变回一堆符号
                 let stopped = '';
-                try { stopped = filterAd(extractGenimg(stripGenimgStreaming(stripSearchCall(fullText))).text).trim(); } catch (e) { stopped = ''; }
+                try { stopped = filterAd(extractGenimg(stripGenimgStreaming(stripSearchCall(stripSkillCall(fullText)))).text).trim(); } catch (e) { stopped = ''; }
                 if (stopped) {
                     aiContent.innerHTML = renderMarkdown(stopped) + ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
                     try { highlightCode(aiContent); } catch (e) { }
@@ -5706,6 +6029,7 @@ ${chunkBlock}
     const SETTINGS_TABS = [
         { id: 'service', label: '服务', sections: ['聊天服务', '生图服务', '识图服务', '联网搜索'] },
         { id: 'persona', label: '人格', sections: ['系统提示词', '提示词工程'] },
+        { id: 'skills', label: '技能', sections: ['技能（Skill）'] },
         { id: 'chat', label: '对话', sections: ['对话行为'] },
         { id: 'look', label: '外观', sections: ['外观', '头像', '背景'] },
         { id: 'data', label: '数据', sections: ['图片管理', '数据'] },
@@ -5798,6 +6122,114 @@ ${chunkBlock}
         else hint.textContent = n + ' 字符 · 过长：每轮都会随请求发送，免费接口可能因此断流（已自动重试）。建议压到 600 字符以内。';
     }
 
+    // ========== 设置面板：技能（Skill）管理 ==========
+    function refreshSkillScopeHint() {
+        const el = $('#skill-scope-hint');
+        if (!el) return;
+        const conv = currentConv();
+        let why = '';
+        try {
+            const p = currentProvider();
+            if (!conv) why = '尚未选中对话：启停状态会写入当前对话（新建对话后生效）。';
+            else if (p.id !== 'local') why = '当前对话不是「本机网页 API」，技能不会加载。';
+            else if (conv.mode === 'waifu') why = '当前对话是 Waifu 模式，技能只在普通模式加载。';
+            else if (!localSearchEnabled()) why = '本机网页 API 的官网内置联网未开启，技能不会加载。';
+        } catch (e) { }
+        el.textContent = why
+            ? ('技能只在本机网页 API + 普通模式 + 开启内置联网时按需加载。' + why + ' 启停状态跟随对话保存。')
+            : '已满足启用条件：技能只在本机网页 API + 普通模式 + 开启内置联网时按需加载；启停状态跟随当前对话保存。';
+    }
+
+    function renderSkillSettings() {
+        const box = $('#skill-list');
+        if (!box) return;
+        refreshSkillScopeHint();
+        box.innerHTML = '';
+        const conv = currentConv();
+        allSkills().forEach(sk => {
+            const row = document.createElement('div');
+            row.className = 'skill-row';
+            row.dataset.id = sk.id;
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.checked = conv ? convSkillEnabled(conv, sk.id) : true;
+            chk.disabled = !conv;
+            chk.addEventListener('change', () => {
+                const c = currentConv();
+                if (!c) { chk.checked = !chk.checked; showToast('请先打开一个对话', 'info', 1500); return; }
+                setConvSkillEnabled(c, sk.id, chk.checked);
+                saveAll();
+                showToast((chk.checked ? '已在本对话启用：' : '已在本对话关闭：') + sk.name, 'success', 1400);
+            });
+            const main = document.createElement('div');
+            main.className = 'skill-row-main';
+            const name = document.createElement('div');
+            name.className = 'skill-row-name';
+            name.textContent = sk.name;
+            const badge = document.createElement('span');
+            badge.className = 'skill-badge' + (sk.builtin ? '' : ' custom');
+            badge.textContent = sk.builtin ? '内置' : '自定义';
+            name.appendChild(badge);
+            const desc = document.createElement('div');
+            desc.className = 'skill-row-desc';
+            desc.textContent = sk.desc || '';
+            main.appendChild(name);
+            main.appendChild(desc);
+            row.appendChild(chk);
+            row.appendChild(main);
+            if (!sk.builtin) {
+                const del = document.createElement('button');
+                del.type = 'button';
+                del.className = 'skill-row-del';
+                del.textContent = '删除';
+                del.addEventListener('click', () => {
+                    if (!confirm('删除自定义技能「' + sk.name + '」？')) return;
+                    settings.customSkills = (settings.customSkills || []).filter(x => !x || x.id !== sk.id);
+                    saveAll();
+                    renderSkillSettings();
+                    showToast('已删除自定义技能', 'success', 1400);
+                });
+                row.appendChild(del);
+            }
+            box.appendChild(row);
+        });
+    }
+
+    function showSkillEditor(show) {
+        const ed = $('#skill-editor');
+        if (!ed) return;
+        ed.hidden = !show;
+        if (show) {
+            $('#sk-name').value = '';
+            $('#sk-desc').value = '';
+            $('#sk-content').value = '';
+            $('#sk-import').value = '';
+            setTimeout(() => { try { $('#sk-name').focus(); } catch (e) { } }, 50);
+        }
+    }
+
+    function parseSkillImport(text) {
+        let raw = String(text || '').trim();
+        const m = raw.match(/```(?:skill|json)?\s*([\s\S]*?)```/i);
+        if (m) raw = m[1].trim();
+        if (!raw) throw new Error('内容为空');
+        let o;
+        try { o = JSON.parse(raw); } catch (e) {
+            const i = raw.indexOf('{'), j = raw.lastIndexOf('}');
+            if (i >= 0 && j > i) o = JSON.parse(raw.slice(i, j + 1)); else throw new Error('不是合法 JSON');
+        }
+        const name = String((o && o.name) || '').trim();
+        const desc = String((o && o.desc) || '').trim();
+        const content = String((o && o.content) || '').trim();
+        if (!name || !content) throw new Error('需要 name 和 content 字段');
+        return { name, desc, content };
+    }
+
+    function syncLocalSearchPromptUI() {
+        const el = $('#prompt-localSearch');
+        if (el) el.value = getPrompt('localSearch');
+    }
+
     function openSettings() {
         nativeSetNav(false);   // 设置面板全屏，先把原生底部导航收起
         ensureProviders();
@@ -5848,6 +6280,7 @@ ${chunkBlock}
         $('#prompt-summary').value = getPrompt('summary');
         $('#prompt-vision').value = getPrompt('vision');
         if ($('#prompt-search')) $('#prompt-search').value = getPrompt('search');
+        syncLocalSearchPromptUI();
         const spStatus = $('#systemprompt-status');
         if (spStatus) spStatus.textContent = '';
         $('#blur-val').textContent = settings.backgroundBlur;
@@ -5859,13 +6292,15 @@ ${chunkBlock}
         renderProviderList();
         renderImageProviderList();
         renderImageGallery();
+        renderSkillSettings();
+        showSkillEditor(false);
         updateContextUsage();
     }
 
     // 把界面上的提示词写回 settings（和默认值相同就存空，跟随默认演进）
     function savePromptsFromUI() {
         settings.prompts = settings.prompts || {};
-        ['waifu', 'image', 'summary', 'time', 'vision', 'search', 'idle', 'longIdle'].forEach(k => {
+        ['waifu', 'image', 'summary', 'time', 'vision', 'search', 'idle', 'longIdle', 'localSearch'].forEach(k => {
             const el = $('#prompt-' + k);
             if (!el) return;
             const v = el.value.trim();
@@ -6285,6 +6720,40 @@ ${chunkBlock}
 
     // ========== 事件绑定 ==========
     function bindEvents() {
+        // —— 技能（Skill）设置面板 ——
+        (function bindSkillUI() {
+            const addBtn = $('#skill-add-btn');
+            if (addBtn) addBtn.addEventListener('click', () => showSkillEditor(true));
+            const cancelBtn = $('#sk-cancel');
+            if (cancelBtn) cancelBtn.addEventListener('click', () => showSkillEditor(false));
+            const importBtn = $('#sk-import-btn');
+            if (importBtn) importBtn.addEventListener('click', () => {
+                try {
+                    const o = parseSkillImport($('#sk-import').value || '');
+                    $('#sk-name').value = o.name;
+                    $('#sk-desc').value = o.desc;
+                    $('#sk-content').value = o.content;
+                    showToast('已解析并填入，可检查后保存', 'success', 1800);
+                } catch (e) { showToast('解析失败：' + (e.message || '格式不对'), 'error', 2200); }
+            });
+            const saveBtn = $('#sk-save');
+            if (saveBtn) saveBtn.addEventListener('click', () => {
+                const name = ($('#sk-name').value || '').trim();
+                const desc = ($('#sk-desc').value || '').trim();
+                const content = ($('#sk-content').value || '').trim();
+                if (!name || !content) { showToast('技能名称和执行步骤都要填', 'error', 2000); return; }
+                if (allSkills().some(x => x.name === name)) { showToast('已有同名技能，换个名字', 'error', 2000); return; }
+                const sk = { id: 'custom_' + uid(), name: name.slice(0, 40), desc: desc.slice(0, 160), content };
+                settings.customSkills = Array.isArray(settings.customSkills) ? settings.customSkills : [];
+                settings.customSkills.push(sk);
+                const c = currentConv();
+                if (c) setConvSkillEnabled(c, sk.id, true);
+                saveAll();
+                showSkillEditor(false);
+                renderSkillSettings();
+                showToast('已保存自定义技能', 'success', 1600);
+            });
+        })();
         // 发送
         sendBtn.addEventListener('click', () => sendMessage());
         stopBtn.addEventListener('click', stopGeneration);

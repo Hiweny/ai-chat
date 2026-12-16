@@ -497,7 +497,9 @@
       }
     }
 
-    xhr.addEventListener('load', function () { finish(''); });
+    // load 后等一小拍再收尾：给最后一条 SSE（WebView 偶发把结尾分片延后一拍）落到 responseText，
+    // 避免收尾时少最后一两句、之后才补回来
+    xhr.addEventListener('load', function () { setTimeout(function () { finish(''); }, 180); });
     xhr.addEventListener('error', function () { finish('NETWORK'); });
     xhr.addEventListener('abort', function () { finish('ABORT'); });
     xhr.addEventListener('timeout', function () { finish('TIMEOUT'); });

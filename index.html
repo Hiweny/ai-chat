@@ -38,7 +38,7 @@
         } catch (e) { }
     })();
     </script>
-    <link rel="stylesheet" href="css/style.css?v=20261215e">
+    <link rel="stylesheet" href="css/style.css?v=20261216a">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
@@ -439,6 +439,10 @@
                     <label>联网搜索 <span class="hint-text">(免费接口用；OpenAI 兼容走原生工具)</span> <button class="btn-small" data-reset="search">恢复默认</button></label>
                     <textarea id="prompt-search" rows="6"></textarea>
                 </div>
+                <div class="setting-item">
+                    <label>本机内置联网能力 <span class="hint-text">(本机网页 API 搜索开启时)</span> <button class="btn-small" data-reset="localSearch">恢复默认</button></label>
+                    <textarea id="prompt-localSearch" rows="8"></textarea>
+                </div>
 
                 <div class="pw-group-title">内部处理</div>
                 <div class="setting-item">
@@ -448,6 +452,30 @@
                 <div class="setting-item">
                     <label>压缩摘要 <span class="hint-text">(上下文超阈值时自动总结用)</span> <button class="btn-small" data-reset="summary">恢复默认</button></label>
                     <textarea id="prompt-summary" rows="7"></textarea>
+                </div>
+            </div>
+
+            <!-- 技能（Skill） -->
+            <div class="settings-section">
+                <div class="section-title">技能（Skill）</div>
+                <div class="hint-text" id="skill-scope-hint" style="margin-bottom:10px;line-height:1.55;"></div>
+                <div id="skill-list" class="skill-list"></div>
+                <div class="provider-actions">
+                    <button id="skill-add-btn" class="btn-small">＋ 新建自定义技能</button>
+                </div>
+                <div id="skill-editor" class="skill-editor" hidden>
+                    <input type="text" id="sk-name" placeholder="技能名称，例如：天气查询" maxlength="40">
+                    <input type="text" id="sk-desc" placeholder="何时使用（一句话，会进入技能目录）" maxlength="160">
+                    <textarea id="sk-content" rows="6" placeholder="技能执行步骤（给模型看的完整说明）"></textarea>
+                    <div class="skill-import-box">
+                        <div class="hint-text">可以从「技能创建器」输出的代码块导入：</div>
+                        <textarea id="sk-import" rows="3" placeholder="粘贴 ```skill ... ``` 代码块或 JSON"></textarea>
+                        <button id="sk-import-btn" class="btn-small">解析并填入</button>
+                    </div>
+                    <div class="editor-actions">
+                        <button id="sk-save" class="btn-small primary">保存技能</button>
+                        <button id="sk-cancel" class="btn-small">取消</button>
+                    </div>
                 </div>
             </div>
 
@@ -631,6 +659,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261215e"></script>
+    <script src="js/app.js?v=20261216a"></script>
 </body>
 </html>
