@@ -3692,22 +3692,22 @@ body.is-app #edit-panel.active {
 .think-block {
     width: 100%;
     max-width: 100%;
-    margin: 0 0 6px;
+    margin: 0 0 3px;
     box-sizing: border-box;
 }
 
-/* 收起/展开时的顶部条：沿用当前气泡主题，但比正式气泡窄一点、轻一点 */
+/* 收起/展开时的顶部条：沿用当前气泡主题，与技能条同宽同高，比正式气泡窄一点、轻一点 */
 .think-pill.bubble.assistant {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     width: auto;
-    max-width: 60%;
+    max-width: 56%;
     margin: 0;
-    padding: 5px 12px;
-    font-size: 12.5px;
-    line-height: 1.45;
-    border-radius: 15px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    border-radius: 13px;
     cursor: pointer;
     user-select: none;
     text-align: left;
@@ -3725,7 +3725,7 @@ body.is-app #edit-panel.active {
 
 .think-caret {
     flex-shrink: 0;
-    font-size: 10px;
+    font-size: 9px;
     opacity: .7;
     transition: transform 0.18s ease;
 }
@@ -3735,7 +3735,7 @@ body.is-app #edit-panel.active {
 /* 展开后的正文：没有气泡，左侧一条竖条，固定高度、内部滚动 */
 .think-body {
     display: none;
-    margin: 6px 2px 2px 4px;
+    margin: 4px 2px 1px 4px;
     padding: 2px 0 2px 12px;
     border-left: 2.5px solid rgba(127, 127, 135, 0.36);
     border-radius: 3px;
@@ -3822,7 +3822,7 @@ html[data-theme="dark"] .msg-nav-btn {
 .tool-block {
     width: 100%;
     max-width: 100%;
-    margin: 0 0 5px;
+    margin: 0 0 3px;
     box-sizing: border-box;
 }
 .tool-pill.bubble.assistant {
@@ -3859,7 +3859,7 @@ html[data-theme="dark"] .msg-nav-btn {
 .tool-block.expanded .tool-caret { transform: rotate(180deg); }
 .tool-body {
     display: none;
-    margin: 5px 2px 2px 4px;
+    margin: 4px 2px 1px 4px;
     padding: 2px 0 2px 10px;
     border-left: 2px solid rgba(127, 127, 135, 0.30);
     border-radius: 3px;

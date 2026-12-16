@@ -638,12 +638,28 @@
 {gap}`,
 
         localSearch: `【本机内置联网能力】
-你使用的是本机网页 API，已经开启 DeepSeek 服务端内置联网。需要实时信息、查资料、读网页/PDF、看接口数据时，你可以直接在心里使用内部联网能力完成：搜索、打开网页、页内查找关键词、按行号/行范围读取、阅读 PDF、直接打开 JSON/API 链接。对用户表现为你自己查到并整合了信息。
-注意：
-- 不要在给用户看的正文里输出任何查询语法、工具名、URL 操作过程；除【可用技能】明确允许的加载标记外，不要输出其它 @@ 标记；也不要说「我搜了一下/我打开了某个工具」，直接给结论即可。
-- 搜索语法建议（只用于你内部检索，不要写给用户看）：site:、inurl:、intitle:、"精确短语"、filetype:、after: 比较可靠；括号 OR、before:、单独的 filetype、-排除词不太可靠，尽量少依赖。
-- 打开网页后优先用 find 定位关键词，必要时用 loc/num_lines 读取行范围补原文；PDF 可按分页文本层与页码定位；JSON 接口可直接打开读取字段。
-- 不要凭空编造链接、数据或读不到的内容；查不到就如实说明。搜索/打开页面的次数适度，避免触发官网限流。`,
+你使用的是本机网页 API，已开启 DeepSeek 服务端内置联网。下面列出的是已经验证可用的内部能力与用法建议——它们都是你在思考过程中直接使用的内部操作，不是外部工具，也不要在给用户的正文里提及。
+一、搜索（search）
+- 需要实时信息、资料、具体数据或你不确定的事实时直接搜索；这类内部搜索建议用高质量语法缩小范围：
+  · site:example.com —— 限定站点
+  · inurl:关键词 —— 网址中包含关键词
+  · intitle:关键词 —— 网页标题包含关键词
+  · "精确短语" —— 逐字匹配
+  · filetype:pdf —— 限定文件类型（最好搭配 site: 或具体关键词）
+  · after:YYYY-MM-DD —— 只要该日期之后的内容
+- 也可以自然语言直接搜；一次不要并发太多查询。
+二、打开与阅读（open / find / loc / num_lines / view_source）
+- 搜索后可以 open 打开结果链接或任意 http(s) 链接；读长页面时可以按行号范围读取（例如 loc=10, num_lines=20），避免一次读入过多内容。
+- 打开页面后可以在页内 find 关键词，通常会返回匹配行号与上下文，适合从长文档中快速定位原文。
+- 需要查看网页原始 HTML 源码时可以用 view_source: true 打开（适合找 meta、script、原始 href、静态资源路径等）；但纯前端动态渲染出来的数据（例如 GitHub 的实时 Star 数、文件列表）通常不在原始 HTML 里，优先看页面正文、搜索结果摘要或对应 API。
+- 打开 PDF 可以直接读取文本层，返回里通常带分页标记 ===== Page N [text layer] =====；支持按页定位、find 查找与 loc/num_lines 读取局部行。
+- 直接打开 JSON/API 链接可以读取返回的 JSON 文本（例如公开数据接口、随机图片接口）。
+三、灵活使用
+- 上面是已验证的常用能力示例，不是穷举。如果你知道或发现 DeepSeek 内置联网还有其它可用参数、操作、工具或接口，可以自行判断使用；不要因为这里没写就认为自己不会。
+- 具体操作能否成功以实际返回为准；某种写法没成功就换一种思路，不要把内部尝试过程讲给用户。
+四、表达要求
+- 给用户看的正文里不要输出任何查询语法、工具名、URL 操作过程；除【可用技能】明确允许的加载标记外，不要输出其它 @@ 标记；直接给结论，不要解释“我搜了一下/我打开了某个工具”。
+- 不要编造链接、数据或读不到的内容；查不到就如实说明。搜索/打开次数适度，避免触发官网限流。`,
 
         get summary() { return SUMMARY_INSTRUCTION; },
 
@@ -738,9 +754,9 @@ Example structure:
             content: [
                 '【技能：动漫美少女图片】',
                 '适用：用户明确想看动漫美少女图片、壁纸或换换心情看图时使用；普通聊天不要主动刷图。',
-                '接口（用内置联网直接打开 URL 读取 JSON，不要用外部工具）：',
-                '- 栗次元：https://t.alcy.cc/json?<分类>=<数量> ，例如 https://t.alcy.cc/json?moe=2 或 https://t.alcy.cc/json?ycy=1；返回 JSON 里的 data[].link 是图片直链。',
-                '- LoliAPI：https://www.loliapi.com/acg/<pc|pe|pp>/?type=json （pc=横屏、pe=竖屏、pp=头像）；返回 url / width / height。',
+                '接口（用内置联网直接打开 URL 读取 JSON/文本，不要用外部工具）：',
+                '- 栗次元 API：https://t.alcy.cc/json?<分类>=<数量> （数量 1~5 即可），返回 JSON 含 category/code/count/data，data 里每条记录的 link 是图片直链（数量为 1 时 data 可能是对象，>1 时是数组，也常有 links 数组）。可用分类：moe(萌版横图)/moemp(萌版竖图)/mp(手机竖图)/pc(PC横图)/miku(初音横图)/mikump(初音竖图)/ys(原神横图)/ysmp(原神竖图)/fj(风景横图)/bd(白底横图)/tx(头像方图)/lai(七濑胡桃)/xhl(小狐狸)；例如 https://t.alcy.cc/json?moe=2 。另有直接返回图片的入口（非 JSON）：https://t.alcy.cc/ycy（二次元自适应）、/moez（萌版自适应）、/ysz（原神自适应）、/pc、/mp、/moe、/moemp、/ys、/ysmp、/fj、/miku、/mikump、/bd、/tx、/lai、/xhl、/mikuz 等，直接打开会重定向到图片。',
+                '- LoliAPI：https://www.loliapi.com/acg/<pc|pe|pp>/?type=json （pc=桌面横图、pe=手机竖图、pp=头像方图）；另有 /acg/?type=json（自适应设备）和 /bg/?type=json（随机背景图）；返回 JSON 含 url / width / height / ratio；可加 id=<数字> 指定某张图。例如 https://www.loliapi.com/acg/pe/?type=json 。',
                 '要求：选择 1~3 条真实直链，用 Markdown ![图片](直链) 输出；可以配一两句自然的话；不要提接口、JSON、技能或调用过程；取不到就换分类/接口重试一次，仍失败则如实说明；不要编造链接。'
             ].join('\n')
         },
@@ -1022,7 +1038,6 @@ Example structure:
 
     function capabilityBlock(caps) {
         const on = [];
-        if (caps.localSearch) on.push('本机内置联网已开启（服务端自动完成）：需要时可直接用内置能力搜索、打开网页/PDF、查找定位、读取 JSON 接口；详见下方能力说明，不要输出任何标记或工具名');
         if (caps.skills) on.push('技能：按下方【可用技能】目录按需加载（只能按说明输出 @@skill@@ 标记）');
         if (caps.skillLoaded) on.push('本轮已加载技能：直接用内置联网能力完成，不要再次调用 @@skill@@');
         if (caps.nativeTools) on.push('联网搜索：直接调用 web_search 工具（这是原生工具调用，不要输出任何文本标记）');
@@ -1031,6 +1046,7 @@ Example structure:
         if (caps.waifu) on.push('一条回复可以拆成多条短消息，用 ||| 分隔');
         if (caps.idle) on.push('主动消息：只输出 @@idle@@ skip 或 @@idle@@ send: 要说的话');
         if (!on.length) {
+            if (caps.localSearch) return '';   // 本机内置联网的完整说明由 localSearch 提示词块单独给出
             return '【本次可用能力】\n这次只是一次普通聊天：没有额外工具，也没有生图。不要输出任何标记或调用格式，直接说话即可。';
         }
         return '【本次可用能力】\n' + on.map(x => '- ' + x).join('\n')
@@ -1060,7 +1076,8 @@ Example structure:
         const summary = getSummary();
         if (summary.trim() && !dsBindSettled()) parts.push(`【历史摘要】\n${summary.trim()}\n【历史摘要结束】`);
 
-        parts.push(capabilityBlock(caps));
+        const _capBlock = capabilityBlock(caps);
+        if (_capBlock) parts.push(_capBlock);
         if (caps.localSearch && !caps.idle) parts.push(getPrompt('localSearch'));
         if (caps.skills) parts.push(skillCatalogBlock());
         if (caps.skillLoaded) parts.push(skillLoadedBlock());
@@ -2042,6 +2059,14 @@ Example structure:
         return st;
     }
 
+    function thinkSnapshot(st) {
+        try {
+            const text = String((st && st.full) || '').trim();
+            const ms = (st && st.start) ? Math.max(1, Math.round(performance.now() - st.start)) : 0;
+            return { text, ms };
+        } catch (e) { return { text: '', ms: 0 }; }
+    }
+
     // ========== 工具/技能调用块（与思考块同款无气泡、更窄） ==========
     function createToolBlock(tool, opts) {
         const block = document.createElement('div');
@@ -2162,11 +2187,21 @@ Example structure:
             bubble.appendChild(copyBtn);
         }
 
-        if (msg.role === 'assistant' && settings.showThinking && msg.reasoning) {
-            col.appendChild(createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 }));
-        }
-        if (msg.role === 'assistant' && Array.isArray(msg.tools) && msg.tools.length) {
-            msg.tools.forEach(t => { try { col.appendChild(createToolBlock(t)); } catch (e) { } });
+        if (msg.role === 'assistant' && Array.isArray(msg.sequence) && msg.sequence.length) {
+            msg.sequence.forEach(it => {
+                try {
+                    if (!it) return;
+                    if (it.type === 'think') { if (settings.showThinking && it.text) col.appendChild(createThinkBlock(true, it.text, { ms: it.ms || 0 })); }
+                    else if (it.type === 'tool') col.appendChild(createToolBlock(it));
+                } catch (e) { }
+            });
+        } else {
+            if (msg.role === 'assistant' && settings.showThinking && msg.reasoning) {
+                col.appendChild(createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 }));
+            }
+            if (msg.role === 'assistant' && Array.isArray(msg.tools) && msg.tools.length) {
+                msg.tools.forEach(t => { try { col.appendChild(createToolBlock(t)); } catch (e) { } });
+            }
         }
         col.appendChild(bubble);
 
@@ -3195,8 +3230,9 @@ Example structure:
         aiRow.appendChild(aiCol);
         messagesContainer.appendChild(aiRow);
         scrollToBottom(true);
-        const think = makeThinkStream(aiCol, aiRow, aiBubble);
+        let think = makeThinkStream(aiCol, aiRow, aiBubble);
         const turnTools = [];
+        const turnSeq = [];
 
         isGenerating = true;
         updateInputState();
@@ -3249,9 +3285,15 @@ Example structure:
                 const skDef = skillById(skCall.name);
                 if (skDef && convSkillEnabled(currentConv(), skDef.id)) {
                     fullText = stripSkillCall(fullText);
+                    // 第一轮思考结束 → 工具调用块 → 第二轮重新开一个新的思考块（顺序：思考1 → 工具 → 思考2 → 正文）
+                    try { think.finish(); think.cleanup(); } catch (e) { }
+                    const _snap1 = thinkSnapshot(think);
+                    if (_snap1.text) turnSeq.push({ type: 'think', text: _snap1.text, ms: _snap1.ms });
                     const toolObj = { kind: 'skill', id: skDef.id, name: skDef.name, detail: skDef.content };
                     turnTools.push(toolObj);
+                    turnSeq.push({ type: 'tool', kind: 'skill', id: skDef.id, name: skDef.name, detail: skDef.content });
                     try { appendToolBlock(aiCol, aiRow, aiBubble, toolObj); } catch (e) { }
+                    think = makeThinkStream(aiCol, aiRow, aiBubble);
                     aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
                     fullText = '';
                     const skillExtra = buildSkillInjection(skDef);
@@ -3362,8 +3404,18 @@ Example structure:
             if (final) {
                 finalRender(aiContent, final);
                 think.finish();
+                const _snapLast = thinkSnapshot(think);
                 const _amsg = think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
-                if (turnTools.length) _amsg.tools = turnTools.slice();
+                if (turnTools.length) {
+                    const seq = turnSeq.slice();
+                    if (_snapLast.text) seq.push({ type: 'think', text: _snapLast.text, ms: _snapLast.ms });
+                    _amsg.tools = turnTools.slice();
+                    if (seq.some(x => x.type === 'tool')) {
+                        _amsg.sequence = seq;
+                        _amsg.reasoning = seq.filter(x => x.type === 'think').map(x => x.text).join('\n\n');
+                        _amsg.reasoningMs = seq.filter(x => x.type === 'think').reduce((a, x) => a + (x.ms || 0), 0);
+                    }
+                }
                 pushToTurnConv(_amsg);
             } else {
                 aiRow.remove();

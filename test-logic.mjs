@@ -508,7 +508,12 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     const inj = T.buildSkillInjection(T.allSkills().find(x => x.id === 'meme'));
     ok('技能注入文本包含流程并禁止再次调用', /site:aigengtu\.com/.test(inj) && /不要输出 @@skill@@/.test(inj));
     ok('注入包含不暴露台词/大肥鱼说字段的要求', /不要写出「台词」「大肥鱼说」/.test(inj));
-    ok('本机联网能力说明包含已实测能力', /site:/.test(T.getPrompt('localSearch')) && /loc\/num_lines/.test(T.getPrompt('localSearch')) && /PDF/.test(T.getPrompt('localSearch')));
+    const lsp = T.getPrompt('localSearch');
+    ok('本机联网能力说明包含已实测能力', /site:/.test(lsp) && /loc\/num_lines/.test(lsp) && /PDF/.test(lsp));
+    ok('本机联网能力说明包含 view_source 与灵活兜底', /view_source/.test(lsp) && /不是穷举/.test(lsp) && /自行判断使用/.test(lsp));
+    ok('本机联网能力说明不列举不可靠语法', !/括号\s*OR|before:|-排除词/.test(lsp));
+    const animeSkill = T.allSkills().find(x => x.id === 'anime_pic');
+    ok('动漫美少女技能补全多端点', /\/bg\/\?type=json/.test(animeSkill.content) && /moemp/.test(animeSkill.content) && /\/acg\/\?type=json/.test(animeSkill.content));
     const imp = T.parseSkillImport('说明\n```skill\n{"name":"天气查询","desc":"查天气","content":"打开 wttr.in 查询"}\n```');
     ok('parseSkillImport 解析 skill 代码块', imp.name === '天气查询' && imp.desc === '查天气' && imp.content === '打开 wttr.in 查询');
     ok('skills 默认设置存在', Array.isArray(T.freshSettings().customSkills));
