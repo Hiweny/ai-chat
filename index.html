@@ -38,7 +38,7 @@
         } catch (e) { }
     })();
     </script>
-    <link rel="stylesheet" href="css/style.css?v=20261217a">
+    <link rel="stylesheet" href="css/style.css?v=20261217b">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
@@ -483,6 +483,13 @@
             <!-- 对话行为 -->
             <div class="settings-section">
                 <div class="section-title">对话行为</div>
+                <div class="setting-item" id="local-mode-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-local-full">
+                        <span>全量模式 <span class="hint-text">(无状态模式 · 仅本机 WebAPI 接口会话)</span></span>
+                    </label>
+                    <div class="hint-text" id="local-mode-hint" style="margin-top:5px;line-height:1.55;"></div>
+                </div>
                 <div class="ctx-meter" id="ctx-meter">
                     <div class="ctx-meter-head">
                         <span>当前对话上下文</span>
@@ -660,6 +667,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261217a"></script>
+    <script src="js/app.js?v=20261217b"></script>
 </body>
 </html>

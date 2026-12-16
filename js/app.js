@@ -5530,6 +5530,7 @@ ${chunkBlock}
             const c = currentConv();
             if (c && isLocalConv(c)) { setLocalMode(c, mode); }
             else { saveAll(); showToast(st.stateless ? '新对话默认：全量模式（无状态模式开）' : '新对话默认：增量模式（无状态模式关）', 'info', 2400); }
+            try { updateLocalModeSettingUI(); } catch (x) { }
         } catch (e) { }
     }
 
@@ -5575,6 +5576,7 @@ ${chunkBlock}
         updateChatTitle();
         applyMode();
         updateContextUsage();     // 接口跟着对话走：切对话后上下文用量/计费口径一起更新
+        updateLocalModeSettingUI();
         updateDsBindBtn();
         closeSidebar();
         hideListPage();
@@ -6015,6 +6017,7 @@ ${chunkBlock}
         renderProviderSelects();
         refreshCtxInputs();
         updateContextUsage();
+        updateLocalModeSettingUI();
         updateDsBindBtn();
         syncApiEngine(true);
         if (conv) notifyLocalSessionSwitch(conv);
@@ -6621,6 +6624,32 @@ ${chunkBlock}
         if (el) el.value = getPrompt('localSearch');
     }
 
+    /** 设置面板里的「全量模式（无状态模式）」开关：反映当前对话的全量/增量模式；非本机接口会话时禁用 */
+    function updateLocalModeSettingUI() {
+        try {
+            const cb = $('#set-local-full');
+            const hint = $('#local-mode-hint');
+            const conv = currentConv();
+            const avail = !!(IS_APP && conv && isLocalConv(conv));
+            const full = avail && localModeOf(conv) === DS_FULL;
+            if (cb) {
+                cb.disabled = !avail;
+                cb.checked = full;
+            }
+            if (hint) {
+                if (!avail) {
+                    hint.textContent = conv
+                        ? '只有「本机 WebAPI 接口」的对话才有全量 / 增量模式（当前对话用的是其它接口）。'
+                        : '先进入一个使用「本机 WebAPI 接口」的对话再设置。';
+                } else if (full) {
+                    hint.textContent = '全量模式（控制面板「无状态模式」开）：每轮在这条对话绑定的官网会话里发送 系统设定＋摘要＋全部历史（单次约 4 万字上限），不依赖服务端记忆，不需要智能回填。会同步打开本机控制面板的无状态模式开关。';
+                } else {
+                    hint.textContent = '增量模式（控制面板「无状态模式」关）：这条对话固定绑定一条官网会话，首轮发种子（系统设定＋摘要＋全部历史），之后只发新增量、依赖服务端上下文，并启用智能回填。会同步关闭本机控制面板的无状态模式开关。';
+                }
+            }
+        } catch (e) { }
+    }
+
     function openSettings() {
         nativeSetNav(false);   // 设置面板全屏，先把原生底部导航收起
         ensureProviders();
@@ -6638,6 +6667,7 @@ ${chunkBlock}
         $('#set-blur').value = settings.backgroundBlur;
         $('#set-brightness').value = settings.backgroundBrightness;
         refreshCtxInputs();
+        updateLocalModeSettingUI();
         $('#set-rounds').value = settings.recentRounds;
         updateSelfPortraitHint();
         $('#set-autocompact').checked = !!settings.autoCompact;
@@ -7446,6 +7476,22 @@ ${chunkBlock}
                 saveAll();
             });
         }
+        // 全量模式（无状态模式）开关：切换当前本机会话的模式，并同步本机控制面板的无状态模式开关
+        $('#set-local-full').addEventListener('change', (e) => {
+            const conv = currentConv();
+            if (!IS_APP || !conv || !isLocalConv(conv)) { updateLocalModeSettingUI(); return; }
+            if (isGenerating) {
+                showToast('正在生成中，等这一轮结束再切换全量 / 增量模式', 'info', 2200);
+                updateLocalModeSettingUI();
+                return;
+            }
+            const want = e.target.checked ? DS_FULL : DS_INC;
+            setLocalMode(conv, want);              // 内部会 notifyLocalSessionSwitch → 同步原生控制面板无状态开关
+            settings.localModeDefault = want;      // 同时作为以后新对话的默认模式
+            saveAll();
+            updateLocalModeSettingUI();
+            try { refreshCtxInputs(); } catch (x) { }
+        });
         $('#set-waifu').addEventListener('change', () => {
             applyWaifuFlag($('#set-waifu').checked, true);
             applyMode();
