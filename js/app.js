@@ -754,9 +754,9 @@ Example structure:
             content: [
                 '【技能：动漫美少女图片】',
                 '适用：用户明确想看动漫美少女图片、壁纸或换换心情看图时使用；普通聊天不要主动刷图。',
-                '接口（用内置联网直接打开 URL 读取 JSON/文本，不要用外部工具）：',
-                '- 栗次元 API：https://t.alcy.cc/json?<分类>=<数量> （数量 1~5 即可），返回 JSON 含 category/code/count/data，data 里每条记录的 link 是图片直链（数量为 1 时 data 可能是对象，>1 时是数组，也常有 links 数组）。可用分类：moe(萌版横图)/moemp(萌版竖图)/mp(手机竖图)/pc(PC横图)/miku(初音横图)/mikump(初音竖图)/ys(原神横图)/ysmp(原神竖图)/fj(风景横图)/bd(白底横图)/tx(头像方图)/lai(七濑胡桃)/xhl(小狐狸)；例如 https://t.alcy.cc/json?moe=2 。另有直接返回图片的入口（非 JSON）：https://t.alcy.cc/ycy（二次元自适应）、/moez（萌版自适应）、/ysz（原神自适应）、/pc、/mp、/moe、/moemp、/ys、/ysmp、/fj、/miku、/mikump、/bd、/tx、/lai、/xhl、/mikuz 等，直接打开会重定向到图片。',
-                '- LoliAPI：https://www.loliapi.com/acg/<pc|pe|pp>/?type=json （pc=桌面横图、pe=手机竖图、pp=头像方图）；另有 /acg/?type=json（自适应设备）和 /bg/?type=json（随机背景图）；返回 JSON 含 url / width / height / ratio；可加 id=<数字> 指定某张图。例如 https://www.loliapi.com/acg/pe/?type=json 。',
+                '只使用下面两个 JSON 接口（用内置联网直接打开 URL 读取返回的 JSON，不要尝试直接打开图片地址）：',
+                '- 栗次元 API：https://t.alcy.cc/json?<分类>=<数量> （数量 1~5 即可）。返回 JSON 含 category/code/count/data，每条记录的 link 字段是图片直链；数量为 1 时 data 可能是对象，数量 >1 时是数组，通常另有 links 数组。可用分类：moe(萌版横图)、moemp(萌版竖图)、mp(手机竖图)、pc(PC横图)、miku(初音横图)、mikump(初音竖图)、ys(原神横图)、ysmp(原神竖图)、fj(风景横图)、bd(白底横图)、tx(头像方图)、lai(七濑胡桃)、xhl(小狐狸)。例如 https://t.alcy.cc/json?moe=2 。',
+                '- LoliAPI：https://www.loliapi.com/acg/<pc|pe|pp>/?type=json （pc=桌面横图、pe=手机竖图、pp=头像方图）；另有 https://www.loliapi.com/acg/?type=json（自适应设备）和 https://www.loliapi.com/bg/?type=json（随机背景图）；返回 JSON 含 url / width / height / ratio；可加 id=<数字> 指定某张图。例如 https://www.loliapi.com/acg/pe/?type=json 。',
                 '要求：选择 1~3 条真实直链，用 Markdown ![图片](直链) 输出；可以配一两句自然的话；不要提接口、JSON、技能或调用过程；取不到就换分类/接口重试一次，仍失败则如实说明；不要编造链接。'
             ].join('\n')
         },
@@ -1248,6 +1248,8 @@ Example structure:
             if (p.id === 'local') {
                 if (opts.freshSession) body.ds_fresh_session = true;   // 总结分块：先换一条新官网会话再发
                 if (opts.summaryMode) body.ds_summary_mode = true;     // 总结请求放宽单次提示词上限
+                // 本应用的提示词里已经统一给了「本机内置联网能力」说明，禁止原生侧再追加旧的【联网能力】块，避免两份描述打架
+                body.ds_no_search_prompt = true;
             }
             const doneLocal = () => { try { if (p.id === 'local' && !opts.noBind) dsMarkDelivered(); } catch (e) { } };
             if (p.id === 'local' && !opts.noBind) {

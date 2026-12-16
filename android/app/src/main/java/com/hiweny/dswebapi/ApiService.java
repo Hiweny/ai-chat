@@ -902,12 +902,14 @@ public class ApiService extends Service {
         final boolean stateless = bindPending ? true : (bindMode ? false : Util.prefs(this).getBoolean("stateless", true));
         // 控制面板「搜索策略」默认开启：交给 DeepSeek 网页自带的联网搜索（服务端完成）
         final boolean webSearchOn = "on".equals(Util.prefs(this).getString("search_mode", "on"));
+        // 前端（AI Chat）已在系统提示词里提供本机内置联网能力说明时，不再注入旧的内置 WEB_SEARCH_NOTE，避免两份描述重复
+        final boolean noSearchPrompt = body.optBoolean("ds_no_search_prompt", false);
 
         // 绑定模式（种子 / 增量）：官网会话容量远大于本机默认 3.8 万字符上限，上限放宽到 22 万字符
         // （前端装种前会在超 18 万字符时先总结；残留超长由 PromptBuilder 中段压缩，保留系统指令＋摘要＋最近对话）
         final int promptCap = (bindMode || summaryMode) ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
         final PromptBuilder.Result pb;
-        try { pb = PromptBuilder.build(body, stateless, promptCap, maxRefImages(), webSearchOn); }
+        try { pb = PromptBuilder.build(body, stateless, promptCap, maxRefImages(), webSearchOn && !noSearchPrompt); }
         catch (Exception e) { try { res.sendJson(400, errJson("Bad request: " + e.getMessage(), "invalid_request_error")); } catch (Exception ignored) {} return; }
 
         // 上限保护提示（超长 prompt 中段截断 / 图片附件超出数量上限只保留最近 N 张）
