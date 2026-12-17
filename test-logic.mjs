@@ -81,6 +81,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         buildSkillInjection, parseSkillImport, getPrompt, PROMPT_DEFAULTS,
         skillCatalogBlock, imageGenOn, DEFAULT_AVATAR_USER, PRESET_DEEPSEEK_GIRL, setConvSkillEnabled,
         localModeOf, setLocalMode, ensureLocalConvMode, dsPendingMsgs, dsTagMsg, dsSettleTurn, parseDsMeta, dsHasBackfill,
+        dsPickSidFromTurn, syncDsBindFromNative, dsBindResetToSeed,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -671,6 +672,17 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     const cf2 = { id: 'sw2', providerId: 'local', dsMode: 'full', dsBind: { sid: 'F9' }, messages: [] };
     T.setLocalMode(cf2, 'incremental', { silent: true });
     ok('全量→增量：同样重置为待种子', cf2.dsMode === 'incremental' && cf2.dsBind.sid === '' && cf2.dsBind.prevSid === 'F9');
+    // 绑定 sid 只认本轮响应 meta；总结临时会话的页面 sid 绝不能被自动认领
+    {
+        let bad = false;
+        try { T.syncDsBindFromNative(); } catch (e) { bad = true; }
+        const cs = { id: 'sum1', providerId: 'local', dsMode: 'incremental', dsBind: { sid: 'OLD', since: 1 }, messages: [] };
+        T.dsBindResetToSeed(cs, '');
+        ok('总结/换新后退回待种子（sid 空、prevSid=旧 sid）', cs.dsBind.sid === '' && cs.dsBind.prevSid === 'OLD');
+        ok('syncDsBindFromNative 不再自动认领页面 sid（不会误绑总结临时会话）', bad === false && cs.dsBind.sid === '');
+        ok('dsPickSidFromTurn：优先用响应 ds_meta.session_id', T.dsPickSidFromTurn({ sid: 'M1', recalled: false }, { prevSid: 'OLD' }) === 'M1');
+        ok('dsPickSidFromTurn：无 meta 或出错时不乱认领', T.dsPickSidFromTurn(null, {}) === '' && T.dsPickSidFromTurn({ sid: '', error: true }, {}) === '');
+    }
     // 新会话默认 40000 单次上限（设置默认）
     ok('本机单次发送上限默认值迁移字段存在（独立默认设置不影响）', T.freshSettings().localModeDefault === 'incremental');
 }

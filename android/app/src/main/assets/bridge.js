@@ -312,20 +312,32 @@
         method: 'GET', credentials: 'include', headers: headers
       }).then(function (r) {
         return r.text().then(function (text) {
-          var code = null, msg = '', tok = 0, hasMsgs = false;
+          var code = null, msg = '', tok = 0, hasMsgs = false, hasSession = false;
           try {
             var j = JSON.parse(text);
             if (j && typeof j.code !== 'undefined') code = j.code;
             msg = (j && j.msg) || '';
+            // 有些返回把业务码放在 data.biz_code 里
+            var bcode = j && j.data && j.data.biz_code;
+            if (bcode !== undefined && bcode !== null && (code === null || code === 0)) code = bcode;
+            if (!msg && j && j.data && j.data.msg) msg = j.data.msg;
             tok = findKeyNum(j, 'accumulated_token_usage', 6);
             var bd = j && j.data && j.data.biz_data;
-            hasMsgs = !!(bd && bd.chat_messages);
+            if (bd) {
+              hasSession = !!bd.chat_session;
+              hasMsgs = !!(Array.isArray(bd.chat_messages) && bd.chat_messages.length > 0);
+            }
           } catch (e) {}
           rec.code = code; rec.msg = String(msg).slice(0, 80); rec.tokens = tok;
+          // 判定「会话在当前登录账号下是否仍存在」：
+          //  · 成功且确实返回了消息 → ok
+          //  · 成功但 chat_messages 为空 / 无会话对象 → 说明这条会话在当前账号下不存在（例如手动换了账号）→ lost
+          //  · 401/403/40003 → 未登录/登录失效 → unauth
           if (r.ok && code === 0 && hasMsgs) rec.state = 'ok';
           else if (r.status === 401 || r.status === 403 || code === 40003) rec.state = 'unauth';
           else if (r.status === 404) rec.state = 'lost';
-          else if (r.ok && code !== null) rec.state = 'lost';
+          else if (r.ok && code === 0 && !hasMsgs) rec.state = 'lost';
+          else if (r.ok && code !== null && code !== 0) rec.state = 'lost';
           else rec.state = 'error';
           if (rec.state === 'ok' && tok > 0) {
             try { emit({ type: 'usage', sessionId: sid, tokens: tok }); } catch (e) {}

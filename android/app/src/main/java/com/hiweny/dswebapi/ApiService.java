@@ -64,6 +64,8 @@ public class ApiService extends Service {
     private static volatile boolean sSwitching = false;
     /** 绑定会话被判定失效（被删 / 换账号）：前端轮询到后会在新官网会话里自动重建绑定。 */
     private static volatile boolean sBoundLost = false;
+    /** 最近一次被探测判定「已失效（被删 / 当前账号无权访问）」的官网会话 id（前端按 sid 精确比对）。 */
+    private static volatile String sLostSid = "";
     /** 绑定会话的页面探测状态（ok / unauth / lost / error）与上次探测时间（防抖）。 */
     private static final java.util.Map<String, String> sProbeState = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.Map<String, Long> sUsageProbeAt = new java.util.concurrent.ConcurrentHashMap<>();
@@ -559,11 +561,13 @@ public class ApiService extends Service {
                     if (want.isEmpty()) {
                         sBoundSessionId = "";
                         sBoundLost = false;
+                        sLostSid = "";
                         boolean ok = newChatWithFallbackLocked();
                         Util.log("切换会话 → 新建官网对话: " + (ok ? "ok" : "失败"));
                     } else {
                         sBoundSessionId = want;
                         sBoundLost = false;
+                        sLostSid = "";
                         boolean ok = resumeSessionLocked(want);
                         Util.log("切换会话 → 恢复绑定会话(" + shortId(want) + "): " + (ok ? "ok" : "失败/超时"));
                     }
@@ -695,6 +699,7 @@ public class ApiService extends Service {
         String st = r == null ? "" : r.optString("state", "");
         if (!st.isEmpty()) sProbeState.put(sid, st);
         if ("ok".equals(st)) {
+            if (sid.equals(sLostSid)) sLostSid = "";
             long tok = r.optLong("tokens", 0L);
             if (tok > 0) {
                 rememberTokens(sid, tok);
@@ -709,7 +714,10 @@ public class ApiService extends Service {
             }
             return tok > 0 ? tok : tokensForSid(sid);
         }
-        if (("lost".equals(st) || "unauth".equals(st)) && sid.equals(sBoundSessionId)) sBoundLost = true;
+        if ("lost".equals(st) || "unauth".equals(st)) {
+            sLostSid = sid;
+            if (sid.equals(sBoundSessionId)) sBoundLost = true;
+        }
         return tokensForSid(sid);
     }
 
@@ -744,6 +752,7 @@ public class ApiService extends Service {
             o.put("pct", lim > 0 ? Math.min(100, used * 100 / lim) : 0);
             o.put("switching", sSwitching);
             o.put("boundLost", sBoundLost);
+            o.put("lostSid", sLostSid);
             o.put("ready", WebHost.isReady());
             o.put("pageSid", WebHost.currentSessionId());
             return o.toString();
@@ -976,23 +985,38 @@ public class ApiService extends Service {
                     }
                 } else if ((incManaged || fullManaged) && !bindSid.isEmpty()) {
                     // ② 两种模式都已绑定 sid：先把页面切到 / 确认在该官网会话上（全量发完整历史，增量发新增量）
-                    if (!bindSid.equals(sBoundSessionId)) { sBoundSessionId = bindSid; sBoundLost = false; }
-                    if (!bindSid.equals(WebHost.currentSessionId()) || !WebHost.isReady()) {
-                        boolean okRes = resumeSession(bindSid);
-                        if (!okRes) {
-                            // 区分「会话已失效（被删 / 换账号）」与「只是切换慢/超时」
-                            JSONObject pr = probeSessionViaPage(bindSid);
-                            String pst = pr == null ? "" : pr.optString("state", "");
-                            if (!pst.isEmpty()) sProbeState.put(bindSid, pst);
-                            Util.log("绑定会话恢复未完成(" + shortId(bindSid) + ")，页面探测=" + pst + " code=" + (pr == null ? "" : pr.optString("code")));
-                            if ("lost".equals(pst) || "unauth".equals(pst)) {
-                                sBoundLost = true;
-                                String msg = "BOUND_SESSION_LOST:本机绑定的官网会话已失效（在官网被删除或当前账号无权访问）：请重试，AI Chat 会在新的官网会话里自动重建";
-                                res.sendJson(400, errJson(msg, "bound_session_lost"));
-                                lastCallInfo = "绑定会话已失效";
-                                return;
+                    if (!bindSid.equals(sBoundSessionId)) { sBoundSessionId = bindSid; sBoundLost = false; sLostSid = ""; }
+                    boolean resumed = bindSid.equals(WebHost.currentSessionId()) && WebHost.isReady();
+                    if (!resumed) resumed = resumeSession(bindSid);
+                    // 发送前必须向官网核对这条会话在当前登录账号下是否仍然存在：
+                    // 手动切换账号后页面 URL 仍能打开旧会话（resume 看似成功），但历史接口会返回空/错误；
+                    // 官网里删掉会话也是同样表现。必须识别出来让前端在新官网会话里重建上下文，绝不能继续发送拿到空回复。
+                    JSONObject pr = probeSessionViaPage(bindSid);
+                    String pst = pr == null ? "" : pr.optString("state", "");
+                    if (!pst.isEmpty()) sProbeState.put(bindSid, pst);
+                    Util.log("绑定会话校验(" + shortId(bindSid) + ") 恢复=" + resumed + " 页面探测=" + pst + " code=" + (pr == null ? "" : pr.optString("code")));
+                    if ("lost".equals(pst) || "unauth".equals(pst)) {
+                        sBoundLost = true;
+                        sLostSid = bindSid;
+                        String msg = "BOUND_SESSION_LOST:本机绑定的官网会话已失效（在官网被删除或当前登录账号无权访问）：请重试，AI Chat 会在新的官网会话里带上系统设定＋摘要＋近期历史自动重建";
+                        res.sendJson(400, errJson(msg, "bound_session_lost"));
+                        lastCallInfo = "绑定会话已失效";
+                        return;
+                    }
+                    if (!resumed) Util.log("绑定会话恢复未完成(" + shortId(bindSid) + ")，页面探测=" + pst + "，直接尝试发送");
+                    if ("ok".equals(pst)) {
+                        if (bindSid.equals(sLostSid)) sLostSid = "";
+                        long tokProbe = pr == null ? 0L : pr.optLong("tokens", 0L);
+                        if (tokProbe > 0) {
+                            rememberTokens(bindSid, tokProbe);
+                            synchronized (ctxLock) {
+                                if (bindSid.equals(sTrackedSessionId)) {
+                                    sSessionTokens = tokProbe;
+                                    long lim = contextLimitTokens();
+                                    sContextInfo = fmtTokens(tokProbe) + " / " + fmtTokens(lim) + "（" + (lim > 0 ? tokProbe * 100 / lim : 0) + "%）";
+                                }
                             }
-                            Util.log("绑定会话恢复未完成(" + shortId(bindSid) + ")，直接尝试发送");
+                            if (bindSid.equals(sBoundSessionId)) sBoundLost = false;
                         }
                     }
                     // 发送前用官方累计用量校准一次（节流），避免本地估算漂移导致展示/上限判断不准
