@@ -541,6 +541,70 @@
     function providerWarnChars(conv) {
         return Math.round(providerMaxChars(conv) * providerWarnPercent(conv) / 100);
     }
+    /** 普通 OpenAI 兼容接口的模型上下文窗口（tokens）：由接口配置决定，默认 128K。 */
+    function providerContextTokens(conv) {
+        const p = providerOf(conv);
+        const n = parseInt(p && p.contextTokens, 10);
+        return (n && n >= 1024) ? Math.min(10000000, n) : 128000;
+    }
+    function providerWarnTokens(conv) {
+        return Math.round(providerContextTokens(conv) * providerWarnPercent(conv) / 100);
+    }
+    /** 轻量 token 估算（前端无内置各模型 tokenizer，按常见经验估算）：
+     *  CJK 字符约 1 token/字，其它字符约 4 字符/token；每条消息再加少量角色/结构开销。
+     *  与多数前端（本地估算派）做法一致，用于仅知道「模型上下文窗口 = N tokens」时的占比统计。 */
+    function estimateTokens(text) {
+        const s = String(text == null ? '' : text);
+        if (!s) return 0;
+        let cjk = 0;
+        try {
+            const m = s.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g);
+            cjk = m ? m.length : 0;
+        } catch (e) { cjk = 0; }
+        const rest = Math.max(0, s.length - cjk);
+        return Math.ceil(cjk + rest / 4);
+    }
+    /** 估算一整组 OpenAI messages 的输入 tokens（含消息结构开销，图片按固定预算粗估）。 */
+    function estimateChatTokens(messages) {
+        let n = 2;
+        (messages || []).forEach(m => {
+            if (!m) return;
+            n += 4;
+            const c = m.content;
+            if (typeof c === 'string') n += estimateTokens(c);
+            else if (Array.isArray(c)) {
+                c.forEach(part => {
+                    if (!part) return;
+                    if (part.type === 'text') n += estimateTokens(part.text || '');
+                    else if (part.type === 'image_url') n += 256;
+                });
+            }
+            if (m.tool_calls) { try { n += estimateTokens(JSON.stringify(m.tool_calls)); } catch (e) { } }
+        });
+        return n;
+    }
+    /** 发送前的兜底裁剪：超过模型上下文窗口（预留输出空间）时，保留 system 和最近的消息。 */
+    function fitOpenAiMessages(messages, limitTokens) {
+        try {
+            if (!Array.isArray(messages) || !(limitTokens > 0)) return messages;
+            const reserve = Math.min(8192, Math.floor(limitTokens * 0.15));
+            const maxIn = Math.max(512, limitTokens - reserve);
+            if (estimateChatTokens(messages) <= maxIn) return messages;
+            const sys = messages.filter(m => m && m.role === 'system');
+            const rest = messages.filter(m => m && m.role !== 'system');
+            const out = [];
+            let used = estimateChatTokens(sys);
+            let i = rest.length - 1;
+            for (; i >= 0; i--) {
+                const one = rest[i];
+                const tk = estimateChatTokens([one]);
+                if (out.length && used + tk > maxIn) break;
+                out.unshift(one);
+                used += tk;
+            }
+            return sys.concat(out);
+        } catch (e) { return messages; }
+    }
 
     function currentImageProvider() {
         ensureProviders();
@@ -1299,6 +1363,9 @@ Example structure:
             // 走原生代理时由原生层带上目标 Key；直连才把 Key 放请求头
             if (p.apiKey && !proxyUrl) headers['Authorization'] = 'Bearer ' + p.apiKey;
             let sendMessages = messages;
+            if (stdOpenAi && Array.isArray(sendMessages)) {
+                sendMessages = fitOpenAiMessages(sendMessages, providerContextTokens(turnConvId ? conversations[turnConvId] : currentConv()));
+            }
             const body = { model: p.model || 'gpt-3.5-turbo', messages: sendMessages, stream: opts.stream !== false };
             if (p.id === 'local') {
                 _turnMeta = null; _turnMetaConsumed = false;            // 本轮重新开始：任何失败/中止都不会沿用上一轮 meta
@@ -1521,6 +1588,8 @@ Example structure:
 
     // 兜底：压缩后仍超长时保留头尾、省略中段，避免撞 256KB
     function fitPrompt(prompt) {
+        // 普通 OpenAI 兼容接口走 messages（按 tokens 预算裁剪），不走 256KB 字符 prompt 限制
+        if (isStandardOpenAI()) return prompt;
         const cap = Math.min(providerMaxChars(), Math.floor(API_MAX_BYTES / 3) - 200);
         if (prompt.length <= cap) return prompt;
         const headLen = Math.floor(cap * 0.34);
@@ -3297,15 +3366,28 @@ Example structure:
         let prompt = buildPrompt(userMsg, undefined, opts);
         const cap = providerMaxChars();
         const warnAt = providerWarnChars();
+        const _stdOA = isStandardOpenAI(currentProvider());
+        const _oaLimit = _stdOA ? providerContextTokens(turnConvId ? conversations[turnConvId] : currentConv()) : 0;
+        const _oaWarn = _stdOA ? providerWarnTokens(turnConvId ? conversations[turnConvId] : currentConv()) : 0;
+        let _oaTokens = _stdOA ? estimateChatTokens(buildMessages(userMsg, undefined, opts)) : 0;
         // 增量模式：历史在官网会话里，不走本地按字符数的自动压缩（改走官网用量 70% 阈值自动总结并换新会话）
         _turnMeta = null; _turnMetaConsumed = false;
         const _bindOn = localIncrementalOn(currentConv());
-        if (settings.autoCompact && !_bindOn && prompt.length > Math.min(warnAt, cap)) {
-            renderSystemMessage(`\u26a0\ufe0f 上下文已达 ${prompt.length} 字符，正在自动压缩旧消息...`);
+        const _overWarn = _stdOA ? (_oaTokens > Math.min(_oaWarn, _oaLimit)) : (prompt.length > Math.min(warnAt, cap));
+        const _overWarnOnly = _stdOA ? (_oaTokens > _oaWarn) : (prompt.length > warnAt);
+        if (settings.autoCompact && !_bindOn && _overWarn) {
+            renderSystemMessage(_stdOA
+                ? `\u26a0\ufe0f 上下文约 ${_oaTokens.toLocaleString()} tokens，正在自动压缩旧消息...`
+                : `\u26a0\ufe0f 上下文已达 ${prompt.length} 字符，正在自动压缩旧消息...`);
             const ok = await compactConversation({ manual: false, silent: false });
-            if (ok) prompt = buildPrompt(userMsg, undefined, opts);
-        } else if (!_bindOn && prompt.length > warnAt) {
-            renderSystemMessage(`\u2139\ufe0f 上下文较长（${prompt.length} 字符），可点顶栏压缩按钮整理记忆`);
+            if (ok) {
+                prompt = buildPrompt(userMsg, undefined, opts);
+                if (_stdOA) _oaTokens = estimateChatTokens(buildMessages(userMsg, undefined, opts));
+            }
+        } else if (!_bindOn && _overWarnOnly) {
+            renderSystemMessage(_stdOA
+                ? `\u2139\ufe0f 上下文较长（约 ${_oaTokens.toLocaleString()} tokens），可点顶栏压缩按钮整理记忆`
+                : `\u2139\ufe0f 上下文较长（${prompt.length} 字符），可点顶栏压缩按钮整理记忆`);
         }
         prompt = fitPrompt(prompt);
 
@@ -4396,19 +4478,20 @@ Example structure:
         // 全量模式（本机接口）：单次发送上限约 4 万字，在超过提醒阈值时先自动压缩旧消息（与普通模式一致）。
         // 增量模式不做字符压缩（历史由官网会话承载，按官网 token 70% 自动总结）。
         try {
-            if (IS_APP && isLocalConv(conv) && localModeOf(conv) === DS_FULL && settings.autoCompact !== false) {
-                const p0 = buildPrompt(last.content, undefined, undefined);
-                const wAt = providerWarnChars(), cap = providerMaxChars();
-                if (p0.length > Math.min(wAt, cap)) {
-                    setBusyHint('上下文较长，正在自动压缩旧消息…');
-                    let okc = false;
-                    try { okc = await compactConversation({ manual: false, silent: false }); } catch (e) { okc = false; }
-                    setBusyHint('');
-                    if (okc) {
-                        msgs = getMessages();
-                        last = msgs[msgs.length - 1];
-                        if (!last || last.role !== 'user') return;
-                    }
+            const _wStdOA = isStandardOpenAI(currentProvider());
+            const _wNeedCompact = _wStdOA
+                ? (settings.autoCompact !== false && estimateChatTokens(buildMessages(last.content)) > providerWarnTokens(conv))
+                : (IS_APP && isLocalConv(conv) && localModeOf(conv) === DS_FULL && settings.autoCompact !== false
+                    && (() => { const p0 = buildPrompt(last.content, undefined, undefined); const wAt = providerWarnChars(), cap = providerMaxChars(); return p0.length > Math.min(wAt, cap); })());
+            if (_wNeedCompact) {
+                setBusyHint('上下文较长，正在自动压缩旧消息…');
+                let okc = false;
+                try { okc = await compactConversation({ manual: false, silent: false }); } catch (e) { okc = false; }
+                setBusyHint('');
+                if (okc) {
+                    msgs = getMessages();
+                    last = msgs[msgs.length - 1];
+                    if (!last || last.role !== 'user') return;
                 }
             }
         } catch (e) { setBusyHint(''); }
@@ -5424,8 +5507,8 @@ ${chunkBlock}
         }
         return keepStart;
     }
-    // 首次绑定（种子）单次可带的历史上限（字符）：官网单次输入约 262 万字符，留足余量按 60 万算
-    const DS_SEED_MAX_CHARS = 200000;
+    // 首次绑定（种子）单次可带的历史上限（字符）：官网 C 端单次输入约 4 万字，留一点余量按 3.6 万
+    const DS_SEED_MAX_CHARS = 36000;
     /** 绑定会话官网上下文提醒/自动总结阈值（锁定 70%，不随接口设置里的提醒阈值改动） */
     const DS_BIND_LIMIT_PCT = 70;
     /** 对话历史太长（开启绑定当种子，或会话丢失后重建上下文时会被截断） */
@@ -6043,6 +6126,27 @@ ${chunkBlock}
             }
             return;
         }
+        // 普通 OpenAI 兼容接口：按模型上下文窗口（tokens）展示估算用量
+        if (isStandardOpenAI(p)) {
+            const msgs = buildMessages('');
+            const usedTk = estimateChatTokens(msgs);
+            const limitTk = providerContextTokens(convNow);
+            const warnPct = providerWarnPercent();
+            const pct = Math.min(100, Math.round(usedTk / limitTk * 100));
+            el.textContent = `上下文（tokens 估算）：约 ${usedTk.toLocaleString()} / ${limitTk.toLocaleString()} tokens（${pct}%，提醒阈值 ${warnPct}%）`;
+            el.className = (pct >= warnPct) ? 'context-usage warning' : 'context-usage';
+            const bm = document.getElementById('ctx-meter-fill');
+            if (bm) {
+                const box = bm.closest('.ctx-meter');
+                const pctEl = document.getElementById('ctx-meter-pct');
+                const footEl = document.getElementById('ctx-meter-text');
+                bm.style.width = Math.max(1.5, pct) + '%';
+                if (pctEl) pctEl.textContent = pct + '%';
+                if (footEl) footEl.textContent = `约 ${usedTk.toLocaleString()} / ${limitTk.toLocaleString()} tokens · 本地估算 · 模型上下文窗口 · 提醒阈值 ${warnPct}%`;
+                if (box) { box.classList.toggle('danger', pct >= 90); box.classList.toggle('warn', pct >= warnPct && pct < 90); }
+            }
+            return;
+        }
         const prompt = buildPrompt('');
         const len = prompt.length;
         const bytes = utf8Bytes(prompt);
@@ -6098,7 +6202,13 @@ ${chunkBlock}
     function pickProviderForCurrent(id, silent) {
         ensureProviders();
         if (!settings.providers.some(x => x.id === id)) return;
+        // 生成中不切换接口：避免当前这轮回复/用量/绑定落到另一套接口的口径里
+        if (isGenerating && !silent) {
+            showToast('正在生成中，请等这轮结束或先点停止再切换接口', 'info', 2200);
+            return;
+        }
         const conv = currentConv();
+        if (conv && providerIdOf(conv) === id) { refreshCtxInputs(); return; }
         if (conv) {
             conv.providerId = id;
             if (id === 'local') ensureLocalConvMode(conv);
@@ -6222,7 +6332,14 @@ ${chunkBlock}
         }
         const j = await resp.json();
         const arr = Array.isArray(j) ? j : (Array.isArray(j && j.data) ? j.data : (Array.isArray(j && j.models) ? j.models : []));
-        return arr.map(x => (typeof x === 'string' ? x : (x && (x.id || x.name)) || '')).filter(Boolean);
+        return arr.map(x => {
+            if (typeof x === 'string') return { id: x, contextTokens: 0 };
+            if (!x) return null;
+            const id = x.id || x.name || '';
+            if (!id) return null;
+            const ct = Number(x.context_length || x.contextLength || x.context_window || x.max_context_length || x.maxContextLength || (x.top_provider && x.top_provider.context_length) || 0) || 0;
+            return { id, contextTokens: ct > 0 ? Math.min(10000000, Math.max(1024, Math.round(ct))) : 0 };
+        }).filter(Boolean);
     }
 
     function renderFetchedModels(ids) {
@@ -6231,14 +6348,19 @@ ${chunkBlock}
         box.innerHTML = '';
         if (!ids || !ids.length) { box.hidden = true; return; }
         box.hidden = false;
-        ids.slice(0, 300).forEach(mid => {
+        const list = ids.slice(0, 300).map(x => (typeof x === 'string' ? { id: x, contextTokens: 0 } : x));
+        list.forEach(mo => {
+            const mid = mo.id;
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'pe-model-chip';
             btn.textContent = mid;
+            if (mo.contextTokens) btn.title = `上下文窗口 ${mo.contextTokens.toLocaleString()} tokens`;
             btn.addEventListener('click', () => {
                 const inp = $('#pe-model');
                 if (inp) inp.value = mid;
+                const cInp = $('#pe-context');
+                if (cInp && mo.contextTokens) cInp.value = mo.contextTokens;
                 box.querySelectorAll('.pe-model-chip').forEach(x => x.classList.remove('on'));
                 btn.classList.add('on');
             });
@@ -6254,6 +6376,12 @@ ${chunkBlock}
         $('#pe-url').value = p ? p.baseUrl : '';
         $('#pe-key').value = p ? (p.apiKey || '') : '';
         $('#pe-model').value = p ? (p.model || '') : '';
+        const cInp = $('#pe-context');
+        if (cInp) cInp.value = (p && p.contextTokens) ? p.contextTokens : '';
+        const keyInp = $('#pe-key');
+        const keyBtn = $('#pe-key-toggle');
+        if (keyInp) keyInp.type = 'text';           // 默认明文显示，方便粘贴
+        if (keyBtn) keyBtn.textContent = '隐藏';
         const pv = $('#pe-vision');
         if (pv) pv.checked = !!(p && p.vision);
         try { renderFetchedModels([]); } catch (e) { }
@@ -6267,11 +6395,13 @@ ${chunkBlock}
         const model = $('#pe-model').value.trim();
         if (!baseUrl) { showToast('请填写 Base URL', 'warning'); return; }
         const visionOn = !!($('#pe-vision') && $('#pe-vision').checked);
+        const ctxRaw = parseInt(($('#pe-context') || {}).value, 10);
+        const contextTokens = (ctxRaw && ctxRaw >= 1024) ? Math.min(10000000, ctxRaw) : 128000;
         if (editingProviderId) {
             const p = settings.providers.find(x => x.id === editingProviderId);
-            if (p) { p.name = name; p.baseUrl = baseUrl; p.apiKey = apiKey; p.model = model; p.vision = visionOn; }
+            if (p) { p.name = name; p.baseUrl = baseUrl; p.apiKey = apiKey; p.model = model; p.vision = visionOn; p.contextTokens = contextTokens; }
         } else {
-            const np = { id: uid(), name, type: 'openai', baseUrl, apiKey, model, vision: visionOn, maxChars: 128000, warnPercent: 70 };
+            const np = { id: uid(), name, type: 'openai', baseUrl, apiKey, model, vision: visionOn, contextTokens, maxChars: 128000, warnPercent: 70 };
             settings.providers.push(np);
             if (currentConv()) pickProviderForCurrent(np.id, true);
             else settings.chatProviderId = np.id;
@@ -6528,11 +6658,22 @@ ${chunkBlock}
             return;
         }
         if (nameEl) nameEl.textContent = `当前：${cp.name}`;
+        const unitEl = $('#ctx-limit-unit');
+        const stdOA = isStandardOpenAI(cp);
+        if (unitEl) unitEl.textContent = stdOA ? '(tokens)' : '(字符)';
         if (maxInput) {
-            maxInput.value = providerMaxChars();
-            maxInput.readOnly = cp.type === 'free';
-            maxInput.style.opacity = cp.type === 'free' ? '0.55' : '1';
-            maxInput.title = cp.type === 'free' ? '免费接口受 256KB 请求体限制，固定 80000 字符' : '';
+            if (stdOA) {
+                maxInput.min = '1024'; maxInput.max = '10000000'; maxInput.step = '1024';
+                maxInput.value = providerContextTokens(cp);
+                maxInput.readOnly = false; maxInput.style.opacity = '1';
+                maxInput.title = '模型上下文窗口（tokens），可点接口编辑里的「拉取模型列表」按模型自动带出，或手动填写（如 128000 / 1000000）';
+            } else {
+                maxInput.min = '4000'; maxInput.max = '1000000'; maxInput.step = '1000';
+                maxInput.value = providerMaxChars();
+                maxInput.readOnly = cp.type === 'free';
+                maxInput.style.opacity = cp.type === 'free' ? '0.55' : '1';
+                maxInput.title = cp.type === 'free' ? '免费接口受 256KB 请求体限制，固定 80000 字符' : '';
+            }
         }
         if (warnInput) {
             warnInput.readOnly = false; warnInput.style.opacity = '1'; warnInput.title = '';
@@ -6542,9 +6683,11 @@ ${chunkBlock}
             if (convNow) {
                 hint.style.display = '';
                 const _isFullLocal = (IS_APP && isLocalConv(convNow) && localModeOf(convNow) === DS_FULL);
-                hint.innerHTML = '聊天接口与限额跟随当前对话；' + (_isFullLocal
-                    ? '当前本机会话为「全量模式」（控制面板「无状态模式」开）：每轮在空白官网会话里发送系统设定＋摘要＋全部历史，不依赖服务端记忆。'
-                    : '本机接口的全量 / 增量模式在控制面板「无状态模式」里切换（开=全量，关=增量）。');
+                hint.innerHTML = stdOA
+                    ? '当前为普通 OpenAI 兼容接口：上下文上限按模型上下文窗口（tokens）填写，用量为本地估算（中文约 1 字 1 token、英文约 4 字符 1 token）；切换接口时各接口的限额独立保存、互不影响。'
+                    : ('聊天接口与限额跟随当前对话；' + (_isFullLocal
+                        ? '当前本机会话为「全量模式」（控制面板「无状态模式」开）：每轮在空白官网会话里发送系统设定＋摘要＋全部历史，不依赖服务端记忆。'
+                        : '本机接口的全量 / 增量模式在控制面板「无状态模式」里切换（开=全量，关=增量）。'));
             } else { hint.style.display = 'none'; hint.innerHTML = ''; }
         }
         updateContextUsage();
@@ -6885,12 +7028,19 @@ ${chunkBlock}
         // 增量模式时这两个输入框显示的是官网口径（tokens / 锁定 70%），不能写回接口设置
         const boundNow = !!(dsBindAvailable() && isLocalConv(currentConv()) && localModeOf(currentConv()) === DS_INC && dsBindOf(currentConv()));
         if (!boundNow) {
-            const wantMax = parseInt($('#set-maxlen').value, 10) || 80000;
-            cp.maxChars = cp.type === 'free' ? 80000 : Math.min(1000000, Math.max(4000, wantMax));
+            if (isStandardOpenAI(cp)) {
+                const wantT = parseInt($('#set-maxlen').value, 10) || 128000;
+                cp.contextTokens = Math.min(10000000, Math.max(1024, wantT));
+            } else {
+                const wantMax = parseInt($('#set-maxlen').value, 10) || 80000;
+                cp.maxChars = cp.type === 'free' ? 80000 : Math.min(1000000, Math.max(4000, wantMax));
+            }
             cp.warnPercent = Math.min(95, Math.max(30, parseInt($('#set-warn').value, 10) || 70));
         }
-        settings.maxPromptLength = cp.maxChars;
-        settings.warnThreshold = Math.round(cp.maxChars * cp.warnPercent / 100);
+        settings.maxPromptLength = isStandardOpenAI(cp) ? 128000 : cp.maxChars;
+        settings.warnThreshold = isStandardOpenAI(cp)
+            ? Math.round(providerContextTokens(cp) * cp.warnPercent / 100)
+            : Math.round(cp.maxChars * cp.warnPercent / 100);
         settings.recentRounds = Math.min(50, Math.max(1, parseInt($('#set-rounds').value, 10) || 10));
         settings.autoCompact = $('#set-autocompact').checked;
         const idleWas = !!settings.idleEnabled;
@@ -7655,6 +7805,13 @@ ${chunkBlock}
         });
         $('#provider-add').addEventListener('click', () => openProviderEditor(null));
         $('#pe-save').addEventListener('click', saveProviderEditor);
+        const peKeyToggle = $('#pe-key-toggle');
+        if (peKeyToggle) peKeyToggle.addEventListener('click', () => {
+            const inp = $('#pe-key');
+            if (!inp) return;
+            if (inp.type === 'password') { inp.type = 'text'; peKeyToggle.textContent = '隐藏'; }
+            else { inp.type = 'password'; peKeyToggle.textContent = '显示'; }
+        });
         const peFetch = $('#pe-fetch-models');
         if (peFetch) peFetch.addEventListener('click', async () => {
             const baseUrl = $('#pe-url').value.trim();
@@ -7669,7 +7826,10 @@ ${chunkBlock}
                 else {
                     renderFetchedModels(ids);
                     showToast(`已拉取 ${ids.length} 个模型，点击即可选用`, 'success', 1800);
-                    if (!$('#pe-model').value.trim()) { $('#pe-model').value = ids[0]; }
+                    if (!$('#pe-model').value.trim()) {
+                        $('#pe-model').value = ids[0].id;
+                        if (!$('#pe-context').value && ids[0].contextTokens) $('#pe-context').value = ids[0].contextTokens;
+                    }
                 }
             } catch (e) {
                 showToast('拉取模型失败：' + (e && e.message ? e.message : '未知错误'), 'error', 3200);

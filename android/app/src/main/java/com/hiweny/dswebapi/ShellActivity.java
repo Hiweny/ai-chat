@@ -820,7 +820,7 @@ public class ShellActivity extends Activity {
         set.addView(makeRow("单次输入上限（字符）", "max_prompt_chars"));
         TextView limitHint = new TextView(this);
         limitHint.setText("这是每次发给官网的整段提示词的上限：系统指令 + 工具定义 + 历史对话 + 本次问题 + 工具返回，全都算在内。"
-                + "2026-11 起官网单次约 4 万字，建议 38000；超出部分会在本机按行抽样压缩后再发。"
+                + "2026-11 起官网单次约 4 万字，默认 40000；超出部分会在本机按行抽样压缩后再发。"
                 + "调大不会突破官网限额，只会更容易被拒；填 0 = 不限制（不推荐）。");
         limitHint.setTextSize(11f);
         limitHint.setTextColor(theme.textSub());

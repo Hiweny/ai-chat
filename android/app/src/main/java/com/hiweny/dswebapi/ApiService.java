@@ -934,7 +934,9 @@ public class ApiService extends Service {
 
         // 增量模式（种子 / 增量）与总结请求：官网会话容量远大于本机 4 万字符单次上限，放宽到 22 万字符；
         // 全量模式：严格按本机单次发送上限（约 4 万字符），因为它的「上下文」口径就是 DeepSeek 单次会话的发送上限
-        final int promptCap = (incManaged || summaryMode) ? Math.max(maxPromptChars(), 220000) : maxPromptChars();
+        // 单次发送上限统一按「单次输入上限（字符）」配置（默认 40000，对齐官网当前约 4 万字上限）；
+        // 旧的增量种子 / 总结放宽到 22 万字的口径已移除，避免长历史种子被官网直接拒绝。
+        final int promptCap = maxPromptChars();
         final PromptBuilder.Result pb;
         try { pb = PromptBuilder.build(body, stateless, promptCap, maxRefImages(), webSearchOn && !noSearchPrompt); }
         catch (Exception e) { try { res.sendJson(400, errJson("Bad request: " + e.getMessage(), "invalid_request_error")); } catch (Exception ignored) {} return; }

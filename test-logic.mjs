@@ -82,6 +82,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         skillCatalogBlock, imageGenOn, DEFAULT_AVATAR_USER, PRESET_DEEPSEEK_GIRL, setConvSkillEnabled,
         localModeOf, setLocalMode, ensureLocalConvMode, dsPendingMsgs, dsTagMsg, dsSettleTurn, parseDsMeta, dsHasBackfill,
         dsPickSidFromTurn, syncDsBindFromNative, dsBindResetToSeed, isStandardOpenAI, openAiEndpoint, fetchOpenAiModelList,
+        estimateTokens, estimateChatTokens, fitOpenAiMessages, providerContextTokens, providerWarnTokens,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -708,6 +709,23 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     const cf0 = T.conversations[cid]; cf0.providerId = 'free'; T.setActive(cid);
     const mf0 = T.buildMessages('U2');
     ok('公益接口 messages 保持原样（带 [用户] 标签）', mf0[mf0.length - 1].content === '[用户]：U2');
+
+    // 其它 OpenAI 接口：token 估算 / 上下文窗口 / 超窗裁剪
+    ok('token 估算：中文约 1 字 1 token', T.estimateTokens('你好世界') === 4);
+    ok('token 估算：英文约 4 字符 1 token', T.estimateTokens('hello world') === 3);
+    const estMsgs = [{ role: 'system', content: '系统设定' }, { role: 'user', content: '你好' }, { role: 'assistant', content: 'hello there' }];
+    ok('estimateChatTokens 计入消息结构开销', T.estimateChatTokens(estMsgs) > T.estimateTokens('系统设定你好hello there'));
+    T.setActive(cx.id);
+    ok('providerContextTokens 默认 128K', T.providerContextTokens(cx) === 128000);
+    xp.contextTokens = 1000000;
+    ok('providerContextTokens 按接口配置（1M）', T.providerContextTokens(cx) === 1000000 && T.providerWarnTokens(cx) === 700000);
+    T.setActive(cid);
+    const many = [{ role: 'system', content: 'sys' }];
+    for (let i = 0; i < 300; i++) many.push({ role: 'user', content: '你好'.repeat(20) }, { role: 'assistant', content: '回答'.repeat(20) });
+    const trimmed = T.fitOpenAiMessages(many, 1000);
+    ok('fitOpenAiMessages：超窗时保留 system 与最近消息', trimmed[0].role === 'system' && trimmed.length < many.length
+        && trimmed[trimmed.length - 1].content === many[many.length - 1].content && T.estimateChatTokens(trimmed) <= 1000);
+    xp.contextTokens = 128000;
 }
 
 console.log('\n============ 结果 ============');

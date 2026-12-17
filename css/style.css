@@ -2280,6 +2280,9 @@ select:focus:not(:focus-visible) {
     gap: 8px;
 }
 
+.pe-key-row { display: flex; gap: 6px; align-items: center; }
+.pe-key-row input { flex: 1; min-width: 0; }
+.pe-key-row .btn-small { flex: none; white-space: nowrap; }
 .pe-model-row { display: flex; gap: 6px; align-items: center; }
 .pe-model-row input { flex: 1; min-width: 0; }
 .pe-model-row .btn-small { flex: none; white-space: nowrap; }
