@@ -2553,7 +2553,9 @@ Example structure:
         if (!IS_APP) return;
         try {
             // 接口跟着对话走：只要还有任意一个对话用「本机网页 API」，服务就不释放（不再跟着当前对话切走而停掉）
-            const on = anyConvUsesProvider('local') || (!Object.keys(conversations || {}).length && settings.chatProviderId === 'local');
+            // 另外：APK 里普通 OpenAI 兼容接口依赖本机服务的原生代理绕过 CORS，只要配置过这类接口也要保活本机服务
+            const hasOpenAiProxyNeed = (settings.providers || []).some(p => p && p.type === 'openai' && p.id !== 'local');
+            const on = anyConvUsesProvider('local') || hasOpenAiProxyNeed || (!Object.keys(conversations || {}).length && settings.chatProviderId === 'local');
             if (window.AIChatNative && window.AIChatNative.setApiEnabled) window.AIChatNative.setApiEnabled(on);
             if (!on) return;
             const st = localApiState() || {};
@@ -3378,6 +3380,7 @@ Example structure:
 
         // Waifu 模式：消息先进缓冲，等用户停手再统一回复
         if (isWaifuMode()) {
+            resetIdleClock(true);              // 用户说话了：主动消息的短期窗口从头算（之前只有普通模式会重置）
             if (isGenerating) {
                 waifu.interrupted = true;          // 正在播放的主动消息也要被打断
                 if (abortController) abortController.abort();
@@ -4116,7 +4119,8 @@ Example structure:
         idle.running = true;
         try { await runIdleTurn(); }
         catch (e) {
-            // 主动消息撞上 503/限流：当成这次不发，静默退避，不打扰用户
+            // 主动消息撞上 503/限流：当成这次不发，静默退避，不打扰用户（控制台留一条便于排查）
+            try { console.warn('主动消息发送失败：', e && e.message ? e.message : e); } catch (x) { }
             idle.attempts = Math.min(6, idle.attempts + 1);
         } finally { idle.running = false; }
 
@@ -4172,18 +4176,30 @@ Example structure:
         const hist = boundInc ? '' : (conv.messages || [])
             .map(m => (m.role === 'user' ? '[用户]：' : '[AI]：') + msgText(m)).join('\n\n');
 
-        const system = buildIdleSystem(gapMs, reason);
-        const tail = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。`
-            + (reason === 'long' ? '\n（这是一次跨了很久的主动联系，不是刚才的对话在继续）' : '') + '\n'
-            + (boundInc ? '（本对话更早的内容就在当前会话里，接着聊即可，不用复述历史。）\n' : '')
-            + (hist ? '【对话历史】\n' + hist + '\n\n' : '')
-            + '【现在轮到你开口】';
-
         const p = currentProvider();
+        const stdOA = isStandardOpenAI(p);
+        const system = buildIdleSystem(gapMs, reason);
+        const tailHead = `【当前情况】现在是 ${nowString()}，距离对方上一条消息过去大约 ${gapTxt}，对方没有说话。`
+            + (reason === 'long' ? '\n（这是一次跨了很久的主动联系，不是刚才的对话在继续）' : '') + '\n'
+            + (boundInc ? '（本对话更早的内容就在当前会话里，接着聊即可，不用复述历史。）\n' : '');
+        const tail = stdOA
+            ? (tailHead + '【现在轮到你开口】')
+            : (tailHead + (hist ? '【对话历史】\n' + hist + '\n\n' : '') + '【现在轮到你开口】');
+
         let text = '';
         if (p.type === 'openai') {
+            let idleMsgs;
+            if (stdOA) {
+                // 普通 OpenAI 兼容接口：历史按标准 user/assistant 角色传入，不塞 [用户]/[AI] 标签
+                const histArr = boundInc ? [] : (conv.messages || [])
+                    .filter(m => m && (m.role === 'user' || m.role === 'assistant'))
+                    .map(m => ({ role: m.role, content: msgText(m) }));
+                idleMsgs = [{ role: 'system', content: system }, ...histArr, { role: 'user', content: tail }];
+            } else {
+                idleMsgs = [{ role: 'system', content: system }, { role: 'user', content: tail }];
+            }
             const r = await callChat({
-                messages: [{ role: 'system', content: system }, { role: 'user', content: tail }],
+                messages: idleMsgs,
                 onDelta: () => { }, signal: null, tools: null,
             });
             text = (r && r.text) || '';
