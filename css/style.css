@@ -3806,6 +3806,11 @@ html[data-theme="dark"] .msg-nav-btn {
 #nav-up-btn { top: calc(50% - 49px); }
 #nav-down-btn { top: calc(50% + 17px); }
 #scroll-bottom-btn { top: calc(50% + 83px); }
+/* Waifu 模式没有消息导航（只剩「回到底部」一个按钮）：往下调，停在输入框正上方一点 */
+body.waifu-mode #scroll-bottom-btn {
+    top: auto;
+    bottom: calc(var(--input-area-h, 88px) + 16px);
+}
 
 @media (max-width: 768px) {
     .msg-nav-btn { right: 8px; }

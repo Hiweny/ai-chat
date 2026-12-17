@@ -1584,6 +1584,15 @@ Example structure:
         }
     }
 
+    /** 记录输入区高度，供 Waifu 模式把「回到底部」按钮摆在输入框正上方 */
+    function updateInputAreaVar() {
+        try {
+            const cm = document.getElementById('chat-main');
+            const ia = document.getElementById('input-area');
+            if (cm && ia) cm.style.setProperty('--input-area-h', Math.round(ia.offsetHeight || 0) + 'px');
+        } catch (e) { }
+    }
+
     function updateScrollButton() {
         if (!scrollBottomBtn) return;
         const near = checkNearBottom();
@@ -1595,11 +1604,6 @@ Example structure:
         } else {
             userScrolledUp = true;
         }
-        // waifu 模式没有消息导航功能，保持旧的「不在底部就显示回到底部按钮」行为
-        if (isWaifuMode()) {
-            if (near) scrollBottomBtn.classList.remove('visible');
-            else scrollBottomBtn.classList.add('visible');
-        }
     }
 
     // ========== 普通模式消息导航（回顶 / 上一轮 / 下一轮） ==========
@@ -1608,22 +1612,24 @@ Example structure:
     let navUserIntentAt = 0;
     let navPinned = false;
     function markNavUserIntent() { navUserIntentAt = Date.now(); }
-    function msgNavBtns() { return [navTopBtn, navUpBtn, navDownBtn, scrollBottomBtn].filter(Boolean); }
+    function msgNavBtns() {
+        // Waifu 模式没有「上一轮/下一轮/回顶」导航，只保留「回到底部」按钮（样式与出现逻辑同普通模式）
+        if (isWaifuMode()) return [scrollBottomBtn].filter(Boolean);
+        return [navTopBtn, navUpBtn, navDownBtn, scrollBottomBtn].filter(Boolean);
+    }
     function setMsgNavVisible(on) {
         msgNavBtns().forEach(b => b.classList.toggle('visible', !!on));
     }
 
     function navButtonsAvailable() {
         try {
-            if (isWaifuMode()) return false;
             if (!messagesContainer) return false;
             return messagesContainer.scrollHeight > messagesContainer.clientHeight + 120;
         } catch (e) { return false; }
     }
 
     function hideMsgNav(clearHideTimer) {
-        [navTopBtn, navUpBtn, navDownBtn].forEach(b => { if (b) b.classList.remove('visible'); });
-        if (!isWaifuMode() && scrollBottomBtn) scrollBottomBtn.classList.remove('visible');
+        [navTopBtn, navUpBtn, navDownBtn, scrollBottomBtn].forEach(b => { if (b) b.classList.remove('visible'); });
         if (clearHideTimer) { clearTimeout(navHideTimer); navHideTimer = null; }
     }
 
@@ -1636,7 +1642,6 @@ Example structure:
 
     // 底部有新消息：自动唤醒四个按钮并常驻，直到用户点回到底部（红点）
     function pinMsgNav() {
-        if (isWaifuMode()) return;
         if (!messagesContainer) return;
         navPinned = true;
         clearTimeout(navHideTimer); clearTimeout(navScrollTimer);
@@ -3868,6 +3873,7 @@ Example structure:
         anchorAt: 0,                    // 短期窗口起点
         attempts: 0, midCount: 0,
         running: false,
+        dueAt: 0,                       // 下一次计划触发的时刻（用于后台恢复补触发）
         base: 60000, shortWindow: 300000, midGap: 600000, midMax: 3,
     };
 
@@ -3878,7 +3884,7 @@ Example structure:
         return Array.isArray(c.messages) && c.messages.length > 0;   // 空对话不主动
     }
 
-    function stopIdle() { clearTimeout(idle.timer); idle.timer = null; }
+    function stopIdle() { clearTimeout(idle.timer); idle.timer = null; idle.dueAt = 0; }
 
     function enterMid() {
         if (idle.midCount >= idle.midMax) { idle.phase = 'done'; stopIdle(); return; }
@@ -3895,13 +3901,17 @@ Example structure:
             const next = delay != null ? delay : Math.min(240000, Math.round(idle.base * Math.pow(1.8, idle.attempts)));
             const left = idle.shortWindow - (Date.now() - idle.anchorAt);
             if (left <= 3000) { enterMid(); return; }          // 窗口用完了，升级到中期
-            idle.timer = setTimeout(() => { idle.timer = null; tryIdleMessage(); }, Math.min(next, left));
+            const wait = Math.max(1000, Math.min(next, left));
+            idle.dueAt = Date.now() + wait;
+            idle.timer = setTimeout(() => { idle.timer = null; idle.dueAt = 0; tryIdleMessage(); }, wait);
             return;
         }
 
         if (idle.phase === 'mid') {
-            if (idle.midCount >= idle.midMax) { idle.phase = 'done'; return; }
-            idle.timer = setTimeout(() => { idle.timer = null; tryIdleMessage(); }, delay != null ? delay : idle.midGap);
+            if (idle.midCount >= idle.midMax) { idle.phase = 'done'; stopIdle(); return; }
+            const wait = Math.max(1000, delay != null ? delay : idle.midGap);
+            idle.dueAt = Date.now() + wait;
+            idle.timer = setTimeout(() => { idle.timer = null; idle.dueAt = 0; tryIdleMessage(); }, wait);
         }
     }
 
@@ -3914,8 +3924,26 @@ Example structure:
         scheduleIdle();
     }
 
+    /** 后台/锁屏期间 WebView 定时器会被节流或暂停：回到前台时把漏掉的那次主动消息补触发 */
+    function idleCatchUp() {
+        try {
+            if (document.visibilityState === 'hidden') return;
+            if (!IS_APP && document.visibilityState !== 'visible') return;
+            try { longIdleTick(); } catch (e) { }
+            if (!idleActive() || idle.running) return;
+            if (idle.phase !== 'short' && idle.phase !== 'mid') return;
+            if (idle.timer) return;
+            if (isGenerating || sendBusy || visionBusy || longIdle.running) { scheduleIdle(15000); return; }
+            if (idle.dueAt && Date.now() + 1500 >= idle.dueAt) { tryIdleMessage(); return; }
+            if (idle.phase === 'short' && Date.now() - idle.anchorAt >= idle.shortWindow - 3000) { enterMid(); return; }
+            scheduleIdle(idle.dueAt ? Math.max(1000, idle.dueAt - Date.now()) : undefined);
+        } catch (e) { }
+    }
+
     async function tryIdleMessage() {
-        if (!idleActive() || idle.running) return;
+        if (!idleActive()) return;
+        if (idle.running) { try { scheduleIdle(15000); } catch (e) { } return; }
+        if (longIdle.running) { try { scheduleIdle(20000); } catch (e) { } return; }
         // 长期主动消息刚发过 → 短期内别再补一句（否则两条主动消息只隔一分钟）
         if (longIdle.lastSentAt && Date.now() - longIdle.lastSentAt < 20 * 60000) { scheduleIdle(5 * 60000); return; }
         if (isGenerating || sendBusy || visionBusy) { scheduleIdle(15000); return; }
@@ -4005,19 +4033,18 @@ Example structure:
 
         const body = parseIdleReply(text);
         if (!body) return false;
-        await playIdleMessages(body);
-        return true;
+        return await playIdleMessages(body);
     }
 
     async function playIdleMessages(text) {
-        if (isGenerating) return;
-        if (!isWaifuMode()) return;          // 主动消息只在 waifu 模式的对话里，普通对话不插话
+        if (isGenerating) return false;
+        if (!isWaifuMode()) return false;    // 主动消息只在 waifu 模式的对话里，普通对话不插话
         const convId = activeConvId;
-        if (!convId || !conversations[convId]) return;
+        if (!convId || !conversations[convId]) return false;
         // 保留原始分条（含 <genimg> 标签），否则后台落库时生图会被剥掉
         const parts = splitWaifuMessages(filterAd(text))
             .filter(p => p && p.trim());
-        if (!parts.length) return;
+        if (!parts.length) return false;
 
         // 不在前台、或在列表页：绝不依赖动画/定时器，直接把消息落库（否则后台节流会让消息丢失）
         const watching = appForeground() && !document.body.classList.contains('list-mode');
@@ -4038,7 +4065,7 @@ Example structure:
             }
             saveAll();
             try { saveConversationNow(); } catch (e) { }   // 后台定时器会被节流，立刻落盘
-            return;
+            return true;
         }
 
         turnConvId = convId;
@@ -4052,6 +4079,7 @@ Example structure:
             updateInputState();
         }
         saveAll();
+        return true;
     }
 
     function notifyIdle(text) {
@@ -4729,6 +4757,7 @@ Example structure:
             if (vv && vv.scale > 1.05) return;
             const h = vv ? vv.height : window.innerHeight;
             if (h > 0) root.style.setProperty('--app-height', Math.round(h) + 'px');
+            try { updateInputAreaVar(); } catch (e) { }
         };
         applyHeight();
 
@@ -4742,9 +4771,15 @@ Example structure:
 
 
         // 键盘收起/弹起后，把视图拉回底部，避免停在半空
-        const relayout = () => setTimeout(() => { applyHeight(); if (isNearBottom) scrollToBottom(true); }, 60);
+        const relayout = () => setTimeout(() => { applyHeight(); updateInputAreaVar(); if (isNearBottom) scrollToBottom(true); }, 60);
         if (window.visualViewport) window.visualViewport.addEventListener('resize', relayout);
         window.addEventListener('resize', relayout);
+        try {
+            if (window.ResizeObserver) {
+                const ia = document.getElementById('input-area');
+                if (ia) new ResizeObserver(() => updateInputAreaVar()).observe(ia);
+            }
+        } catch (e) { }
     }
 
     // ========== 网络状态检测 ==========
@@ -4948,9 +4983,10 @@ ${chunkBlock}
         const c = conv === undefined ? currentConv() : conv;
         if (!c || c.preset !== 'deepseek_girl') return;
         if (providerOf(c).id !== 'local') return;
-        const now = Date.now();
-        if (now - _lastPresetLoginWarn < 15000) return;
-        _lastPresetLoginWarn = now;
+        // 只提醒一次（首次使用预设会话时）；之后无论 webapi 就绪与否都不再弹，避免每次打开都打扰
+        if (settings._presetLoginWarned) return;
+        settings._presetLoginWarned = true;
+        try { saveAll(); } catch (e) { }
         try {
             const st = localApiState() || {};
             if (!st.loggedIn || !st.webReady) {
@@ -6877,6 +6913,8 @@ ${chunkBlock}
         document.documentElement.setAttribute('data-style', preset);
         // 还没有对话时，标签反映「新对话默认模式」，不然会显得点了没反应
         const wf = currentConv() ? isWaifuMode() : (settings.defaultMode === 'waifu');
+        try { document.body.classList.toggle('waifu-mode', !!wf); } catch (e) { }
+        try { updateInputAreaVar(); } catch (e) { }
         const label = $('#mode-label');
         if (label) label.textContent = wf ? 'WA' : 'AI';
         const btn = $('#mode-btn');
@@ -7281,8 +7319,7 @@ ${chunkBlock}
             navUserIntentAt = 0;
             scrollToBottom(true);
             userScrolledUp = false;
-            if (isWaifuMode()) scrollBottomBtn.classList.remove('visible');
-            else hideMsgNav(true);
+            hideMsgNav(true);
         });
         if (navTopBtn) navTopBtn.addEventListener('click', () => { markNavUserIntent(); navJumpTop(); hideMsgNav(true); });
         if (navUpBtn) navUpBtn.addEventListener('click', () => { markNavUserIntent(); navJumpRound(-1); hideMsgNav(true); });
@@ -7338,6 +7375,8 @@ ${chunkBlock}
                         if (typeof e.dark === 'boolean') window.__aichatTheme(e.dark);
                     } catch (x) { }
                 }, 5000);
+                // 主动消息兜底：WebView 定时器在后台/省电模式可能被节流，定时检查是否有漏掉的计划
+                setInterval(() => { try { idleCatchUp(); } catch (x) { } }, 30000);
                 // 定时：① 同步控制面板「无状态模式」开关（用户可能在控制面板拨动过）② 仅增量模式刷新官网会话用量并检测失效
                 setInterval(() => {
                     try {
@@ -7885,12 +7924,14 @@ ${chunkBlock}
             if (document.visibilityState === 'hidden') { saveMeta(); flushConversations(); return; }
             try { syncMessagesIfStale(); } catch (e) { }
             try { resumePendingGenImages(); } catch (e) { }
+            try { idleCatchUp(); } catch (e) { }
         });
 
         // 原生 onResume 时也会调一次（WebView 的 visibility 事件不一定触发）
         window.__aichatResume = function () {
             try { syncMessagesIfStale(); } catch (e) { }
             try { resumePendingGenImages(); } catch (e) { }
+            try { idleCatchUp(); } catch (e) { }
         };
 
         function syncMessagesIfStale() {
