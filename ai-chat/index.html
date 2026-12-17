@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="auto" data-style="modern">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>AI Chat - 智能对话</title>
+    <meta name="description" content="优雅的AI智能对话体验">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#10022;</text></svg>">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <script>
+    // 首帧就定好深浅色，避免深色模式下先闪一下白屏
+    (function () {
+        try {
+            // APK 里首帧直接显示消息列表，避免先闪一下上次的对话页
+            try { if (window.AIChatNative) document.documentElement.classList.add('boot-list'); } catch (e) { }
+            var raw = localStorage.getItem('aichat_meta_v3');
+            var scheme = 'auto';
+            if (raw) { try { scheme = ((JSON.parse(raw) || {}).settings || {}).colorScheme || 'auto'; } catch (e) { } }
+            var r = document.documentElement;
+            if (scheme === 'dark' || scheme === 'light') {
+                r.setAttribute('data-theme', scheme);
+                r.style.colorScheme = scheme;
+            } else {
+                // auto：APK 里直接问原生系统深浅（WebView 的媒体查询不一定跟随系统），网页版回退媒体查询
+                var dark = null;
+                try {
+                    if (window.AIChatNative && window.AIChatNative.isSystemDark) dark = !!window.AIChatNative.isSystemDark();
+                } catch (e) { }
+                if (dark === null) dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                r.setAttribute('data-theme', dark ? 'dark' : 'light');
+                r.style.colorScheme = dark ? 'dark' : 'light';
+                // 首帧就把底色铺对，避免"浅色页面 + 深色气泡"的过渡
+                r.style.backgroundColor = dark ? '#101216' : '#F4F6FB';
+            }
+        } catch (e) { }
+    })();
+    </script>
+    <link rel="stylesheet" href="css/style.css?v=20261217d">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
+</head>
+<body>
+    <div id="bg-layer"></div>
+    <div id="bg-mask"></div>
+    <div id="grain-overlay"></div>
+
+    <div id="network-status" class="network-status">
+        <span class="network-icon">&#9888;</span>
+        <span class="network-text">网络连接已断开</span>
+    </div>
+
+    <div id="list-page" aria-label="消息列表">
+        <div class="lp-header">
+            <div class="lp-title"><span class="lp-star">&#10022;</span><span>AI Chat</span></div>
+            <div class="lp-tools">
+                <button id="lp-new-chat" class="btn-icon" title="新建对话" aria-label="新建对话">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
+                <button id="lp-settings" class="btn-icon" title="设置" aria-label="设置">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+            </div>
+        </div>
+        <div class="lp-search">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="lp-search-input" placeholder="搜索对话" aria-label="搜索对话">
+        </div>
+        <div id="list-items" class="lp-items" role="list"></div>
+    </div>
+
+    <div id="app">
+        <aside id="sidebar" role="navigation" aria-label="对话列表">
+            <div class="sidebar-header">
+                <div class="logo">
+                    <span class="logo-icon">&#10022;</span>
+                    <span class="logo-text">AI Chat</span>
+                </div>
+                <button id="new-chat-btn" class="btn-icon" title="新建对话 (Ctrl+N)" aria-label="新建对话">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
+            </div>
+
+            <div class="sidebar-search">
+                <div class="search-wrapper">
+                    <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="text" id="chat-search" placeholder="搜索对话..." aria-label="搜索对话">
+                </div>
+            </div>
+
+            <div id="chat-list" class="chat-list" role="list"></div>
+
+            <div class="sidebar-stats">
+                <span id="stats-conv-count">0 个对话</span>
+                <span class="stats-divider">|</span>
+                <span id="stats-msg-count">0 条消息</span>
+            </div>
+
+
+        </aside>
+
+        <div id="sidebar-overlay"></div>
+
+        <main id="chat-main">
+            <!-- 顶栏：左侧小胶囊只包汉堡，标题居中，右侧功能胶囊 -->
+            <header id="top-bar">
+                <div class="bar-pill bar-pill-left">
+                    <button id="menu-btn" class="bar-btn" title="菜单" aria-label="打开菜单">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+                    </button>
+                </div>
+                <div id="chat-title" class="chat-title">新对话</div>
+                <div class="bar-pill bar-pill-right">
+                    <button id="mode-btn" class="bar-btn mode-btn" title="切换对话模式" aria-label="切换对话模式"><span id="mode-label">AI</span></button>
+                    <button id="search-msg-btn" class="bar-btn" title="搜索消息 (Ctrl+F)" aria-label="搜索消息">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    </button>
+                    <button id="summary-btn" class="bar-btn" title="压缩对话 (Ctrl+Shift+S)" aria-label="压缩对话">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 8 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                    </button>
+                    <button id="settings-top-btn" class="bar-btn" title="设置" aria-label="设置">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    </button>
+                    <button id="fullscreen-btn" class="bar-btn" title="全屏" aria-label="全屏">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+                    </button>
+                </div>
+            </header>
+
+            <div id="msg-search-bar" class="msg-search-bar">
+                <div class="msg-search-inner">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="text" id="msg-search-input" placeholder="搜索消息内容..." aria-label="搜索消息内容">
+                    <span id="msg-search-count" class="msg-search-count"></span>
+                    <button id="msg-search-close" class="btn-icon btn-sm" aria-label="关闭搜索">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                </div>
+                <div class="msg-search-nav">
+                    <button id="msg-search-prev" class="btn-icon btn-sm" aria-label="上一个" title="上一个匹配">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
+                    </button>
+                    <button id="msg-search-next" class="btn-icon btn-sm" aria-label="下一个" title="下一个匹配">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div id="messages" class="messages-container" role="log" aria-live="polite">
+                <div id="welcome-screen" class="welcome-screen">
+                    <div class="welcome-logo">
+                        <span class="welcome-logo-icon">&#10022;</span>
+                    </div>
+                    <div class="welcome-greeting" id="welcome-greeting"></div>
+                    <div class="welcome-sub" id="welcome-time"></div>
+                </div>
+            </div>
+
+            <button id="nav-top-btn" class="msg-nav-btn" title="回到顶部" aria-label="回到顶部">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 13 12 8 17 13"/><polyline points="7 19 12 14 17 19"/></svg>
+            </button>
+            <button id="nav-up-btn" class="msg-nav-btn" title="上一轮消息" aria-label="上一轮消息">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg>
+            </button>
+            <button id="nav-down-btn" class="msg-nav-btn" title="下一轮消息" aria-label="下一轮消息">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <button id="scroll-bottom-btn" class="msg-nav-btn scroll-bottom-btn" title="回到底部" aria-label="回到底部">
+                <span id="new-msg-dot" class="new-msg-dot" hidden></span>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 6 12 11 17 6"/><polyline points="7 13 12 18 17 13"/></svg>
+            </button>
+
+            <div id="input-area" class="input-area">
+                <div id="busy-hint" class="busy-hint" hidden><span class="dot-pulse"></span><span id="busy-hint-text">正在处理…</span></div>
+                <div id="attach-preview" class="attach-preview" hidden></div>
+                <div class="input-wrapper" id="input-wrapper">
+                    <textarea id="chat-input" placeholder="输入消息..." rows="1" aria-label="消息输入框"></textarea>
+                    <div class="input-actions">
+                        <button id="attach-btn" class="btn-attach" title="添加图片（识图）" aria-label="添加图片">
+                            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="m21 15-5-5L5 21"/></svg>
+                        </button>
+                        <div id="char-count" class="char-count" title="字符数/Token"></div>
+                        <button id="send-btn" class="btn-send" title="发送 (Enter)" aria-label="发送消息" disabled>
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                        </button>
+                        <button id="stop-btn" class="btn-stop" title="停止生成" aria-label="停止生成" style="display:none;">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                        </button>
+                    </div>
+                </div>
+                <div class="input-footer">
+                    <span class="input-hint" id="input-hint">Enter 发送 / Shift+Enter 换行</span>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <div id="context-menu" class="context-menu" role="menu">
+        <div class="ctx-item" data-action="copy" role="menuitem">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>复制</span>
+        </div>
+        <div class="ctx-item ctx-item-user-only" data-action="edit" role="menuitem">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+            <span>编辑并重新发送</span>
+        </div>
+        <div class="ctx-item ctx-item-ai-only" data-action="regenerate" role="menuitem">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>重新生成</span>
+        </div>
+        <div class="ctx-divider"></div>
+        <div class="ctx-item ctx-item-danger" data-action="delete" role="menuitem">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            <span>删除</span>
+        </div>
+    </div>
+
+    <div id="edit-overlay" class="settings-overlay"></div>
+    <div id="edit-panel" class="edit-panel" role="dialog" aria-label="编辑消息">
+        <div class="edit-header">
+            <h3>编辑消息</h3>
+            <button id="close-edit" class="btn-icon" aria-label="关闭编辑">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+        </div>
+        <div class="edit-body">
+            <textarea id="edit-input" placeholder="编辑消息内容..." rows="5" aria-label="编辑消息内容"></textarea>
+            <div class="edit-actions">
+                <button id="edit-cancel" class="btn-action btn-secondary">取消</button>
+                <button id="edit-confirm" class="btn-action btn-primary">重新发送</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 设置面板 -->
+    <div id="settings-overlay" class="settings-overlay"></div>
+    <div id="settings-panel" class="settings-panel" role="dialog" aria-label="设置面板">
+        <div class="settings-header">
+            <h3>设置</h3>
+            <button id="close-settings" class="btn-icon" aria-label="关闭设置">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+        </div>
+        <div class="settings-body">
+
+            <!-- 聊天服务（含上下文） -->
+            <div class="settings-section">
+                <div class="section-title">聊天服务</div>
+                <div class="setting-item">
+                    <label>当前对话使用 <span class="hint-text">(接口跟随对话)</span></label>
+                    <select id="set-provider"></select>
+                </div>
+                <div class="setting-item">
+                    <label>新对话默认</label>
+                    <select id="set-default-provider"></select>
+                </div>
+                <div class="hint-text" id="provider-scope-hint" style="margin-top:-2px;margin-bottom:6px;line-height:1.5;"></div>
+                <div id="provider-list" class="provider-list"></div>
+                <div class="provider-actions">
+                    <button id="provider-add" class="btn-small">＋ 添加 OpenAI 兼容接口</button>
+                </div>
+                <div id="provider-editor" class="provider-editor" hidden>
+                    <input type="text" id="pe-name" placeholder="名称，例如 DeepSeek">
+                    <input type="text" id="pe-url" placeholder="Base URL，例如 https://api.deepseek.com/v1">
+                    <input type="password" id="pe-key" placeholder="API Key">
+                    <input type="text" id="pe-model" placeholder="模型名，例如 deepseek-chat">
+                    <label class="pe-check"><input type="checkbox" id="pe-vision"> 该模型支持识图（图片直接发给它，不经过识图接口）</label>
+                    <div class="editor-actions">
+                        <button id="pe-save" class="btn-small primary">保存</button>
+                        <button id="pe-cancel" class="btn-small">取消</button>
+                    </div>
+                </div>
+
+                <div class="ctx-inline">
+                    <div class="ctx-inline-title">上下文 <span class="hint-text" id="ctx-provider-name"></span></div>
+                    <div class="setting-item">
+                        <label>上限 <span class="hint-text">(字符)</span></label>
+                        <input type="number" id="set-maxlen" min="4000" max="1000000" step="1000" value="80000">
+                    </div>
+                    <div class="setting-item">
+                        <label>提醒阈值 <span class="hint-text">(%)</span></label>
+                        <input type="number" id="set-warn" min="30" max="95" step="5" value="70">
+                    </div>
+                    <div id="context-usage" class="context-usage">上下文用量：--</div>
+                    <div id="bind-hint" class="hint-text" style="display:none;margin-top:6px;line-height:1.55;"></div>
+                </div>
+            </div>
+
+            <!-- 生图服务 -->
+            <div class="settings-section">
+                <div class="section-title">生图服务</div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-imagegen">
+                        <span>启用生图（关闭后不向模型发送生图规则）</span>
+                    </label>
+                    <div class="hint-text" id="imagegen-hint" style="margin-top:4px;"></div>
+                </div>
+                <div class="setting-item">
+                    <label>当前使用</label>
+                    <select id="set-imageprovider"></select>
+                </div>
+                <div id="imageprovider-list" class="provider-list"></div>
+                <div class="provider-actions">
+                    <button id="imageprovider-add" class="btn-small">＋ 添加生图接口</button>
+                </div>
+                <div id="imageprovider-editor" class="provider-editor" hidden>
+                    <input type="text" id="ipe-name" placeholder="名称">
+                    <input type="text" id="ipe-url" placeholder="Base URL，例如 https://ai.gitee.com/v1">
+                    <input type="password" id="ipe-key" placeholder="API Key">
+                    <input type="text" id="ipe-model" placeholder="模型名，例如 z-image-turbo">
+                    <input type="text" id="ipe-size" placeholder="尺寸，例如 1024x1024">
+                    <div class="editor-actions">
+                        <button id="ipe-save" class="btn-small primary">保存</button>
+                        <button id="ipe-cancel" class="btn-small">取消</button>
+                    </div>
+                </div>
+                <div class="hint-text" style="margin-top:6px;line-height:1.5;">
+                    首次使用请点默认接口的「编辑」填入 API Key（只保存在本机浏览器）。
+                </div>
+                <div class="setting-item">
+                    <label>AI 自画像 <span class="hint-text">(全局默认；单对话没填时用它)</span></label>
+                    <textarea id="set-selfportrait" rows="3" placeholder="英文外貌描述，例如：soft round face, big dark doe eyes..."></textarea>
+                    <div class="hint-text" id="selfportrait-hint" style="margin-top:4px;"></div>
+                </div>
+            </div>
+
+            <!-- 识图服务 -->
+            <div class="settings-section">
+                <div class="section-title">识图服务</div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-vision">
+                        <span>启用识图（发图前先用识图模型读一遍）</span>
+                    </label>
+                    <div class="hint-text" id="vision-hint" style="margin-top:4px;"></div>
+                </div>
+                <div class="setting-item">
+                    <label>当前使用</label>
+                    <select id="set-visionprovider"></select>
+                </div>
+                <div id="visionprovider-list" class="provider-list"></div>
+                <div class="provider-actions">
+                    <button id="visionprovider-add" class="btn-small">＋ 添加识图接口</button>
+                    <a class="hint-text" href="https://openrouter.ai/" target="_blank" rel="noreferrer">去 OpenRouter 注册拿 Key</a>
+                </div>
+                <div id="visionprovider-editor" class="provider-editor" hidden>
+                    <input type="text" id="ve-name" placeholder="名称，例如 OpenRouter">
+                    <input type="text" id="ve-url" placeholder="Base URL，例如 https://openrouter.ai/api/v1">
+                    <input type="password" id="ve-key" placeholder="API Key（你的 Key 单独填这里，不要分享）">
+                    <input type="text" id="ve-model" placeholder="模型，例如 nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free">
+                    <div class="editor-actions">
+                        <button id="ve-save" class="btn-small primary">保存</button>
+                        <button id="ve-cancel" class="btn-small">取消</button>
+                    </div>
+                </div>
+                <div class="hint-text" style="margin-top:6px;line-height:1.5;">
+                    支持任意 OpenAI 兼容的多模态接口（base URL 以 /v1 结尾即可）。未填 Key 时识图不可用。
+                </div>
+            </div>
+
+            <!-- 联网搜索 -->
+            <div class="settings-section">
+                <div class="section-title">联网搜索</div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-search">
+                        <span>启用联网搜索（模型觉得需要时会自己去查）</span>
+                    </label>
+                    <div class="hint-text" id="search-hint" style="margin-top:4px;"></div>
+                </div>
+                <div class="setting-item">
+                    <label>搜索服务</label>
+                    <input type="text" id="set-searchbase" placeholder="https://api.tavily.com" readonly>
+                </div>
+                <div class="setting-item">
+                    <label>优先消耗</label>
+                    <select id="set-searchsource">
+                        <option value="public">公益额度（内置，两人共用）</option>
+                        <option value="own">我自己的 Key（优先用我的）</option>
+                    </select>
+                </div>
+                <div class="setting-item">
+                    <label>我的 Tavily Key <a class="hint-text" href="https://app.tavily.com/home" target="_blank" rel="noreferrer">去注册</a></label>
+                    <input type="password" id="set-searchkey" placeholder="tvly-... 留空则只用公益额度">
+                </div>
+                <div class="hint-text" id="search-quota" style="margin-top:4px;"></div>
+            </div>
+
+            <!-- 系统提示词 -->
+            <div class="settings-section">
+                <div class="section-title">系统提示词</div>
+                <div class="setting-item">
+                    <label>全局角色设定 <span class="hint-text">(压缩时不会被归纳)</span></label>
+                    <textarea id="set-systemprompt" rows="5" placeholder="描述 AI 的身份、性格和行为方式"></textarea>
+                    <div class="system-prompt-actions">
+                        <button id="save-systemprompt" class="btn-small">保存</button>
+                        <button id="clear-systemprompt" class="btn-small">恢复默认</button>
+                        <span id="systemprompt-status" class="hint-text"></span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 提示词工程 -->
+            <div class="settings-section">
+                <div class="section-title">提示词工程</div>
+                <div class="hint-text" style="margin-bottom:10px;line-height:1.5;">
+                    这些规则会按固定顺序拼进每次请求的开头（人设 → 时间 → 摘要 → 规则 → 历史 → 本轮）。改完保存即生效，「恢复默认」可还原。
+                </div>
+
+                <div class="pw-group-title">对话</div>
+                <div class="setting-item">
+                    <label>时间感知 <button class="btn-small" data-reset="time">恢复默认</button></label>
+                    <textarea id="prompt-time" rows="4"></textarea>
+                </div>
+                <div class="setting-item">
+                    <label>聊天节奏（Waifu 模式） <button class="btn-small" data-reset="waifu">恢复默认</button></label>
+                    <textarea id="prompt-waifu" rows="7"></textarea>
+                </div>
+                <div class="setting-item">
+                    <label>主动消息 <span class="hint-text">(决定要不要自己开口)</span> <button class="btn-small" data-reset="idle">恢复默认</button></label>
+                    <textarea id="prompt-idle" rows="7"></textarea>
+                </div>
+                <div class="setting-item" id="prompt-longidle-item">
+                    <label>长期主动消息（APK） <span class="hint-text">(隔久了的主动联系)</span> <button class="btn-small" data-reset="longIdle">恢复默认</button></label>
+                    <textarea id="prompt-longIdle" rows="7"></textarea>
+                </div>
+
+                <div class="pw-group-title">能力</div>
+                <div class="setting-item">
+                    <label>生图规则 <button class="btn-small" data-reset="image">恢复默认</button></label>
+                    <textarea id="prompt-image" rows="7"></textarea>
+                </div>
+                <div class="setting-item">
+                    <label>联网搜索 <span class="hint-text">(免费接口用；OpenAI 兼容走原生工具)</span> <button class="btn-small" data-reset="search">恢复默认</button></label>
+                    <textarea id="prompt-search" rows="6"></textarea>
+                </div>
+                <div class="setting-item">
+                    <label>本机内置联网能力 <span class="hint-text">(本机网页 API 搜索开启时)</span> <button class="btn-small" data-reset="localSearch">恢复默认</button></label>
+                    <textarea id="prompt-localSearch" rows="8"></textarea>
+                </div>
+
+                <div class="pw-group-title">内部处理</div>
+                <div class="setting-item">
+                    <label>识图提示词 <span class="hint-text">(只给识图模型，不进对话)</span> <button class="btn-small" data-reset="vision">恢复默认</button></label>
+                    <textarea id="prompt-vision" rows="7"></textarea>
+                </div>
+                <div class="setting-item">
+                    <label>压缩摘要 <span class="hint-text">(上下文超阈值时自动总结用)</span> <button class="btn-small" data-reset="summary">恢复默认</button></label>
+                    <textarea id="prompt-summary" rows="7"></textarea>
+                </div>
+            </div>
+
+            <!-- 技能（Skill） -->
+            <div class="settings-section">
+                <div class="section-title">技能（Skill）</div>
+                <div class="hint-text" id="skill-scope-hint" style="margin-bottom:10px;line-height:1.55;"></div>
+                <div id="skill-list" class="skill-list"></div>
+                <div class="provider-actions">
+                    <button id="skill-add-btn" class="btn-small">＋ 新建自定义技能</button>
+                </div>
+                <div id="skill-editor" class="skill-editor" hidden>
+                    <input type="text" id="sk-name" placeholder="技能名称，例如：天气查询" maxlength="40">
+                    <input type="text" id="sk-desc" placeholder="何时使用（一句话，会进入技能目录）" maxlength="200">
+                    <select id="sk-cat" class="skill-cat-select">
+                        <option value="prompt">纯描述型（流程/文风/规范，可不联网）</option>
+                        <option value="net">联网型（依赖内置联网搜索/打开网页/读接口）</option>
+                    </select>
+                    <textarea id="sk-content" rows="6" placeholder="技能执行步骤（给模型看的完整说明）"></textarea>
+                    <div class="skill-import-box">
+                        <div class="hint-text">可以从「技能创建器」输出的代码块导入：</div>
+                        <textarea id="sk-import" rows="3" placeholder="粘贴 ```skill ... ``` 代码块或 JSON"></textarea>
+                        <button id="sk-import-btn" class="btn-small">解析并填入</button>
+                    </div>
+                    <div class="editor-actions">
+                        <button id="sk-save" class="btn-small primary">保存技能</button>
+                        <button id="sk-cancel" class="btn-small">取消</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 对话行为 -->
+            <div class="settings-section">
+                <div class="section-title">对话行为</div>
+                <div class="setting-item" id="local-mode-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-local-full">
+                        <span>全量模式 <span class="hint-text">(无状态模式 · 仅本机 WebAPI 接口会话)</span></span>
+                    </label>
+                    <div class="hint-text" id="local-mode-hint" style="margin-top:5px;line-height:1.55;"></div>
+                </div>
+                <div class="ctx-meter" id="ctx-meter">
+                    <div class="ctx-meter-head">
+                        <span>当前对话上下文</span>
+                        <span id="ctx-meter-pct">--</span>
+                    </div>
+                    <div class="ctx-meter-track"><i id="ctx-meter-fill"></i></div>
+                    <div class="ctx-meter-foot" id="ctx-meter-text">上下文用量：--</div>
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-waifu">
+                        <span>当前对话使用 Waifu 模式（多条消息 / 可连发）</span>
+                    </label>
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-enter-send">
+                        <span>回车直接发送 <span class="hint-text">(关闭则回车换行)</span></span>
+                    </label>
+                    <div class="hint-text" id="enter-hint" style="margin-top:5px;line-height:1.55;"></div>
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-idle">
+                        <span>主动消息 <span class="hint-text">(仅 Waifu 模式 · 当前对话)</span></span>
+                    </label>
+                    <div class="hint-text" id="idle-hint" style="margin-top:5px;line-height:1.55;"></div>
+                </div>
+                <div class="setting-item" id="longidle-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-longidle">
+                        <span>长期主动消息 <span class="hint-text">(APK 专属 · 隔久了会主动找你)</span></span>
+                    </label>
+                    <div class="hint-text" id="longidle-hint" style="margin-top:5px;line-height:1.55;"></div>
+                </div>
+                <div class="setting-item">
+                    <label>保留最近轮数 <span class="hint-text">(压缩时保留原文，只总结更早的)</span></label>
+                    <input type="number" id="set-rounds" min="1" max="50" value="10">
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-autocompact" checked>
+                        <span>达到上限时自动压缩旧消息</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- 外观 -->
+            <div class="settings-section">
+                <div class="section-title">外观</div>
+                <div class="setting-item">
+                    <label>主题</label>
+                    <select id="set-theme">
+                        <option value="auto">跟随系统</option>
+                        <option value="light">浅色</option>
+                        <option value="dark">深色</option>
+                    </select>
+                </div>
+                <div class="setting-item">
+                    <label>气泡样式</label>
+                    <select id="set-bubble">
+                        <option value="modern">现代简约</option>
+                        <option value="wechat">微信风</option>
+                        <option value="telegram">Telegram</option>
+                        <option value="imessage">iMessage</option>
+                        <option value="ios">毛玻璃</option>
+                        <option value="water">水玻璃</option>
+                        <option value="none">无气泡</option>
+                    </select>
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-timestamp">
+                        <span>显示消息时间戳（气泡下方）</span>
+                    </label>
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-thinking" checked>
+                        <span>显示思考过程 <span class="hint-text">(普通模式；关闭则和以前一样不显示)</span></span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- 头像 -->
+            <div class="settings-section">
+                <div class="section-title">头像</div>
+                <div class="hint-text" style="margin-bottom:8px;">不设置就不显示头像。</div>
+                <div class="setting-item">
+                    <label>用户头像</label>
+                    <input type="text" id="set-useravatar" placeholder="推荐用图片链接；本地上传会自动压缩到 256px">
+                    <input type="file" id="set-userimage" accept="image/*" class="file-input">
+                    <button id="clear-useravatar" class="btn-small">清除头像</button>
+                </div>
+                <div class="setting-item">
+                    <label>AI 头像</label>
+                    <input type="text" id="set-aiavatar" placeholder="推荐用图片链接；本地上传会自动压缩到 256px">
+                    <input type="file" id="set-aiimage" accept="image/*" class="file-input">
+                    <button id="clear-aiavatar" class="btn-small">清除头像</button>
+                </div>
+            </div>
+
+            <!-- 背景 -->
+            <div class="settings-section">
+                <div class="section-title">背景</div>
+                <div class="setting-item">
+                    <label>背景图片 URL</label>
+                    <input type="text" id="set-bgurl" placeholder="图片 URL（留空则用纯色背景）">
+                    <input type="file" id="set-bgimage" accept="image/*" class="file-input">
+                    <button id="clear-bg" class="btn-small">清除背景</button>
+                </div>
+                <div class="setting-item">
+                    <label>背景模糊 <span id="blur-val">0</span>px</label>
+                    <input type="range" id="set-blur" min="0" max="15" step="0.5" value="0">
+                </div>
+                <div class="setting-item">
+                    <label>背景亮度 <span id="brightness-val">100</span>%</label>
+                    <input type="range" id="set-brightness" min="30" max="150" step="5" value="100">
+                </div>
+            </div>
+
+            <!-- 图片管理 -->
+            <div class="settings-section">
+                <div class="section-title">图片管理</div>
+                <div class="setting-item">
+                    <div class="image-manager-head">
+                        <span id="image-count" class="hint-text">共 0 张</span>
+                        <button id="clear-images" class="btn-small danger">清空全部</button>
+                    </div>
+                    <div id="image-gallery" class="image-gallery"></div>
+                </div>
+            </div>
+
+            <!-- 数据 -->
+            <div class="settings-section">
+                <div class="section-title">数据</div>
+                <button id="export-btn" class="btn-action btn-secondary">导出当前对话</button>
+                <button id="export-all" class="btn-action btn-secondary">导出全部数据（对话 + 设置 + 图片）</button>
+                <button id="import-all" class="btn-action btn-secondary">导入备份文件</button>
+                <input type="file" id="import-file" accept=".json,application/json" class="file-input">
+                <button id="clear-conv" class="btn-action btn-danger">清空当前对话</button>
+                <button id="clear-all" class="btn-action btn-danger">清空所有数据</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 对话设置（名称 + 独立系统提示词） -->
+    <div id="rename-overlay" class="settings-overlay"></div>
+    <div id="rename-panel" class="rename-panel" role="dialog" aria-label="对话设置">
+        <div class="rename-header">
+            <h3>对话设置</h3>
+        </div>
+        <div class="rename-body">
+            <label class="field-label">对话名称</label>
+            <input type="text" id="rename-input" placeholder="输入新名称..." maxlength="50" aria-label="对话名称">
+            <label class="field-label">本对话专属提示词 <span class="hint-text">(留空则使用全局)</span></label>
+            <textarea id="rename-systemprompt" rows="4" placeholder="只在这个对话里生效，会覆盖全局系统提示词"></textarea>
+            <label class="field-label">本对话 AI 自画像 <span class="hint-text">(生图时用；留空则只用本对话人设)</span></label>
+            <textarea id="rename-selfportrait" rows="3" placeholder="例如：long black hair, white hoodie, 20 years old"></textarea>
+            <label class="field-label">本对话 AI 头像 <span class="hint-text">(留空则用全局头像)</span></label>
+            <div class="conv-avatar-row">
+                <input type="text" id="rename-aiavatar" placeholder="图片链接，或点右侧上传">
+                <button id="rename-aiavatar-upload" class="btn-small" type="button">上传</button>
+                <button id="rename-aiavatar-clear" class="btn-small" type="button">清除</button>
+            </div>
+            <div class="conv-avatar-preview" id="rename-aiavatar-preview"></div>
+            <div class="rename-actions">
+                <button id="rename-cancel" class="btn-action btn-secondary">取消</button>
+                <button id="rename-confirm" class="btn-action btn-primary">保存</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-container" class="toast-container"></div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
+    <script src="js/app.js?v=20261217d"></script>
+</body>
+</html>
