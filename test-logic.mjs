@@ -82,7 +82,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         skillCatalogBlock, imageGenOn, DEFAULT_AVATAR_USER, PRESET_DEEPSEEK_GIRL, setConvSkillEnabled,
         localModeOf, setLocalMode, ensureLocalConvMode, dsPendingMsgs, dsTagMsg, dsSettleTurn, parseDsMeta, dsHasBackfill,
         dsPickSidFromTurn, syncDsBindFromNative, dsBindResetToSeed, isStandardOpenAI, openAiEndpoint, fetchOpenAiModelList,
-        estimateTokens, estimateChatTokens, fitOpenAiMessages, providerContextTokens, providerWarnTokens,
+        providerContextTokens, providerWarnTokens, parseUsage, noteOpenAiUsage, invalidateOaUsage,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -710,22 +710,32 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     const mf0 = T.buildMessages('U2');
     ok('公益接口 messages 保持原样（带 [用户] 标签）', mf0[mf0.length - 1].content === '[用户]：U2');
 
-    // 其它 OpenAI 接口：token 估算 / 上下文窗口 / 超窗裁剪
-    ok('token 估算：中文约 1 字 1 token', T.estimateTokens('你好世界') === 4);
-    ok('token 估算：英文约 4 字符 1 token', T.estimateTokens('hello world') === 3);
-    const estMsgs = [{ role: 'system', content: '系统设定' }, { role: 'user', content: '你好' }, { role: 'assistant', content: 'hello there' }];
-    ok('estimateChatTokens 计入消息结构开销', T.estimateChatTokens(estMsgs) > T.estimateTokens('系统设定你好hello there'));
-    T.setActive(cx.id);
-    ok('providerContextTokens 默认 128K', T.providerContextTokens(cx) === 128000);
-    xp.contextTokens = 1000000;
-    ok('providerContextTokens 按接口配置（1M）', T.providerContextTokens(cx) === 1000000 && T.providerWarnTokens(cx) === 700000);
-    T.setActive(cid);
-    const many = [{ role: 'system', content: 'sys' }];
-    for (let i = 0; i < 300; i++) many.push({ role: 'user', content: '你好'.repeat(20) }, { role: 'assistant', content: '回答'.repeat(20) });
-    const trimmed = T.fitOpenAiMessages(many, 1000);
-    ok('fitOpenAiMessages：超窗时保留 system 与最近消息', trimmed[0].role === 'system' && trimmed.length < many.length
-        && trimmed[trimmed.length - 1].content === many[many.length - 1].content && T.estimateChatTokens(trimmed) <= 1000);
-    xp.contextTokens = 128000;
+    // 其它 OpenAI 接口：只认接口返回的真实 usage（不本地估算）
+    {
+        const o = { usage: null };
+        T.parseUsage({ choices: [{ delta: {} }], usage: { prompt_tokens: 194, completion_tokens: 1, total_tokens: 195 } }, o);
+        ok('parseUsage 解析流式末块真实 usage', o.usage && o.usage.prompt === 194 && o.usage.completion === 1 && o.usage.total === 195);
+        const o2 = { usage: null };
+        T.parseUsage({ usage: { input_tokens: 20, output_tokens: 5 } }, o2);
+        ok('parseUsage 兼容 input/output_tokens 写法', o2.usage && o2.usage.prompt === 20 && o2.usage.completion === 5 && o2.usage.total === 25);
+        const o3 = { usage: null };
+        T.parseUsage({ choices: [] }, o3);
+        ok('parseUsage 无 usage 时保持为空（不编造估算值）', o3.usage === null);
+        T.setActive(cx.id);
+        T.noteOpenAiUsage({ text: 'hi', usage: { prompt: 100, completion: 20, total: 120, cached: 0 } }, xp, {});
+        ok('接口实测 usage 记到当前对话', cx.oaUsage && cx.oaUsage.total === 120 && cx.oaUsage.providerId === 'xkiro');
+        T.noteOpenAiUsage({ text: 'summary', usage: { prompt: 10, completion: 5, total: 15 } }, xp, { noBind: true });
+        ok('总结等 noBind 请求不会覆盖对话上下文实测值', cx.oaUsage.total === 120);
+        T.invalidateOaUsage(cx);
+        ok('编辑/删除/切换接口后清空实测 usage（避免展示过期数字）', !cx.oaUsage);
+        T.setActive(cid);
+        T.setActive(cx.id);
+        ok('providerContextTokens 默认 128K', T.providerContextTokens(cx) === 128000);
+        xp.contextTokens = 1000000;
+        ok('providerContextTokens 按接口配置（1M）', T.providerContextTokens(cx) === 1000000 && T.providerWarnTokens(cx) === 700000);
+        T.setActive(cid);
+        xp.contextTokens = 128000;
+    }
 }
 
 console.log('\n============ 结果 ============');

@@ -552,62 +552,6 @@
     function providerWarnTokens(conv) {
         return Math.round(providerContextTokens(conv) * providerWarnPercent(conv) / 100);
     }
-    /** 轻量 token 估算（前端无内置各模型 tokenizer，按常见经验估算）：
-     *  CJK 字符约 1 token/字，其它字符约 4 字符/token；每条消息再加少量角色/结构开销。
-     *  与多数前端（本地估算派）做法一致，用于仅知道「模型上下文窗口 = N tokens」时的占比统计。 */
-    function estimateTokens(text) {
-        const s = String(text == null ? '' : text);
-        if (!s) return 0;
-        let cjk = 0;
-        try {
-            const m = s.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g);
-            cjk = m ? m.length : 0;
-        } catch (e) { cjk = 0; }
-        const rest = Math.max(0, s.length - cjk);
-        return Math.ceil(cjk + rest / 4);
-    }
-    /** 估算一整组 OpenAI messages 的输入 tokens（含消息结构开销，图片按固定预算粗估）。 */
-    function estimateChatTokens(messages) {
-        let n = 2;
-        (messages || []).forEach(m => {
-            if (!m) return;
-            n += 4;
-            const c = m.content;
-            if (typeof c === 'string') n += estimateTokens(c);
-            else if (Array.isArray(c)) {
-                c.forEach(part => {
-                    if (!part) return;
-                    if (part.type === 'text') n += estimateTokens(part.text || '');
-                    else if (part.type === 'image_url') n += 256;
-                });
-            }
-            if (m.tool_calls) { try { n += estimateTokens(JSON.stringify(m.tool_calls)); } catch (e) { } }
-        });
-        return n;
-    }
-    /** 发送前的兜底裁剪：超过模型上下文窗口（预留输出空间）时，保留 system 和最近的消息。 */
-    function fitOpenAiMessages(messages, limitTokens) {
-        try {
-            if (!Array.isArray(messages) || !(limitTokens > 0)) return messages;
-            const reserve = Math.min(8192, Math.floor(limitTokens * 0.15));
-            const maxIn = Math.max(512, limitTokens - reserve);
-            if (estimateChatTokens(messages) <= maxIn) return messages;
-            const sys = messages.filter(m => m && m.role === 'system');
-            const rest = messages.filter(m => m && m.role !== 'system');
-            const out = [];
-            let used = estimateChatTokens(sys);
-            let i = rest.length - 1;
-            for (; i >= 0; i--) {
-                const one = rest[i];
-                const tk = estimateChatTokens([one]);
-                if (out.length && used + tk > maxIn) break;
-                out.unshift(one);
-                used += tk;
-            }
-            return sys.concat(out);
-        } catch (e) { return messages; }
-    }
-
     function currentImageProvider() {
         ensureProviders();
         return settings.imageProviders.find(x => x.id === settings.imageProviderId) || settings.imageProviders[0] || null;
@@ -1382,12 +1326,55 @@ Example structure:
             }
         } catch (e) { }
     }
-    // 统一返回 { text, toolCalls, meta }
+    /** 解析 OpenAI 兼容接口返回的真实 usage（流式末块 / 非流式响应顶层）。 */
+    function parseUsage(j, out) {
+        try {
+            if (!j || !out) return;
+            const u = j.usage || (j.data && j.data.usage);
+            if (!u || typeof u !== 'object') return;
+            const num = (v) => { const n = Number(v); return isFinite(n) && n >= 0 ? n : 0; };
+            const prompt = num(u.prompt_tokens !== undefined ? u.prompt_tokens : (u.input_tokens !== undefined ? u.input_tokens : 0));
+            const completion = num(u.completion_tokens !== undefined ? u.completion_tokens : (u.output_tokens !== undefined ? u.output_tokens : 0));
+            const total = num(u.total_tokens !== undefined ? u.total_tokens : (prompt + completion)) || (prompt + completion);
+            if (!(prompt || completion || total)) return;
+            let cached = 0;
+            try {
+                const d = u.prompt_tokens_details || u.input_tokens_details || {};
+                cached = num(d.cached_tokens !== undefined ? d.cached_tokens : d.cache_read_input_tokens);
+            } catch (e) { }
+            out.usage = { prompt, completion, total, cached };
+        } catch (e) { }
+    }
+    /** 把普通 OpenAI 兼容接口返回的真实 usage 记到当前对话（展示 & 自动压缩用；不计本地估算）。 */
+    function noteOpenAiUsage(out, p, opts) {
+        try {
+            if (!out || !out.usage || !p || p.type !== 'openai' || p.id === 'local') return;
+            if (opts && (opts.noBind || opts.summaryMode)) return;
+            if (!out.text && !(out.toolCalls && out.toolCalls.length)) return;
+            const cid = turnConvId || activeConvId;
+            const c = cid && conversations[cid];
+            if (!c) return;
+            const cpId = c.providerId || settings.chatProviderId;
+            if (String(cpId) !== String(p.id)) return;
+            const u = out.usage;
+            c.oaUsage = { providerId: p.id, prompt: u.prompt, completion: u.completion, total: u.total, cached: u.cached || 0, at: Date.now() };
+            try { saveAll(); } catch (e) { }
+            try { if (typeof updateContextUsage === 'function') updateContextUsage(); } catch (e) { }
+        } catch (e) { }
+    }
+    /** 消息被编辑/删除/重新生成或切换接口后，旧的实测 usage 不再对应当前上下文：清掉，等下一轮请求重新返回。 */
+    function invalidateOaUsage(conv) {
+        try {
+            const c = conv || currentConv();
+            if (c && c.oaUsage) { delete c.oaUsage; try { saveAll(); } catch (e) { } }
+        } catch (e) { }
+    }
+    // 统一返回 { text, toolCalls, meta, usage }
     async function callChat(opts) {
         const { promptText, messages, onDelta, signal, tools, onActivity } = opts;
         const tick = () => { try { if (typeof onActivity === 'function') onActivity(); } catch (e) { } };
         const p = currentProvider();
-        const out = { text: '', reasoning: '', toolCalls: [], meta: null };
+        const out = { text: '', reasoning: '', toolCalls: [], meta: null, usage: null };
         const emitReasoning = (r) => {
             if (!r) return;
             out.reasoning += r;
@@ -1403,10 +1390,11 @@ Example structure:
             // 走原生代理时由原生层带上目标 Key；直连才把 Key 放请求头
             if (p.apiKey && !proxyUrl) headers['Authorization'] = 'Bearer ' + p.apiKey;
             let sendMessages = messages;
-            if (stdOpenAi && Array.isArray(sendMessages)) {
-                sendMessages = fitOpenAiMessages(sendMessages, providerContextTokens(turnConvId ? conversations[turnConvId] : currentConv()));
-            }
             const body = { model: p.model || 'gpt-3.5-turbo', messages: sendMessages, stream: opts.stream !== false };
+            // 流式请求拿真实 usage：OpenAI 标准的 stream_options.include_usage（不支持的服务端会自动去掉重试）
+            if (stdOpenAi && body.stream !== false && !p.noUsageStream) {
+                body.stream_options = { include_usage: true };
+            }
             if (p.id === 'local') {
                 _turnMeta = null; _turnMetaConsumed = false;            // 本轮重新开始：任何失败/中止都不会沿用上一轮 meta
                 if (opts.freshSession) body.ds_fresh_session = true;   // 兼容旧字段：总结分块先换一条新官网会话再发
@@ -1457,19 +1445,30 @@ Example structure:
                 body.tool_choice = 'auto';
             }
             let resp;
+            const doFetch = () => fetch(url, {
+                method: 'POST', headers, signal,
+                body: proxyUrl
+                    ? JSON.stringify({ url: targetUrl, apiKey: p.apiKey || '', method: 'POST', payload: JSON.stringify(body) })
+                    : JSON.stringify(body),
+            });
             try {
-                resp = await fetch(url, {
-                    method: 'POST', headers, signal,
-                    body: proxyUrl
-                        ? JSON.stringify({ url: targetUrl, apiKey: p.apiKey || '', method: 'POST', payload: JSON.stringify(body) })
-                        : JSON.stringify(body),
-                });
+                resp = await doFetch();
             } catch (e) {
                 if (e && e.name === 'AbortError') throw e;
                 if (stdOpenAi && !proxyUrl) {
                     throw new Error('连接失败：该接口可能未开放浏览器跨域（CORS）访问。在 APK 里会通过本机原生代理请求（不受 CORS 限制），请改用 APK 或换支持跨域的接口');
                 }
                 throw e;
+            }
+            // 个别 OpenAI 兼容服务端不认 stream_options：探测到就去掉该字段重试一次（后续该接口不再带）
+            if (!resp.ok && stdOpenAi && body.stream_options) {
+                let peek = '';
+                try { peek = await resp.clone().text(); } catch (e) { peek = ''; }
+                if (/stream_options|include_usage/i.test(peek)) {
+                    try { delete body.stream_options; } catch (e) { }
+                    try { p.noUsageStream = true; } catch (e) { }
+                    resp = await doFetch();
+                }
             }
             if (!resp.ok) {
                 const t = await resp.text().catch(() => '');
@@ -1484,6 +1483,7 @@ Example structure:
             if (ct.includes('application/json')) {
                 const j = await resp.json();
                 parseDsMeta(j, out);
+                parseUsage(j, out);
                 const c0 = (j.choices && j.choices[0]) || {};
                 const msg = c0.message || {};
                 const rtxt = (msg && (msg.reasoning_content || msg.reasoning)) || '';
@@ -1500,6 +1500,7 @@ Example structure:
                     });
                 }
                 doneLocal();
+                noteOpenAiUsage(out, p, opts);
                 return out;
             }
             const reader = resp.body.getReader();
@@ -1522,6 +1523,7 @@ Example structure:
                     try {
                         const j = JSON.parse(data);
                         parseDsMeta(j, out);
+                        parseUsage(j, out);
                         const c0 = (j.choices && j.choices[0]) || {};
                         const d = c0.delta || {};
                         const rc = (typeof d.reasoning_content === 'string' && d.reasoning_content)
@@ -1546,6 +1548,7 @@ Example structure:
                         try {
                             const j = JSON.parse(data);
                             parseDsMeta(j, out);
+                            parseUsage(j, out);
                             const c0 = (j.choices && j.choices[0]) || {};
                             const d = c0.delta || {};
                             const rc = (typeof d.reasoning_content === 'string' && d.reasoning_content)
@@ -1564,6 +1567,7 @@ Example structure:
                 }
             });
             doneLocal();
+            noteOpenAiUsage(out, p, opts);
             return out;
         }
 
@@ -3033,6 +3037,7 @@ Example structure:
         addDsEditNote(currentConv(), '重新生成了上一条回复');
         // 移除这条AI消息
         msgs.splice(idx, 1);
+        invalidateOaUsage(currentConv());
 
         // 重建UI
         rebuildMessagesUI();
@@ -3409,27 +3414,27 @@ Example structure:
         let prompt = buildPrompt(userMsg, undefined, opts);
         const cap = providerMaxChars();
         const warnAt = providerWarnChars();
+        const _stdOAConv = turnConvId ? conversations[turnConvId] : currentConv();
         const _stdOA = isStandardOpenAI(currentProvider());
-        const _oaLimit = _stdOA ? providerContextTokens(turnConvId ? conversations[turnConvId] : currentConv()) : 0;
-        const _oaWarn = _stdOA ? providerWarnTokens(turnConvId ? conversations[turnConvId] : currentConv()) : 0;
-        let _oaTokens = _stdOA ? estimateChatTokens(buildMessages(userMsg, undefined, opts)) : 0;
+        const _oaWarn = _stdOA ? providerWarnTokens(_stdOAConv) : 0;
+        const _oaUsed = (_stdOA && _stdOAConv && _stdOAConv.oaUsage && _stdOAConv.oaUsage.providerId === currentProvider().id)
+            ? Number(_stdOAConv.oaUsage.total) || 0 : 0;
         // 增量模式：历史在官网会话里，不走本地按字符数的自动压缩（改走官网用量 70% 阈值自动总结并换新会话）
         _turnMeta = null; _turnMetaConsumed = false;
         const _bindOn = localIncrementalOn(currentConv());
-        const _overWarn = _stdOA ? (_oaTokens > Math.min(_oaWarn, _oaLimit)) : (prompt.length > Math.min(warnAt, cap));
-        const _overWarnOnly = _stdOA ? (_oaTokens > _oaWarn) : (prompt.length > warnAt);
+        const _overWarn = _stdOA ? (_oaUsed > 0 && _oaUsed >= _oaWarn) : (prompt.length > Math.min(warnAt, cap));
+        const _overWarnOnly = _stdOA ? (_oaUsed > 0 && _oaUsed >= _oaWarn) : (prompt.length > warnAt);
         if (settings.autoCompact && !_bindOn && _overWarn) {
             renderSystemMessage(_stdOA
-                ? `\u26a0\ufe0f 上下文约 ${_oaTokens.toLocaleString()} tokens，正在自动压缩旧消息...`
+                ? `\u26a0\ufe0f 上下文已达 ${_oaUsed.toLocaleString()} tokens（接口实测），正在自动压缩旧消息...`
                 : `\u26a0\ufe0f 上下文已达 ${prompt.length} 字符，正在自动压缩旧消息...`);
             const ok = await compactConversation({ manual: false, silent: false });
             if (ok) {
                 prompt = buildPrompt(userMsg, undefined, opts);
-                if (_stdOA) _oaTokens = estimateChatTokens(buildMessages(userMsg, undefined, opts));
             }
         } else if (!_bindOn && _overWarnOnly) {
             renderSystemMessage(_stdOA
-                ? `\u2139\ufe0f 上下文较长（约 ${_oaTokens.toLocaleString()} tokens），可点顶栏压缩按钮整理记忆`
+                ? `\u2139\ufe0f 上下文较长（接口实测 ${_oaUsed.toLocaleString()} tokens），可点顶栏压缩按钮整理记忆`
                 : `\u2139\ufe0f 上下文较长（${prompt.length} 字符），可点顶栏压缩按钮整理记忆`);
         }
         prompt = fitPrompt(prompt);
@@ -4535,8 +4540,9 @@ Example structure:
         // 增量模式不做字符压缩（历史由官网会话承载，按官网 token 70% 自动总结）。
         try {
             const _wStdOA = isStandardOpenAI(currentProvider());
+            const _wUsed = (_wStdOA && conv.oaUsage && conv.oaUsage.providerId === currentProvider().id) ? (Number(conv.oaUsage.total) || 0) : 0;
             const _wNeedCompact = _wStdOA
-                ? (settings.autoCompact !== false && estimateChatTokens(buildMessages(last.content)) > providerWarnTokens(conv))
+                ? (settings.autoCompact !== false && _wUsed > 0 && _wUsed >= providerWarnTokens(conv))
                 : (IS_APP && isLocalConv(conv) && localModeOf(conv) === DS_FULL && settings.autoCompact !== false
                     && (() => { const p0 = buildPrompt(last.content, undefined, undefined); const wAt = providerWarnChars(), cap = providerMaxChars(); return p0.length > Math.min(wAt, cap); })());
             if (_wNeedCompact) {
@@ -4768,6 +4774,7 @@ Example structure:
 
         // 删除该消息之后的所有消息
         msgs.splice(idx + 1);
+        invalidateOaUsage(currentConv());
 
         closeEditDialog();
 
@@ -4912,6 +4919,7 @@ Example structure:
                 const idx = msgs.indexOf(msg);
                 if (idx >= 0) {
                     msgs.splice(idx, 1);
+                    invalidateOaUsage(currentConv());
                     {
                         const delText = msgText(contextMenuTarget || msg || {});
                         const snip = delText.length > 120 ? delText.slice(0, 120) + '…' : delText;
@@ -5118,6 +5126,7 @@ ${chunkBlock}
             conv.summary = summary;
             conv.compressedCount = (conv.compressedCount || 0) + toCompress.length;
             conv.messages = keep;
+            try { delete conv.oaUsage; } catch (e) { }
             conv.updatedAt = Date.now();
             // 绑定对话：总结后直接换绑一条新的官网会话（新会话种子=系统设定＋这份摘要＋保留的最近对话）
             const _resetLocalAfter = !!(IS_APP && isLocal && dsBindOf(conv));
@@ -5857,6 +5866,7 @@ ${chunkBlock}
             conv.messages = [];
             conv.summary = '';
             conv.compressedCount = 0;
+            try { delete conv.oaUsage; } catch (e) { }
             try { delete conv.dsNotes; } catch (e) { }
             if (oldBind) {
                 // 清空 = 没有长历史了：保留模式，直接换一条新的官网会话（待建立，下一条消息只带系统设定）
@@ -6182,24 +6192,30 @@ ${chunkBlock}
             }
             return;
         }
-        // 普通 OpenAI 兼容接口：按模型上下文窗口（tokens）展示估算用量
+        // 普通 OpenAI 兼容接口：只展示接口返回的真实 usage（不再本地估算）
         if (isStandardOpenAI(p)) {
-            const msgs = buildMessages('');
-            const usedTk = estimateChatTokens(msgs);
             const limitTk = providerContextTokens(convNow);
             const warnPct = providerWarnPercent();
-            const pct = Math.min(100, Math.round(usedTk / limitTk * 100));
-            el.textContent = `上下文（tokens 估算）：约 ${usedTk.toLocaleString()} / ${limitTk.toLocaleString()} tokens（${pct}%，提醒阈值 ${warnPct}%）`;
-            el.className = (pct >= warnPct) ? 'context-usage warning' : 'context-usage';
+            const u = (convNow && convNow.oaUsage && convNow.oaUsage.providerId === p.id) ? convNow.oaUsage : null;
+            const usedTk = u ? (Number(u.total) || 0) : 0;
+            const pct = usedTk > 0 ? Math.min(100, Math.round(usedTk / limitTk * 100)) : 0;
+            if (u && usedTk > 0) {
+                el.textContent = `上下文（接口实测）：${usedTk.toLocaleString()} / ${limitTk.toLocaleString()} tokens（${pct}%，提醒阈值 ${warnPct}%）· 上次输入 ${u.prompt.toLocaleString()} / 输出 ${u.completion.toLocaleString()}`;
+            } else {
+                el.textContent = `上下文（接口实测）：暂无 usage 数据（发送一轮后由接口返回） / 窗口 ${limitTk.toLocaleString()} tokens`;
+            }
+            el.className = (usedTk > 0 && pct >= warnPct) ? 'context-usage warning' : 'context-usage';
             const bm = document.getElementById('ctx-meter-fill');
             if (bm) {
                 const box = bm.closest('.ctx-meter');
                 const pctEl = document.getElementById('ctx-meter-pct');
                 const footEl = document.getElementById('ctx-meter-text');
-                bm.style.width = Math.max(1.5, pct) + '%';
+                bm.style.width = (usedTk > 0 ? Math.max(1.5, pct) : 0) + '%';
                 if (pctEl) pctEl.textContent = pct + '%';
-                if (footEl) footEl.textContent = `约 ${usedTk.toLocaleString()} / ${limitTk.toLocaleString()} tokens · 本地估算 · 模型上下文窗口 · 提醒阈值 ${warnPct}%`;
-                if (box) { box.classList.toggle('danger', pct >= 90); box.classList.toggle('warn', pct >= warnPct && pct < 90); }
+                if (footEl) footEl.textContent = (u && usedTk > 0)
+                    ? `上次请求实测 ${u.total.toLocaleString()} tokens（输入 ${u.prompt.toLocaleString()} + 输出 ${u.completion.toLocaleString()}）· 窗口 ${limitTk.toLocaleString()} · 提醒阈值 ${warnPct}%`
+                    : `等待接口返回 usage · 窗口 ${limitTk.toLocaleString()} tokens · 提醒阈值 ${warnPct}%`;
+                if (box) { box.classList.toggle('danger', usedTk > 0 && pct >= 90); box.classList.toggle('warn', usedTk > 0 && pct >= warnPct && pct < 90); }
             }
             return;
         }
@@ -6266,6 +6282,7 @@ ${chunkBlock}
         const conv = currentConv();
         if (conv && providerIdOf(conv) === id) { refreshCtxInputs(); return; }
         if (conv) {
+            try { if (conv.oaUsage) delete conv.oaUsage; } catch (e) { }
             conv.providerId = id;
             if (id === 'local') ensureLocalConvMode(conv);
         } else settings.chatProviderId = id;
@@ -6740,7 +6757,7 @@ ${chunkBlock}
                 hint.style.display = '';
                 const _isFullLocal = (IS_APP && isLocalConv(convNow) && localModeOf(convNow) === DS_FULL);
                 hint.innerHTML = stdOA
-                    ? '当前为普通 OpenAI 兼容接口：上下文上限按模型上下文窗口（tokens）填写，用量为本地估算（中文约 1 字 1 token、英文约 4 字符 1 token）；切换接口时各接口的限额独立保存、互不影响。'
+                    ? '当前为普通 OpenAI 兼容接口：上限按模型上下文窗口（tokens）填写，用量取接口返回的真实 usage（输入+输出 tokens）；切换接口时各接口的限额独立保存、互不影响。'
                     : ('聊天接口与限额跟随当前对话；' + (_isFullLocal
                         ? '当前本机会话为「全量模式」（控制面板「无状态模式」开）：每轮在空白官网会话里发送系统设定＋摘要＋全部历史，不依赖服务端记忆。'
                         : '本机接口的全量 / 增量模式在控制面板「无状态模式」里切换（开=全量，关=增量）。'));
