@@ -38,7 +38,7 @@
         } catch (e) { }
     })();
     </script>
-    <link rel="stylesheet" href="css/style.css?v=20261217g">
+    <link rel="stylesheet" href="css/style.css?v=20261217h">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
@@ -605,7 +605,11 @@
                 <div class="section-title">背景</div>
                 <div class="setting-item">
                     <label>背景图片 URL</label>
-                    <input type="text" id="set-bgurl" placeholder="图片 URL（留空则用纯色背景）">
+                    <input type="text" id="set-bgurl" placeholder="图片 URL，或点击下方选择本地图片">
+                    <div id="bg-local-box" class="bg-local-box" hidden>
+                        <img id="bg-thumb" class="bg-thumb" alt="本地背景预览">
+                        <span id="bg-local-hint" class="hint-text"></span>
+                    </div>
                     <input type="file" id="set-bgimage" accept="image/*" class="file-input">
                     <button id="clear-bg" class="btn-small">清除背景</button>
                 </div>
@@ -675,6 +679,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261217g"></script>
+    <script src="js/app.js?v=20261217h"></script>
 </body>
 </html>

@@ -19,8 +19,8 @@ android {
         applicationId "com.hiweny.aichat"
         minSdk 24
         targetSdk 34
-        versionCode 48
-        versionName "1.0.48"
+        versionCode 49
+        versionName "1.0.49"
         vectorDrawables.useSupportLibrary = false
     }
 

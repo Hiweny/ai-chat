@@ -73,6 +73,7 @@
         systemPrompt: DEFAULT_SYSTEM_PROMPT,
         bubbleStyle: 'modern',
         backgroundImage: '',
+        backgroundLocal: false,     // 是否使用本地图片背景（图片本体存 IndexedDB，不塞进 localStorage / 输入框）
         backgroundBlur: 0,
         backgroundBrightness: 100,
         // 多供应商
@@ -260,11 +261,12 @@
     function convDb() {
         if (_convDb) return Promise.resolve(_convDb);
         return new Promise((resolve, reject) => {
-            const req = indexedDB.open(CONV_DB, 1);
+            const req = indexedDB.open(CONV_DB, 2);
             req.onupgradeneeded = () => {
                 const db = req.result;
                 if (!db.objectStoreNames.contains(CONV_STORE)) db.createObjectStore(CONV_STORE, { keyPath: 'id' });
                 if (!db.objectStoreNames.contains(IMG_STORE)) db.createObjectStore(IMG_STORE, { keyPath: 'id' });
+                if (!db.objectStoreNames.contains('backgrounds')) db.createObjectStore('backgrounds', { keyPath: 'id' });
             };
             req.onsuccess = () => { _convDb = req.result; resolve(_convDb); };
             req.onerror = () => reject(req.error);
@@ -631,6 +633,44 @@
     const imgDel = (id) => idbDo('readwrite', st => st.delete(id));
     const imgAll = () => idbDo('readonly', st => st.getAll());
     const imgClearAll = () => idbDo('readwrite', st => st.clear());
+
+    // ---------- 本地背景图（单独存 IndexedDB，避免 dataURL 撑爆 localStorage / 塞进输入框） ----------
+    const BG_STORE = 'backgrounds';
+    const BG_ID = 'custom';
+    let _bgLocalUrl = '';
+    function bgDo(mode, fn) {
+        return imgDb().then(db => new Promise((resolve, reject) => {
+            const tx = db.transaction(BG_STORE, mode);
+            const r = fn(tx.objectStore(BG_STORE));
+            tx.oncomplete = () => resolve(r && ('result' in r) ? r.result : undefined);
+            tx.onerror = () => reject(tx.error);
+        }));
+    }
+    const bgGet = () => bgDo('readonly', st => st.get(BG_ID));
+    const bgPut = (rec) => bgDo('readwrite', st => st.put(rec));
+    const bgDel = () => bgDo('readwrite', st => st.delete(BG_ID));
+
+    /** 启动时恢复本地背景；顺便把旧版存成 dataURL 的 settings.backgroundImage 迁到 IndexedDB。 */
+    async function initBackgroundFromPrefs() {
+        try {
+            if (settings.backgroundImage && /^data:/i.test(String(settings.backgroundImage))) {
+                // 旧版本把本地图片的 dataURL 直接存进了 settings（塞进输入框、撑爆 localStorage 导致删不掉/换不了）
+                const data = String(settings.backgroundImage);
+                settings.backgroundImage = '';
+                settings.backgroundLocal = true;
+                try { await bgPut({ id: BG_ID, data, updatedAt: Date.now() }); } catch (e) { }
+                _bgLocalUrl = data;
+                try { saveAll(); } catch (e) { }
+            } else if (settings.backgroundLocal) {
+                try {
+                    const rec = await bgGet();
+                    if (rec && rec.data) _bgLocalUrl = rec.data;
+                    else { settings.backgroundLocal = false; _bgLocalUrl = ''; }
+                } catch (e) { _bgLocalUrl = ''; }
+            }
+        } catch (e) { }
+        try { applyBackground(); } catch (e) { }
+    }
 
     // ========== 时间与协议块 ==========
     const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -6943,9 +6983,10 @@ ${chunkBlock}
         if ($('#set-thinking')) $('#set-thinking').checked = settings.showThinking !== false;
         $('#set-useravatar').value = userProfile.avatar;
         $('#set-aiavatar').value = aiProfile.avatar;
-        $('#set-bgurl').value = settings.backgroundImage;
+        $('#set-bgurl').value = settings.backgroundImage || '';
         $('#set-blur').value = settings.backgroundBlur;
         $('#set-brightness').value = settings.backgroundBrightness;
+        updateBackgroundUI();
         refreshCtxInputs();
         updateLocalModeSettingUI();
         $('#set-rounds').value = settings.recentRounds;
@@ -7016,6 +7057,7 @@ ${chunkBlock}
         settings.showTimestamp = $('#set-timestamp').checked;
         if ($('#set-thinking')) settings.showThinking = $('#set-thinking').checked;
         settings.backgroundImage = $('#set-bgurl').value.trim();
+        if (settings.backgroundImage && settings.backgroundLocal) settings.backgroundLocal = false;
         settings.backgroundBlur = parseFloat($('#set-blur').value) || 0;
         settings.backgroundBrightness = Math.min(150, Math.max(30, parseInt($('#set-brightness').value, 10) || 100));
         { const _ig = $('#set-imagegen'); if (_ig && !_ig.disabled) settings.imageGenEnabled = !!_ig.checked; }
@@ -7365,8 +7407,9 @@ ${chunkBlock}
         const bgLayer = $('#bg-layer');
         const bgMask = $('#bg-mask');
 
-        if (settings.backgroundImage) {
-            bgLayer.style.backgroundImage = `url("${settings.backgroundImage}")`;
+        const bgSrc = settings.backgroundImage ? settings.backgroundImage : (_bgLocalUrl || '');
+        if (bgSrc) {
+            bgLayer.style.backgroundImage = `url("${bgSrc}")`;
             const bright = Math.min(150, Math.max(30, settings.backgroundBrightness || 100));
             bgLayer.style.filter = `blur(${settings.backgroundBlur}px) brightness(${bright}%)`;
             bgLayer.style.webkitFilter = `blur(${settings.backgroundBlur}px) brightness(${bright}%)`;
@@ -7378,10 +7421,32 @@ ${chunkBlock}
 
         const isDark = isDarkNow();
         // 固定一层很淡的底色保证文字可读，不再用它控制"透明度"
-        bgMask.style.background = settings.backgroundImage
+        bgMask.style.background = bgSrc
             ? `rgba(${isDark ? '20,20,24' : '250,249,246'},${isDark ? 0.18 : 0.10})`
             : `rgba(${isDark ? '26,26,30' : '248,247,244'},1)`;
 
+    }
+
+    /** 同步设置面板里的背景预览/状态（本地图片不再写进 URL 输入框） */
+    function updateBackgroundUI() {
+        try {
+            const urlInp = $('#set-bgurl');
+            const box = $('#bg-local-box');
+            const thumb = $('#bg-thumb');
+            const hint = $('#bg-local-hint');
+            const clearBtn = $('#clear-bg');
+            const hasLocal = !!(settings.backgroundLocal && _bgLocalUrl);
+            if (urlInp && hasLocal) urlInp.value = '';
+            if (box) box.hidden = !hasLocal;
+            if (box && hasLocal) {
+                if (thumb) thumb.src = _bgLocalUrl;
+                if (hint) hint.textContent = '已使用本地图片背景';
+            } else {
+                if (thumb) thumb.removeAttribute('src');
+                if (hint) hint.textContent = '';
+            }
+            if (clearBtn) clearBtn.textContent = (settings.backgroundImage || hasLocal) ? '清除背景' : '清除背景';
+        } catch (e) { }
     }
 
     function toggleFullscreen() {
@@ -8006,28 +8071,55 @@ ${chunkBlock}
             applyBackground();
         });
         $('#set-bgurl').addEventListener('input', (e) => {
-            settings.backgroundImage = e.target.value.trim();
-            applyBackground();
-        });
-        $('#set-bgimage').addEventListener('change', (e) => {
-            const file = e.target.files[0];
-            if (file) {
-                if (file.size > 2 * 1024 * 1024) { showToast('图片较大(>2MB)，建议使用URL', 'warning'); return; }
-                const reader = new FileReader();
-                reader.onload = (ev) => {
-                    settings.backgroundImage = ev.target.result;
-                    $('#set-bgurl').value = settings.backgroundImage;
-                    applyBackground();
-                };
-                reader.readAsDataURL(file);
+            const v = e.target.value.trim();
+            settings.backgroundImage = v;
+            // 输入 URL 就切回 URL 背景（本地背景图仍留在 IndexedDB，之后重新上传可覆盖）
+            if (v) {
+                settings.backgroundLocal = false;
+                applyBackground();
+                updateBackgroundUI();
+                saveAll();
+            } else if (!settings.backgroundLocal) {
+                applyBackground();
+                updateBackgroundUI();
             }
         });
-        $('#clear-bg').addEventListener('click', () => {
+        $('#set-bgimage').addEventListener('change', async (e) => {
+            const file = e.target.files && e.target.files[0];
+            if (!file) return;
+            try {
+                // 压缩后再存（背景大分辨率没必要原图；避免 IndexedDB/内存压力过大）
+                const dataUrl = await compressImageFile(file, 1920, 0.85);
+                _bgLocalUrl = dataUrl;
+                settings.backgroundImage = '';
+                settings.backgroundLocal = true;
+                const urlInp = $('#set-bgurl');
+                if (urlInp) urlInp.value = '';
+                try { await bgPut({ id: BG_ID, data: dataUrl, updatedAt: Date.now() }); }
+                catch (err) { showToast('背景保存失败：' + (err && err.message ? err.message : '存储不可用'), 'error', 2800); }
+                applyBackground();
+                updateBackgroundUI();
+                saveAll();
+                showToast('本地背景已更新', 'success', 1600);
+            } catch (err) {
+                showToast('图片读取失败：' + (err && err.message ? err.message : '未知错误'), 'error', 2600);
+            } finally {
+                try { e.target.value = ''; } catch (err) { }
+            }
+        });
+        $('#clear-bg').addEventListener('click', async () => {
             settings.backgroundImage = '';
-            $('#set-bgurl').value = '';
-            $('#set-bgimage').value = '';
+            settings.backgroundLocal = false;
+            _bgLocalUrl = '';
+            const urlInp = $('#set-bgurl');
+            if (urlInp) urlInp.value = '';
+            const fileInp = $('#set-bgimage');
+            if (fileInp) fileInp.value = '';
+            try { await bgDel(); } catch (e) { }
             applyBackground();
+            updateBackgroundUI();
             saveAll();
+            showToast('背景已清除', 'success', 1500);
         });
 
         // 头像上传
@@ -8255,6 +8347,7 @@ ${chunkBlock}
         });
 
         await loadAll();
+        await initBackgroundFromPrefs();
 
         // 一次性默认值迁移（v3）：只对齐模糊/亮度，不再注入任何默认壁纸
         if (!settings._defaultsV3) {

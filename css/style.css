@@ -1695,6 +1695,25 @@ html[data-glass="plain"] #sidebar { background-image: none; }
     margin-top: 4px;
 }
 
+.bg-local-box {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+    padding: 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color);
+    background: var(--bg-tertiary);
+}
+.bg-local-box[hidden] { display: none !important; }
+.bg-thumb {
+    width: 72px;
+    height: 44px;
+    object-fit: cover;
+    border-radius: var(--radius-xs);
+    flex: none;
+    background: var(--bg-secondary);
+}
 .setting-item input[type="file"].file-input {
     margin-top: 6px;
     font-size: 13px;
