@@ -798,6 +798,10 @@ public class ApiService extends Service {
             res.sendJson(OpenAiAdapter.modelsList().toString());
             return;
         }
+        if ("/api/openai-proxy".equals(p)) {
+            OpenAiProxy.handle(req, res);
+            return;
+        }
         if (p.startsWith("/app/") || "/app".equals(p) || "/app/index.html".equals(p)) {
             serveApp(p, res);
             return;

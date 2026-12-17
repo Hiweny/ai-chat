@@ -81,7 +81,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         buildSkillInjection, parseSkillImport, getPrompt, PROMPT_DEFAULTS,
         skillCatalogBlock, imageGenOn, DEFAULT_AVATAR_USER, PRESET_DEEPSEEK_GIRL, setConvSkillEnabled,
         localModeOf, setLocalMode, ensureLocalConvMode, dsPendingMsgs, dsTagMsg, dsSettleTurn, parseDsMeta, dsHasBackfill,
-        dsPickSidFromTurn, syncDsBindFromNative, dsBindResetToSeed,
+        dsPickSidFromTurn, syncDsBindFromNative, dsBindResetToSeed, isStandardOpenAI, openAiEndpoint, fetchOpenAiModelList,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -686,6 +686,30 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     // 新会话默认 40000 单次上限（设置默认）
     ok('本机单次发送上限默认值迁移字段存在（独立默认设置不影响）', T.freshSettings().localModeDefault === 'incremental');
 }
+// ========== 普通 OpenAI 兼容接口：标准 messages 格式（不带 [用户]/[AI] 标签） ==========
+{
+    const xp = { id: 'xkiro', name: 'xkiro', type: 'openai', baseUrl: 'https://api.xkiro.com/v1/', apiKey: 'k', model: 'qwen/qwen3.8-max:free', maxChars: 128000, warnPercent: 70 };
+    T.settings.providers.push(xp);
+    const cx = { id: 'cx', title: 'x', summary: '', systemPrompt: '', providerId: 'xkiro', mode: 'waifu', messages: [
+        { role: 'user', content: '你好', timestamp: 1795600000000 },
+        { role: 'assistant', content: '嗨呀', timestamp: 1795600060000 },
+    ], createdAt: 1, updatedAt: 1 };
+    T.conversations[cx.id] = cx;
+    T.setActive(cx.id);
+    const mx = T.buildMessages('在干嘛');
+    ok('标准 OpenAI 接口：isStandardOpenAI 判定正确（非本机/非公益）', T.isStandardOpenAI(xp) === true);
+    ok('标准 OpenAI 接口：user 历史不带 [用户] 标签', mx[1].role === 'user' && mx[1].content === '你好');
+    ok('标准 OpenAI 接口：assistant 历史不带 [AI] 标签（避免模型模仿标签格式）', mx[2].role === 'assistant' && mx[2].content === '嗨呀');
+    ok('标准 OpenAI 接口：本轮 user 不带 [用户] 标签', mx[mx.length - 1].role === 'user' && mx[mx.length - 1].content === '在干嘛');
+    ok('标准 OpenAI 接口：system 仍保留人设与 waifu 协议', mx[0].role === 'system' && mx[0].content.includes('|||'));
+    ok('openAiEndpoint 规整 baseUrl / 去重 chat/completions', T.openAiEndpoint('https://api.xkiro.com/v1/', '/models') === 'https://api.xkiro.com/v1/models'
+        && T.openAiEndpoint('https://x.com/v1/chat/completions', '/chat/completions') === 'https://x.com/v1/chat/completions');
+    // 切回公益接口：格式保持原样（带标签），确认没被改坏
+    const cf0 = T.conversations[cid]; cf0.providerId = 'free'; T.setActive(cid);
+    const mf0 = T.buildMessages('U2');
+    ok('公益接口 messages 保持原样（带 [用户] 标签）', mf0[mf0.length - 1].content === '[用户]：U2');
+}
+
 console.log('\n============ 结果 ============');
 for (const [st, n, e] of R) console.log(`${st}  ${n}${e ? '  (' + e + ')' : ''}`);
 const fails = R.filter(r => r[0] === 'FAIL').length;

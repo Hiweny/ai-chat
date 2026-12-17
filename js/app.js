@@ -1147,6 +1147,30 @@ Example structure:
         return parts.join('\n\n');
     }
 
+    /** 是否「普通 OpenAI 兼容接口」：除本机网页 API（local）之外、type=openai 的接口。
+     *  这类接口按 OpenAI 标准用 role 区分说话人，历史里不能再塞「[用户]：/ [AI]：」标签，
+     *  否则模型会模仿标签格式输出（waifu 模式尤其明显：AI：xxx AI：xxx）。
+     *  本机网页 API 与公益接口（free / prompt 协议）保持原有带标签格式不变。 */
+    function isStandardOpenAI(p) {
+        try {
+            const pp = p || currentProvider();
+            return !!(pp && pp.type === 'openai' && pp.id !== 'local');
+        } catch (e) { return false; }
+    }
+    function openAiEndpoint(baseUrl, suffix) {
+        let b = String(baseUrl || '').trim().replace(/\/+$/, '');
+        b = b.replace(/\/chat\/completions$/i, '');
+        return b + suffix;
+    }
+    /** APK 内置本机服务的原生代理地址（用于绕过第三方接口的浏览器 CORS 限制）。 */
+    function nativeOpenAiProxy() {
+        try {
+            if (!IS_APP || !window.AIChatNative || !window.AIChatNative.apiConfig) return '';
+            const cfg = JSON.parse(window.AIChatNative.apiConfig() || '{}');
+            return cfg.host ? (String(cfg.host).replace(/\/+$/, '') + '/api/openai-proxy') : '';
+        } catch (e) { return ''; }
+    }
+
     // OpenAI 兼容接口用 messages 结构
     function buildMessages(userMsg, extra, opts) {
         const hist = historyMsgs(userMsg);
@@ -1154,12 +1178,15 @@ Example structure:
         const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
         const sys = headBlocks({ ...(opts || {}), gapMs });
         const arr = [{ role: 'system', content: sys }];
+        const std = isStandardOpenAI();
         for (const m of hist) {
             const isUser = m.role === 'user';
-            arr.push({ role: isUser ? 'user' : 'assistant', content: (isUser ? '[用户]：' : '[AI]：') + msgText(m) });
+            // 标准 OpenAI：纯 role 对话（assistant/user 都是干净正文）；本机/公益：保留带说话人标签的记录格式
+            const content = std ? msgText(m) : ((isUser ? '[用户]：' : '[AI]：') + msgText(m));
+            arr.push({ role: isUser ? 'user' : 'assistant', content });
         }
         if (userMsg) {
-            const txt = '[用户]：' + (extra ? userMsg + '\n\n' + extra : userMsg);
+            const txt = std ? (extra ? userMsg + '\n\n' + extra : userMsg) : ('[用户]：' + (extra ? userMsg + '\n\n' + extra : userMsg));
             const imgs = (opts && opts.directImages) || null;
             if (imgs && imgs.length) {
                 const content = [{ type: 'text', text: txt }];
@@ -1264,9 +1291,13 @@ Example structure:
         };
 
         if (p.type === 'openai') {
-            const url = p.baseUrl.replace(/\/+$/, '') + '/chat/completions';
+            const targetUrl = openAiEndpoint(p.baseUrl, '/chat/completions');
+            const stdOpenAi = isStandardOpenAI(p);
+            const proxyUrl = stdOpenAi ? nativeOpenAiProxy() : '';
+            const url = proxyUrl || targetUrl;
             const headers = { 'Content-Type': 'application/json' };
-            if (p.apiKey) headers['Authorization'] = 'Bearer ' + p.apiKey;
+            // 走原生代理时由原生层带上目标 Key；直连才把 Key 放请求头
+            if (p.apiKey && !proxyUrl) headers['Authorization'] = 'Bearer ' + p.apiKey;
             let sendMessages = messages;
             const body = { model: p.model || 'gpt-3.5-turbo', messages: sendMessages, stream: opts.stream !== false };
             if (p.id === 'local') {
@@ -1318,10 +1349,21 @@ Example structure:
                 body.tools = tools;
                 body.tool_choice = 'auto';
             }
-            const resp = await fetch(url, {
-                method: 'POST', headers, signal,
-                body: JSON.stringify(body),
-            });
+            let resp;
+            try {
+                resp = await fetch(url, {
+                    method: 'POST', headers, signal,
+                    body: proxyUrl
+                        ? JSON.stringify({ url: targetUrl, apiKey: p.apiKey || '', method: 'POST', payload: JSON.stringify(body) })
+                        : JSON.stringify(body),
+                });
+            } catch (e) {
+                if (e && e.name === 'AbortError') throw e;
+                if (stdOpenAi && !proxyUrl) {
+                    throw new Error('连接失败：该接口可能未开放浏览器跨域（CORS）访问。在 APK 里会通过本机原生代理请求（不受 CORS 限制），请改用 APK 或换支持跨域的接口');
+                }
+                throw e;
+            }
             if (!resp.ok) {
                 const t = await resp.text().catch(() => '');
                 const err = new Error(`HTTP ${resp.status} ${t.slice(0, 160)}`);
@@ -6159,6 +6201,51 @@ ${chunkBlock}
         });
     }
 
+    /** 拉取 OpenAI 兼容接口的模型列表（/models）。APK 走本机原生代理避开 CORS，网页端直连。 */
+    async function fetchOpenAiModelList(baseUrl, apiKey) {
+        const url = openAiEndpoint(baseUrl, '/models');
+        const proxyUrl = nativeOpenAiProxy();
+        let resp;
+        if (proxyUrl) {
+            resp = await fetch(proxyUrl, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url, apiKey: apiKey || '', method: 'GET' }),
+            });
+        } else {
+            const h = {};
+            if (apiKey) h['Authorization'] = 'Bearer ' + apiKey;
+            resp = await fetch(url, { method: 'GET', headers: h });
+        }
+        if (!resp.ok) {
+            const t = await resp.text().catch(() => '');
+            throw new Error('HTTP ' + resp.status + (t ? '：' + t.slice(0, 140) : ''));
+        }
+        const j = await resp.json();
+        const arr = Array.isArray(j) ? j : (Array.isArray(j && j.data) ? j.data : (Array.isArray(j && j.models) ? j.models : []));
+        return arr.map(x => (typeof x === 'string' ? x : (x && (x.id || x.name)) || '')).filter(Boolean);
+    }
+
+    function renderFetchedModels(ids) {
+        const box = $('#pe-models');
+        if (!box) return;
+        box.innerHTML = '';
+        if (!ids || !ids.length) { box.hidden = true; return; }
+        box.hidden = false;
+        ids.slice(0, 300).forEach(mid => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pe-model-chip';
+            btn.textContent = mid;
+            btn.addEventListener('click', () => {
+                const inp = $('#pe-model');
+                if (inp) inp.value = mid;
+                box.querySelectorAll('.pe-model-chip').forEach(x => x.classList.remove('on'));
+                btn.classList.add('on');
+            });
+            box.appendChild(btn);
+        });
+    }
+
     function openProviderEditor(id) {
         const box = $('#provider-editor');
         editingProviderId = id || null;
@@ -6169,6 +6256,7 @@ ${chunkBlock}
         $('#pe-model').value = p ? (p.model || '') : '';
         const pv = $('#pe-vision');
         if (pv) pv.checked = !!(p && p.vision);
+        try { renderFetchedModels([]); } catch (e) { }
         box.hidden = false;
     }
 
@@ -7567,6 +7655,29 @@ ${chunkBlock}
         });
         $('#provider-add').addEventListener('click', () => openProviderEditor(null));
         $('#pe-save').addEventListener('click', saveProviderEditor);
+        const peFetch = $('#pe-fetch-models');
+        if (peFetch) peFetch.addEventListener('click', async () => {
+            const baseUrl = $('#pe-url').value.trim();
+            const apiKey = $('#pe-key').value.trim();
+            if (!baseUrl) { showToast('请先填写 Base URL', 'warning'); return; }
+            const oldTxt = peFetch.textContent;
+            peFetch.disabled = true;
+            peFetch.textContent = '拉取中…';
+            try {
+                const ids = await fetchOpenAiModelList(baseUrl, apiKey);
+                if (!ids.length) { showToast('接口返回了空模型列表', 'warning'); renderFetchedModels([]); }
+                else {
+                    renderFetchedModels(ids);
+                    showToast(`已拉取 ${ids.length} 个模型，点击即可选用`, 'success', 1800);
+                    if (!$('#pe-model').value.trim()) { $('#pe-model').value = ids[0]; }
+                }
+            } catch (e) {
+                showToast('拉取模型失败：' + (e && e.message ? e.message : '未知错误'), 'error', 3200);
+            } finally {
+                peFetch.disabled = false;
+                peFetch.textContent = oldTxt;
+            }
+        });
         $('#pe-cancel').addEventListener('click', () => { $('#provider-editor').hidden = true; editingProviderId = null; });
 
         // 生图服务商

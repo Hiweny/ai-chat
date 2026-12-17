@@ -266,6 +266,12 @@ public class HttpBridgeServer {
             writeChunk((": " + comment + "\n\n").getBytes(StandardCharsets.UTF_8));
         }
 
+        /** 透传上游 SSE 原始行（保留 data:/空行/注释等原始格式）。 */
+        public void sseLine(String line) throws IOException {
+            if (!chunked) startSse();
+            writeChunk(((line == null ? "" : line) + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+
         private void writeChunk(byte[] b) throws IOException {
             out.write((Integer.toHexString(b.length) + "\r\n").getBytes(StandardCharsets.UTF_8));
             out.write(b);
@@ -275,6 +281,7 @@ public class HttpBridgeServer {
 
         public void endChunked() throws IOException {
             if (!chunked || closed) return;
+            chunked = false;
             out.write("0\r\n\r\n".getBytes(StandardCharsets.UTF_8));
             out.flush();
         }

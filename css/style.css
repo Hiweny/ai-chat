@@ -2280,6 +2280,38 @@ select:focus:not(:focus-visible) {
     gap: 8px;
 }
 
+.pe-model-row { display: flex; gap: 6px; align-items: center; }
+.pe-model-row input { flex: 1; min-width: 0; }
+.pe-model-row .btn-small { flex: none; white-space: nowrap; }
+.pe-models {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 190px;
+    overflow-y: auto;
+    padding: 8px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-color);
+    background: var(--bg-input);
+    -webkit-overflow-scrolling: touch;
+}
+.pe-models[hidden] { display: none !important; }
+.pe-model-chip {
+    max-width: 100%;
+    padding: 4px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 12px;
+    font-family: var(--font-body);
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pe-model-chip.on { border-color: var(--accent); color: var(--accent); background: rgba(99, 102, 241, .1); }
+
 .provider-editor input {
     width: 100%;
     padding: 8px 10px;
