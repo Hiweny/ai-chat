@@ -3927,8 +3927,10 @@ body.waifu-mode #scroll-bottom-btn {
 .tool-block.expanded .tool-body { display: block; }
 .tool-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 /* 连续工具调用链折叠条（超过 2 步时，多的折叠成一条可展开的窄条） */
-.tool-fold-bar { margin: 0 0 3px; }
-.tool-fold-bar .tool-pill.bubble.assistant { opacity: .82; }
+/* 注意：必须显式给折叠条 100% 宽 —— 否则它在 .bubble-col（flex column + align-items:flex-start）里是 fit-content 宽，
+   内部按钮的 max-width:56% 在 intrinsic sizing 下会把按钮压扁成只剩一个字（「已」/「收起」看不见）。 */
+.tool-fold-bar { margin: 0 0 3px; width: 100%; display: flex; flex-direction: column; align-items: flex-start; }
+.tool-fold-bar .tool-pill.bubble.assistant { opacity: .82; max-width: 100%; align-self: flex-start; flex: 0 0 auto; }
 .tool-fold-bar .tool-caret { transition: transform 0.18s ease; }
 
 /* 工具调用过程中模型发出的中间消息（与正式回复同样的气泡，但带一点区别） */
