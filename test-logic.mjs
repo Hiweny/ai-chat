@@ -85,6 +85,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         providerContextTokens, providerWarnTokens, parseUsage, noteOpenAiUsage, invalidateOaUsage,
         parseHttpArgs, parseHttpCall, stripHttpCall, stripTextToolStreaming, httpToolPromptBlock, httpToolOn,
         capabilityProfile, capabilityBlock, isBlockedHttpHost, stripAllToolCalls, buildNativeTools, makeToolObj, httpToolBlockDetail,
+        tavilyExtract, formatExtractResults, parseFetchCall, stripFetchCall, fetchPromptBlock, WEB_FETCH_TOOL, WEB_SEARCH_TOOL,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -548,6 +549,21 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('buildNativeTools：本机/公益接口不走原生工具', _withProv('free', () => T.buildNativeTools() === null));
     ok('capabilityBlock：文本 HTTP 提示含 @@http@@ 且与本机内置联网分开说明', _withProv('free', () => { const b = T.capabilityBlock(T.capabilityProfile()); return /@@http@@/.test(b) && /由前端真实执行/.test(b); }));
     ok('capabilityBlock：标准 OpenAI 走原生 http_request 而非文本标记', _withProv('oa2', () => { const b = T.capabilityBlock(T.capabilityProfile()); return /http_request 工具/.test(b) && !/@@http@@/.test(b); }));
+    // 联网抓取网页（Tavily extract）：与 HTTP 工具分开，属于联网能力
+    ok('buildNativeTools：标准 OpenAI 同时给出 web_fetch（联网抓取）', _withProv('oa1', () => { T.settings.searchEnabled = true; const t = T.buildNativeTools() || []; return t.some(x => x.function && x.function.name === 'web_fetch'); }));
+    ok('WEB_FETCH_TOOL 参数声明 urls 数组', T.WEB_FETCH_TOOL.function.name === 'web_fetch' && T.WEB_FETCH_TOOL.function.parameters.properties.urls.type === 'array');
+    ok('parseFetchCall 解析 @@fetch@@ JSON', (() => { const f = T.parseFetchCall('@@fetch@@ {"url":"https://example.com/a"} @@end@@'); return f && f.urls[0] === 'https://example.com/a'; })());
+    ok('parseFetchCall 支持 urls 数组与裸链接兜底', (() => { const a = T.parseFetchCall('@@fetch@@ {"urls":["https://a.com/1","https://b.com/2"]} @@end@@'); const b = T.parseFetchCall('@@fetch@@ https://c.com/x @@end@@'); return a && a.urls.length === 2 && b && b.urls[0] === 'https://c.com/x'; })());
+    ok('stripFetchCall 去掉完整与残缺标记', T.stripFetchCall('前@@fetch@@ {"url":"https://x.com"} @@end@@后') === '前后' && T.stripFetchCall('前@@fetch@@ https://x.com') === '前');
+    ok('stripTextToolStreaming 隐藏 @@fetch@@ 与半截标记', T.stripTextToolStreaming('你好@@fetch@@ {"url":"https://x') === '你好' && T.stripTextToolStreaming('你好@@fet') === '你好');
+    ok('stripAllToolCalls 也清 @@fetch@@', T.stripAllToolCalls('A@@fetch@@ {"url":"https://x.com"} @@end@@B') === 'AB');
+    ok('formatExtractResults 输出网页正文与失败项', (() => { const s = T.formatExtractResults({ data: { results: [{ url: 'https://a', title: 'T', raw_content: '正文内容' }], failed_results: [{ url: 'https://b', error: '超时' }] } }); return /正文内容/.test(s) && /【网页】/.test(s) && /抓取失败/.test(s); })());
+    ok('fetchPromptBlock 含 @@fetch@@ 格式', /@@fetch@@/.test(T.fetchPromptBlock()) && /https:\/\//.test(T.fetchPromptBlock()));
+    ok('capabilityBlock：公益接口联网同时给出 @@search@@ 与 @@fetch@@', _withProv('free', () => { T.settings.searchEnabled = true; const b = T.capabilityBlock(T.capabilityProfile()); return /@@search@@/.test(b) && /@@fetch@@/.test(b); }));
+    ok('capabilityBlock：标准 OpenAI 联网提到 web_search 与 web_fetch', _withProv('oa2', () => { T.settings.searchEnabled = true; const b = T.capabilityBlock(T.capabilityProfile()); return /web_search/.test(b) && /web_fetch/.test(b); }));
+    ok('headBlocks：公益接口带 @@fetch@@ 抓取说明', _withProv('free', () => { T.settings.searchEnabled = true; return /@@fetch@@/.test(T.headBlocks()); }));
+    ok('headBlocks：标准 OpenAI 不注入文本 @@fetch@@ 说明', _withProv('oa2', () => { T.settings.searchEnabled = true; return !/@@fetch@@/.test(T.headBlocks()); }));
+    ok('HTTP 提示明确与联网搜索区分', /不是联网搜索/.test(T.httpToolPromptBlock()));
     ok('capabilityProfile：技能全局可用（不区分接口与模式）', _withProv('free', () => T.capabilityProfile({ idle: true }).skills === false && T.capabilityProfile().skills === true));
     ok('预设会话 DeepSeek娘字段完整且默认本机绑定', T.PRESET_DEEPSEEK_GIRL.title === 'DeepSeek娘'
         && /DeepSeek娘/.test(T.PRESET_DEEPSEEK_GIRL.systemPrompt)

@@ -85,7 +85,14 @@ public class HttpTool {
                         try { conn.setRequestProperty(k, v); count++; } catch (Exception ignored) { }
                     }
                 }
-                if (!hasAccept) conn.setRequestProperty("Accept", "*/*");
+                if (!hasAccept) {
+                    // 跟着 markdown.new / Cloudflare Markdown for Agents 的思路：优先要 text/markdown，源站支持就直接拿到整理好的 Markdown
+                    if (!"raw".equals(format) && ("GET".equals(method) || "HEAD".equals(method))) {
+                        conn.setRequestProperty("Accept", "text/markdown, text/html;q=0.9, */*;q=0.8");
+                    } else {
+                        conn.setRequestProperty("Accept", "*/*");
+                    }
+                }
 
                 boolean hasBody = !("GET".equals(method) || "HEAD".equals(method)) && !body.isEmpty();
                 if (hasBody) {
@@ -152,11 +159,13 @@ public class HttpTool {
             try { if (conn != null) conn.disconnect(); } catch (Exception ignored) { }
 
             String text = new String(bo.toByteArray(), charsetOf(ct));
-            boolean html = ct.toLowerCase(Locale.ROOT).contains("html") || looksHtml(text);
+            boolean isMd = ct.toLowerCase(Locale.ROOT).contains("text/markdown");
+            boolean html = !isMd && (ct.toLowerCase(Locale.ROOT).contains("html") || looksHtml(text));
             String finalBody = text;
             boolean truncated = byteTruncated;
             if (html && !"raw".equals(format) && !"HEAD".equals(method)) {
-                finalBody = htmlToText(text);
+                // 源站给的是 HTML：本地整理成可读 Markdown（标题/列表/链接/图片/代码/引用/表格）
+                finalBody = HtmlMd.toMarkdown(text, finalUrl);
             }
             if (finalBody.length() > maxChars) {
                 finalBody = finalBody.substring(0, maxChars);
@@ -169,7 +178,7 @@ public class HttpTool {
             o.put("status_text", statusText);
             o.put("url", finalUrl);
             o.put("content_type", ct);
-            o.put("format", html && !"raw".equals(format) ? "text" : "raw");
+            o.put("format", (!"raw".equals(format) && (isMd || html)) ? "markdown" : "raw");
             o.put("body", finalBody);
             o.put("truncated", truncated);
             o.put("length", finalBody.length());
@@ -256,89 +265,6 @@ public class HttpTool {
         String t = s.length() > 400 ? s.substring(0, 400) : s;
         t = t.toLowerCase(Locale.ROOT).trim();
         return t.startsWith("<!doctype html") || t.startsWith("<html") || t.contains("<body");
-    }
-
-    /** 把 HTML 转成可读文本：保留标题，图片转成 [图片: alt](src)，其余去标签、去脚本样式、解实体。 */
-    private static String htmlToText(String html) {
-        String s = html;
-        String title = "";
-        try {
-            java.util.regex.Matcher tm = java.util.regex.Pattern.compile("(?is)<title[^>]*>([\\s\\S]*?)</title>").matcher(s);
-            if (tm.find()) title = cleanSpace(decodeEntities(tm.group(1)));
-        } catch (Exception ignored) { }
-        s = s.replaceAll("(?is)<script\\b[^>]*>[\\s\\S]*?</script>", " ");
-        s = s.replaceAll("(?is)<style\\b[^>]*>[\\s\\S]*?</style>", " ");
-        s = s.replaceAll("(?is)<noscript\\b[^>]*>[\\s\\S]*?</noscript>", " ");
-        s = s.replaceAll("(?is)<svg\\b[^>]*>[\\s\\S]*?</svg>", " ");
-        // 图片：转成带 alt 与 src 的文本行，方便技能按关键词找图
-        try {
-            java.util.regex.Matcher im = java.util.regex.Pattern.compile("(?is)<img\\b[^>]*>").matcher(s);
-            StringBuffer sb = new StringBuffer();
-            while (im.find()) {
-                String tag = im.group();
-                String src = attr(tag, "src");
-                String alt = attr(tag, "alt");
-                if (src != null && !src.isEmpty()) {
-                    if (src.startsWith("//")) src = "https:" + src;
-                    String rep = "\\n[图片" + (alt == null || alt.isEmpty() ? "" : ": " + decodeEntities(alt)) + "](" + src + ")\\n";
-                    im.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
-                } else {
-                    im.appendReplacement(sb, " ");
-                }
-            }
-            im.appendTail(sb);
-            s = sb.toString();
-        } catch (Exception ignored) { }
-        s = s.replaceAll("(?is)<(p|div|br|li|tr|h[1-6]|section|article|header|footer|blockquote|pre)\\b[^>]*>", "\\n");
-        s = s.replaceAll("(?is)</(p|div|li|tr|h[1-6]|section|article|blockquote|pre)>", "\\n");
-        s = s.replaceAll("(?is)<[^>]+>", " ");
-        s = decodeEntities(s);
-        s = s.replace((char) 0x00A0, ' ');
-        s = cleanSpace(s);
-        if (!title.isEmpty()) return "标题：" + title + "\\n\\n" + s;
-        return s;
-    }
-
-    private static String attr(String tag, String name) {
-        try {
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?is)\\b" + name + "\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(tag);
-            if (m.find()) {
-                String v = m.group(2) != null ? m.group(2) : (m.group(3) != null ? m.group(3) : m.group(4));
-                return v == null ? "" : v.trim();
-            }
-        } catch (Exception ignored) { }
-        return "";
-    }
-
-    private static String decodeEntities(String s) {
-        if (s == null) return "";
-        String r = s;
-        r = r.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'");
-        try {
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("&(#x?[0-9a-fA-F]+);").matcher(r);
-            StringBuffer sb = new StringBuffer();
-            while (m.find()) {
-                String code = m.group(1);
-                int cp;
-                if (code.startsWith("#x") || code.startsWith("#X")) cp = Integer.parseInt(code.substring(2), 16);
-                else cp = Integer.parseInt(code.substring(1), 10);
-                String rep;
-                try { rep = new String(Character.toChars(cp)); } catch (Exception e) { rep = " "; }
-                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
-            }
-            m.appendTail(sb);
-            r = sb.toString();
-        } catch (Exception ignored) { }
-        return r;
-    }
-
-    private static String cleanSpace(String s) {
-        if (s == null) return "";
-        String r = s.replace("\r", "");
-        r = r.replaceAll("[ \\t\\x0B\\f]+", " ");
-        r = r.replaceAll(" *\\n *", "\\n");
-        r = r.replaceAll("\\n{3,}", "\\n\\n");
-        return r.trim();
     }
 
     private static String err(String msg) {
