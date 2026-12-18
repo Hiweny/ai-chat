@@ -67,6 +67,7 @@
         warnThreshold: 56000,
         recentRounds: 10,         // 压缩时保留最近 N 轮原文，更早的压成摘要
         autoCompact: true,
+        httpToolEnabled: true,      // 全局 HTTP 工具（常驻，所有接口 / 普通与 Waifu 模式可用）
         idleEnabled: true,          // 短期主动消息（仅 Waifu 模式 + 当前对话）
         longIdleEnabled: true,      // APK：长期主动消息（每天最多 4 次）
         enterToSend: true,          // 回车直接发送（关闭则回车换行）
@@ -705,29 +706,10 @@
 {gap}`,
 
         localSearch: `【本机内置联网能力】
-你使用的是本机网页 API，已开启 DeepSeek 服务端内置联网。下面列出的是已经验证可用的内部能力与用法建议——它们都是你在思考过程中直接使用的内部操作，不是外部工具，也不要在给用户的正文里提及。
-一、搜索（search）
-- 需要实时信息、资料、具体数据或你不确定的事实时直接搜索；这类内部搜索建议用高质量语法缩小范围：
-  · site:example.com —— 限定站点
-  · inurl:关键词 —— 网址中包含关键词
-  · intitle:关键词 —— 网页标题包含关键词
-  · "精确短语" —— 逐字匹配
-  · filetype:pdf —— 限定文件类型（最好搭配 site: 或具体关键词）
-  · after:YYYY-MM-DD —— 只要该日期之后的内容
-- 也可以自然语言直接搜；一次不要并发太多查询。
-二、打开与阅读（open / find / loc / num_lines / view_source）
-- 搜索后可以 open 打开结果链接或任意 http(s) 链接；读长页面时可以按行号范围读取（例如 loc=10, num_lines=20），避免一次读入过多内容。
-- 打开页面后可以在页内 find 关键词，通常会返回匹配行号与上下文，适合从长文档中快速定位原文。
-- 需要查看网页原始 HTML 源码时可以用 view_source: true 打开（适合找 meta、script、原始 href、静态资源路径等）；但纯前端动态渲染出来的数据（例如 GitHub 的实时 Star 数、文件列表）通常不在原始 HTML 里，优先看页面正文、搜索结果摘要或对应 API。
-- 打开 PDF 可以直接读取文本层，返回里通常带分页标记 ===== Page N [text layer] =====；支持按页定位、find 查找与 loc/num_lines 读取局部行。
-- 直接打开 JSON/API 链接可以读取返回的 JSON 文本（例如公开数据接口、随机图片接口）。
-三、灵活使用
-- 上面是已验证的常用能力示例，不是穷举。如果你知道或发现 DeepSeek 内置联网还有其它可用参数、操作、工具或接口，可以自行判断使用；不要因为这里没写就认为自己不会。
-- 具体操作能否成功以实际返回为准；某种写法没成功就换一种思路，不要把内部尝试过程讲给用户。
-四、表达要求
-- 给用户看的正文里不要输出任何查询语法、工具名、URL 操作过程；除【可用技能】明确允许的加载标记外，不要输出其它 @@ 标记；直接给结论，不要解释“我搜了一下/我打开了某个工具”。
-- 不要编造链接、数据或读不到的内容；查不到就如实说明。搜索/打开次数适度，避免触发官网限流。`,
-
+你（DeepSeek）自身已经具备联网搜索和打开网页的能力，可以在思考过程中直接使用，不需要输出任何工具名、参数或标记。
+- 需要实时信息、资料、具体数据或不确定的事实时，自行联网查证后再回答；查不到就如实说明，不要编造链接、数据或结果。
+- 这是你自身的内置能力，不要把它当成外部工具，也不要在正文里写 search、open、find 之类的词或假装自己在调用什么。
+- 如果【本次可用能力】里另外列出了外部工具（例如 HTTP 请求），那些是需要按格式调用并等待真实返回结果的外部工具，和这里的内置联网不是一回事：不要混淆，不要用内置联网去代替外部工具，也不要在正文中输出外部工具的调用内容。`,
         get summary() { return SUMMARY_INSTRUCTION; },
 
         search: `【联网搜索】
@@ -796,79 +778,65 @@ Example structure:
         return v || PROMPT_DEFAULTS[key] || '';
     }
 
-    // ========== Skill 模块（仅本机 webapi + 普通模式 + 内置联网时生效） ==========
+    // ========== Skill 模块（全局通用：所有接口 / 普通与 Waifu 模式） ==========
     const BUILTIN_SKILLS = [
         {
-            id: 'skill_creator', name: '技能创建器', builtin: true, cat: 'prompt',
+            id: 'skill_creator', name: '技能创建器', builtin: true,
             desc: '当用户要求创建/新建/设计/改写新技能时必须先加载本技能，再按固定 JSON 格式生成可导入的技能定义',
             content: [
                 '【技能：技能创建器（skill-creator）】',
                 '重要规则：只要用户提出「创建 / 新建 / 设计 / 改写一个技能（skill）」的需求，你必须先输出 @@skill@@ {"name":"skill_creator"} @@end@@ 加载本技能；禁止在没加载本技能的情况下直接凭空输出自编 JSON、代码块或技能定义。',
                 '你的任务：根据用户需求设计一个适合本应用「技能模块」使用的自定义 Skill，并输出可导入的定义。',
                 '技能模块规则：',
-                '- 技能按需加载：平时只有一行描述在目录里，模型输出 @@skill@@ {"name":"技能id"} @@end@@ 后才加载完整说明；',
-                '- 加载后下一轮由模型自己执行；联网型技能再由 DeepSeek 内置联网能力一次完成（search/open/find/loc/num_lines/view_source/PDF/JSON URL 等），不会再多轮调用外部工具；',
-                '- 技能分两类，都可以创建：category="net"（联网型：依赖内置联网去搜索、打开网页、读取公开 JSON 接口，如找图/查文档/读数据）；category="prompt"（纯描述型：只规定流程、文风、输出格式或方法，可以完全不联网，也可以在需要时自行联网）；',
-                '- 可用内部能力：site:/inurl:/intitle:/"精确短语"/filetype:/after:、open、find、loc/num_lines、view_source: true、PDF 分页文本层、直接打开 URL 读 JSON；不要设计依赖不可靠语法或绕过登录/权限的步骤；',
-                '- 技能说明里不要要求调用外部工具、不要设计多轮人机往返、不要输出其它 @@ 标记（@@search@@ / @@idle@@ / <genimg> 等）；',
-                '输出要求：先用 2~4 句说明技能用途、类别与使用时机，然后只输出一个代码块：',
+                '- 技能按需加载：平时只有一行描述在技能目录里，模型输出 @@skill@@ {"name":"技能id"} @@end@@ 后才加载完整说明；加载后下一轮由模型按说明执行。',
+                '- 技能全局通用：本机 WebAPI、公益接口、其它 OpenAI 兼容接口，以及普通模式和 Waifu 模式都能使用技能。',
+                '- 技能是一份给模型看的操作说明，不再区分联网型 / 纯描述型：需要联网时统一使用外部 HTTP 工具（可 GET/POST/PUT/PATCH/DELETE 公开 http/https 地址，读取 JSON 或网页文本），不需要联网就直接按描述完成。',
+                '- 写需要联网的技能时：写清接口 URL、请求方法、参数 / 请求体、以及如何从返回的 JSON 或文本里取字段；优先选公开、稳定、无需登录的接口；不要编造不存在的接口；不要设计依赖登录、隐私数据或绕过权限的步骤。',
+                '- 不要把本机内部语法写进技能（不要写 search/open/find/loc/num_lines 之类的词），也不要自己在技能里编造工具调用格式（@@http@@ 由 HTTP 工具自动处理，不需要写进技能）；不要设计多轮人机往返。',
+                '输出要求：先用 2~4 句说明技能用途与使用时机，然后只输出一个代码块：',
                 '```skill',
-                '{"name":"技能名称","desc":"一句话说明什么时候用（会进入技能目录）","category":"net 或 prompt","content":"给模型看的完整执行步骤与输出要求"}',
+                '{"name":"技能名称","desc":"一句话说明什么时候用（会进入技能目录）","content":"给模型看的完整执行步骤与输出要求"}',
                 '```',
-                'content 要写成明确、可执行、克制（避免频繁联网导致限流）的中文步骤；不要编造不存在的接口；不要在正文里再输出第二个 JSON。'
+                'content 要写成明确、可执行、克制（避免频繁请求）的中文步骤；不要在正文里再输出第二个 JSON。'
             ].join('\n')
         },
         {
-            id: 'meme', name: '梗鲸表情包', builtin: true, cat: 'net',
+            id: 'meme', name: '梗鲸表情包', builtin: true,
             desc: '聊天情绪/氛围合适时，找一张贴切的梗鲸表情包图片直链，用 Markdown 自然穿插在回复里（无需用户明说）',
             content: [
                 '【技能：梗鲸表情包（aigengtu.com）】',
                 '适用：对话情景需要表情包来传情、接梗或活跃气氛时主动使用，不需要用户明说。',
                 '步骤：',
-                '1. 用内置联网搜索：site:aigengtu.com <情感或画面关键词> 表情包（例如 委屈 / 摸鱼 / 开心 / 无语；可加 台词 或 大肥鱼说 提高命中）。',
-                '2. 从结果里找条目页 https://aigengtu.com/meme/<编号>，必要时打开读取。',
-                '3. 提取图片直链 https://img.aigengtu.com/meme/<编号>.<webp|jpg|png>（以页面实际为准），并理解它的语气。',
-                '4. 在回复里用 Markdown ![表情](直链) 直接展示，可以配一句自然口语，可穿插在句子之间。',
+                '1. 用 HTTP 工具 GET https://aigengtu.com/archive （建议 max_chars 设为 20000）。该页面是表情包档案馆，HTML 会被转成可读文本，每张图会以「[图片: 表情包描述](图片直链)」的形式出现。',
+                '2. 在返回文本的图片描述里，按当前情绪 / 场景关键词（例如 委屈、摸鱼、开心、无语、生气、疑惑、吃瓜、崩溃、害羞等）挑选最贴切的一张，取它括号里的图片直链（通常是 https://img.aigengtu.com/meme/编号.webp）。',
+                '3. 在回复里用 Markdown ![表情](直链) 直接展示，可以配一句自然口语，可穿插在句子之间。',
                 '硬性要求：',
-                '- 不要写出「台词」「大肥鱼说」「画面细节」「表情包」这些字段名，也不要解释找图过程或说用了技能/搜索；',
+                '- 不要写出「台词」「大肥鱼说」「画面细节」「表情包」这些字段名，也不要解释找图过程或说用了技能 / 请求；',
                 '- 只在合适时使用，一次最多 1 张，不要连续刷图；',
-                '- 必须使用真实搜到的直链；搜不到或打不开就用文字正常回复，不要编造链接。'
+                '- 必须使用 HTTP 返回里真实存在的直链；请求失败或找不到合适的就用文字正常回复，不要编造链接。'
             ].join('\n')
         },
         {
-            id: 'anime_pic', name: '动漫美少女图片', builtin: true, cat: 'net',
-            desc: '用户想要动漫/二次元美少女图片、壁纸或想看图时，从图片 JSON 接口取直链并用 Markdown 展示',
+            id: 'anime_pic', name: '动漫美少女图片', builtin: true,
+            desc: '用户想要动漫/二次元美少女图片、壁纸或想看图时，用 HTTP 工具从图片 JSON 接口取直链并用 Markdown 展示',
             content: [
                 '【技能：动漫美少女图片】',
                 '适用：用户明确想看动漫美少女图片、壁纸或换换心情看图时使用；普通聊天不要主动刷图。',
-                '只使用下面两个 JSON 接口（用内置联网直接打开 URL 读取返回的 JSON，不要尝试直接打开图片地址）：',
+                '只使用下面两个 JSON 接口（用 HTTP 工具 GET 读取返回的 JSON 文本，不要尝试直接请求图片地址）：',
                 '- 栗次元 API：https://t.alcy.cc/json?<分类>=<数量> （数量 1~5 即可）。返回 JSON 含 category/code/count/data，每条记录的 link 字段是图片直链；数量为 1 时 data 可能是对象，数量 >1 时是数组，通常另有 links 数组。可用分类：moe(萌版横图)、moemp(萌版竖图)、mp(手机竖图)、pc(PC横图)、miku(初音横图)、mikump(初音竖图)、ys(原神横图)、ysmp(原神竖图)、fj(风景横图)、bd(白底横图)、tx(头像方图)、lai(七濑胡桃)、xhl(小狐狸)。例如 https://t.alcy.cc/json?moe=2 。',
                 '- LoliAPI：https://www.loliapi.com/acg/<pc|pe|pp>/?type=json （pc=桌面横图、pe=手机竖图、pp=头像方图）；另有 https://www.loliapi.com/acg/?type=json（自适应设备）和 https://www.loliapi.com/bg/?type=json（随机背景图）；返回 JSON 含 url / width / height / ratio；可加 id=<数字> 指定某张图。例如 https://www.loliapi.com/acg/pe/?type=json 。',
-                '要求：选择 1~3 条真实直链，用 Markdown ![图片](直链) 输出；可以配一两句自然的话；不要提接口、JSON、技能或调用过程；取不到就换分类/接口重试一次，仍失败则如实说明；不要编造链接。'
+                '要求：从 HTTP 返回结果里选 1~3 条真实直链，用 Markdown ![图片](直链) 输出；可以配一两句自然的话；不要提接口、JSON、技能或调用过程；取不到就换分类/接口重试一次，仍失败则如实说明；不要编造链接。'
             ].join('\n')
         },
         {
-            id: 'calc', name: '精确计算', builtin: true, cat: 'net',
+            id: 'calc', name: '精确计算', builtin: true,
             desc: '复杂算术、大整数、高精度或函数计算时，用 MathJS URL 服务拿到准确结果',
             content: [
                 '【技能：精确计算（MathJS）】',
                 '适用：心算容易出错、需要高精度、大整数、函数或单位换算的计算。简单加减乘除直接算，不要调用。',
-                '用内置联网直接打开：https://api.mathjs.org/v4/?expr=<URL 编码后的表达式>',
-                '注意：MathJS 的 log 是自然对数（没有 ln）；大整数用 bignumber("...") 避免浮点误差；特殊字符要做 URL 编码。',
-                '把读到的结果自然写进回答；必要时四舍五入并说明精度；不要提 MathJS、接口或技能名。'
-            ].join('\n')
-        },
-        {
-            id: 'pdf_read', name: 'PDF / 论文精读', builtin: true, cat: 'net',
-            desc: '读取 PDF、论文或长文档链接：按页/按行定位、查找关键词并基于原文回答',
-            content: [
-                '【技能：PDF / 文档精读】',
-                '适用：用户给出 PDF URL，或需要从论文、手册里精确找数据、章节、原文时。',
-                '方法（用内置联网）：',
-                '1. 直接打开 PDF URL；返回文本按分页标记 ===== Page N [text layer] ===== 组织，可据此定位页码。',
-                '2. 用 find 查关键词，拿行号与上下文。',
-                '3. 需要局部原文时用 loc 与 num_lines 读取行范围（例如 loc=100, num_lines=20）。',
-                '4. 基于实际读到的内容回答，引用时给页码/行号；读不到或文件损坏就如实说明，不要凭记忆编造。'
+                '用 HTTP 工具 GET：https://api.mathjs.org/v4/?expr=<URL 编码后的表达式>',
+                '注意：MathJS 的 log 是自然对数（没有 ln）；大整数用 bignumber(\"...\") 避免浮点误差；特殊字符要做 URL 编码。',
+                '把 HTTP 返回到的结果自然写进回答；必要时四舍五入并说明精度；不要提 MathJS、接口或技能名。'
             ].join('\n')
         }
     ];
@@ -877,8 +845,7 @@ Example structure:
         const customs = Array.isArray(settings.customSkills) ? settings.customSkills : [];
         const clean = customs.filter(x => x && x.id && x.name && x.content).map(x => ({
             id: String(x.id), name: String(x.name).slice(0, 40), desc: String(x.desc || '').slice(0, 200),
-            content: String(x.content || ''), builtin: false,
-            cat: (x.cat === 'net' || x.category === 'net') ? 'net' : 'prompt'
+            content: String(x.content || ''), builtin: false
         }));
         return BUILTIN_SKILLS.concat(clean);
     }
@@ -904,19 +871,6 @@ Example structure:
     function enabledSkillsFor(conv) {
         const c = conv === undefined ? currentConv() : conv;
         return allSkills().filter(x => convSkillEnabled(c, x.id));
-    }
-    /** 是否处于 Skill 可用状态：本机网页 API + 普通模式 + 内置联网开启 */
-    function skillModuleAvailable(conv, opts) {
-        const o = opts || {};
-        if (o.idle) return false;
-        const c = conv === undefined ? currentConv() : conv;
-        try {
-            const p = c ? providerOf(c) : currentProvider();
-            if (!p || p.id !== 'local') return false;
-            if (c && c.mode === 'waifu') return false;
-            if (!localSearchEnabled()) return false;
-        } catch (e) { return false; }
-        return true;
     }
     function parseSkillCall(text) {
         const src = String(text || '');
@@ -954,25 +908,22 @@ Example structure:
         if (!list.length) return '';
         const lines = [
             '【可用技能（按需加载）】',
-            '当下面某个技能适合本轮需求时，先只输出下面这一行来加载它（这一轮不要输出其它正文）：',
+            '当下面某个技能的描述适合本轮需求时，先只输出下面这一行来加载它（这一轮不要输出其它正文）：',
             '@@skill@@ {"name":"技能id"} @@end@@',
-            '我看到后会立刻把该技能的完整流程注入给你，下一轮由你自己完成；如果它是联网型技能，再使用你的内置联网能力执行。',
-            '技能分两类，并存使用，没有优先级之分：',
-            '- 【联网型】：技能是一套具体服务/流程，执行时需要调用你的内置联网能力去搜索、打开网页、读取接口等（内置联网是你的能力，技能是具体用法，两者是配合关系，不是二选一）。',
-            '- 【纯描述型】：技能是流程、文风、输出规范或方法，可能完全不涉及联网，也可能在需要时自行使用内置联网。',
-            '加载判断：只看这个技能是否适合本轮需求（需要它的特定服务、流程或输出方式时就加载）；不要因为“觉得自己能用内置联网直接搜”就跳过匹配的技能。',
+            '我看到后会立刻把该技能的完整说明注入给你，下一轮由你自己按说明执行。',
+            '技能是一份操作说明：需要联网 / 查接口时，使用【本次可用能力】里列出的 HTTP 工具或你自身的内置联网能力去获取真实数据，不要编造结果。',
             '可用技能目录（第一个是通用技能创建器，创建新技能前必须先加载它）：'
         ];
-        list.forEach(x => lines.push('- ' + x.id + '（' + x.name + '）[' + (x.cat === 'net' ? '联网型' : '纯描述型') + ']：' + String(x.desc || '').replace(/\s+/g, ' ').slice(0, 140)));
-        lines.push('使用规则：一旦决定用技能，这一轮只输出上面的 @@skill@@ 标记，不要先回答；加载后的下一轮绝不再输出 @@skill@@；同一轮最多加载 1 个技能；不要在正文提到技能或搜索机制。');
+        list.forEach(x => lines.push('- ' + x.id + '（' + x.name + '）：' + String(x.desc || '').replace(/\s+/g, ' ').slice(0, 140)));
+        lines.push('使用规则：一旦决定用技能，这一轮只输出上面的 @@skill@@ 标记，不要先回答；加载后的下一轮绝不再输出 @@skill@@；同一轮最多加载 1 个技能；只在技能适合本轮需求时加载，不要因为自己能直接做就跳过匹配的技能；不要在正文提到技能机制。');
         return lines.join('\n');
     }
     function skillLoadedBlock() {
-        return '【本轮已加载技能】上面的技能内容已经完整给出。请现在按该技能的说明执行（需要联网时直接使用你的内置联网能力），完成整个流程并给出最终答复；本轮不要再输出 @@skill@@，也不要解释技能流程或工具。';
+        return '【本轮已加载技能】上面的技能内容已经完整给出。请现在按该技能的说明执行：需要联网 / 调接口时使用可用的 HTTP 工具或你自身的内置联网能力获取真实结果，完成整个流程并给出最终答复；本轮不要再输出 @@skill@@，也不要解释技能流程或工具。';
     }
     function buildSkillInjection(skill) {
         return '【已加载技能：' + skill.name + '（' + skill.id + '）】\n' + skill.content
-            + '\n【技能说明结束】\n请直接使用你内置的能力执行上面的技能并完成用户的需求，本轮不要输出 @@skill@@，不要在正文提到技能或搜索机制。';
+            + '\n【技能说明结束】\n请按上面的技能说明执行并完成用户的需求；需要联网 / 调接口时使用可用的 HTTP 工具或内置联网能力，本轮不要输出 @@skill@@，不要在正文提到技能机制。';
     }
 
     function currentVisionProvider() {
@@ -1080,20 +1031,28 @@ Example structure:
         } catch (e) { return false; }
     }
 
+    function httpToolOn() { return settings.httpToolEnabled !== false; }
+    function skillModuleAvailable(conv, opts) {
+        const o = opts || {};
+        if (o.idle) return false;
+        return true;    // 技能全局通用：所有接口、普通 / Waifu 模式都可加载
+    }
     function capabilityProfile(opts) {
         const o = opts || {};
         const p = currentProvider();
         const idle = !!o.idle;
-        // 本机网页 API：控制面板的「搜索策略」开着时，联网由 DeepSeek 自带能力完成，
-        // 前端就不再提供搜索工具/协议（两套搜索同时存在才会打架）
-        const localSearch = localSearchEnabled();
+        const stdOA = isStandardOpenAI(p);
+        const localBrowsing = !idle && p.id === 'local' && localSearchEnabled();
+        const httpOn = !idle && httpToolOn();
         const skillOk = skillModuleAvailable(undefined, { idle });
         return {
-            localSearch: localSearch && !idle,
+            localSearch: localBrowsing,
             skills: !idle && skillOk && !o.noSkills && !o.skillLoaded,
-            skillLoaded: !idle && !!o.skillLoaded && localSearch,
-            nativeTools: !idle && !localSearch && !!settings.searchEnabled && p.type === 'openai' && p.tools !== false,
-            textSearch: !idle && !localSearch && !!settings.searchEnabled && p.type !== 'openai',
+            skillLoaded: !idle && !!o.skillLoaded,
+            nativeHttp: httpOn && stdOA,
+            textHttp: httpOn && !stdOA,
+            nativeTools: !idle && stdOA && !!settings.searchEnabled && p.tools !== false,
+            textSearch: !idle && p.type === 'free' && !!settings.searchEnabled,
             image: !o.noImage && imageGenOn(),
             waifu: isWaifuMode(),
             idle: idle,
@@ -1102,15 +1061,17 @@ Example structure:
 
     function capabilityBlock(caps) {
         const on = [];
-        if (caps.skills) on.push('技能：按下方【可用技能】目录按需加载（只能按说明输出 @@skill@@ 标记）');
-        if (caps.skillLoaded) on.push('本轮已加载技能：直接用内置联网能力完成，不要再次调用 @@skill@@');
-        if (caps.nativeTools) on.push('联网搜索：直接调用 web_search 工具（这是原生工具调用，不要输出任何文本标记）');
-        if (caps.textSearch) on.push('联网搜索：只能输出 @@search@@ {"query":"关键词"} 和 @@end@@ 两行');
+        if (caps.skills) on.push('技能：想用某个技能时按下方【可用技能】目录加载（只输出 @@skill@@ {"name":"技能id"} @@end@@，这一轮不要输出其它正文）');
+        if (caps.skillLoaded) on.push('本轮已加载技能：按技能说明直接执行，不要再输出 @@skill@@');
+        if (caps.localSearch) on.push('内置联网：你自身具备联网搜索/浏览网页能力，直接在思考中使用，不需要输出任何标记或工具名');
+        if (caps.nativeTools) on.push('联网搜索：直接调用 web_search 工具（原生函数调用，不要输出文本标记）');
+        if (caps.textSearch) on.push('联网搜索：只能输出 @@search@@ {"query":"关键词"} 和 @@end@@');
+        if (caps.nativeHttp) on.push('HTTP 请求：直接调用 http_request 工具（原生函数调用，可 GET/POST 公开 http(s) 地址），用于技能步骤、查询公开 API 或读取网页数据');
+        if (caps.textHttp) on.push('HTTP 请求：需要时按下方【外部 HTTP 工具】格式输出 @@http@@ {...} @@end@@，由前端真实执行后返回结果');
         if (caps.image) on.push('生图：在正文后另起一行输出 <genimg prompt="英文画面描述" />');
         if (caps.waifu) on.push('一条回复可以拆成多条短消息，用 ||| 分隔');
         if (caps.idle) on.push('主动消息：只输出 @@idle@@ skip 或 @@idle@@ send: 要说的话');
         if (!on.length) {
-            if (caps.localSearch) return '';   // 本机内置联网的完整说明由 localSearch 提示词块单独给出
             return '【本次可用能力】\n这次只是一次普通聊天：没有额外工具，也没有生图。不要输出任何标记或调用格式，直接说话即可。';
         }
         return '【本次可用能力】\n' + on.map(x => '- ' + x).join('\n')
@@ -1143,6 +1104,7 @@ Example structure:
         const _capBlock = capabilityBlock(caps);
         if (_capBlock) parts.push(_capBlock);
         if (caps.localSearch && !caps.idle) parts.push(getPrompt('localSearch'));
+        if (caps.textHttp) parts.push(httpToolPromptBlock());
         if (caps.skills) parts.push(skillCatalogBlock());
         if (caps.skillLoaded) parts.push(skillLoadedBlock());
         if (caps.waifu) parts.push(getPrompt('waifu'));
@@ -1925,8 +1887,270 @@ Example structure:
         return arr;
     }
 
+    // ========== 全局 HTTP 工具（所有接口 / 普通与 Waifu 模式通用） ==========
+    const HTTP_TOOL_SCHEMA = {
+        type: 'function',
+        function: {
+            name: 'http_request',
+            description: '发起一次 HTTP 请求（仅公开 http/https 地址）。用于技能步骤、查询公开 API 或读取网页内容；不能访问本机/内网地址，不能编造返回结果。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    url: { type: 'string', description: '完整 http(s) URL，例如 https://api.example.com/xxx' },
+                    method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'], description: '请求方法，默认 GET' },
+                    headers: { type: 'object', description: '可选请求头（键值都是字符串），不需要就不要传' },
+                    body: { type: 'string', description: '可选请求体（POST/PUT/PATCH 用），JSON 请求就传 JSON 字符串' },
+                    body_type: { type: 'string', enum: ['json', 'text', 'form'], description: '请求体类型，默认 json' },
+                    max_chars: { type: 'number', description: '返回正文最多保留多少字符（500~20000，默认 8000）' },
+                    format: { type: 'string', enum: ['auto', 'raw'], description: 'HTML 页面默认转成可读文本，auto；需要原始 HTML 用 raw' }
+                },
+                required: ['url']
+            }
+        }
+    };
+
+    function httpToolPromptBlock() {
+        return '【外部 HTTP 工具】\n'
+            + '需要查询公开 API、读取网页数据，或执行技能说明里的网络步骤时，可以单独输出一行调用：\n'
+            + '@@http@@ {"method":"GET","url":"https://example.com/api","headers":{},"body":"","body_type":"json"} @@end@@\n'
+            + '说明：@@http@@ 开头、@@end@@ 结尾，中间是 JSON；method 默认 GET；headers 可选；只有 POST/PUT/PATCH 才需要 body；max_chars 可选（500~20000，默认 8000）；format 可选 auto/raw。\n'
+            + '我会真正发起请求并把结果返回给你，你再基于结果回答。一次只输出一个调用；只能访问公开 http/https 地址；请求失败或没有数据就如实说明，严禁编造返回结果；不要在给用户的正文里输出调用格式、URL 或请求过程。';
+    }
+
+    function parseHttpArgs(raw) {
+        let o = raw;
+        if (typeof raw === 'string') {
+            const t = String(raw || '').trim();
+            if (!t) return null;
+            try { o = JSON.parse(t); } catch (e) {
+                const i = t.indexOf('{'), j = t.lastIndexOf('}');
+                try { o = (i >= 0 && j > i) ? JSON.parse(t.slice(i, j + 1)) : null; } catch (e2) { o = null; }
+                if (!o) {
+                    // 宽容兜底：至少抽出 method / url
+                    const u = t.match(/"url"\s*:\s*"([^"]+)"/) || t.match(/https?:\/\/[^\s"'}]+/);
+                    if (u) {
+                        const m = t.match(/"method"\s*:\s*"([A-Za-z]+)"/);
+                        o = { url: u[1] || u[0], method: m ? m[1] : 'GET' };
+                    }
+                }
+            }
+        }
+        if (!o || typeof o !== 'object') return null;
+        let url = String(o.url || '').trim();
+        if (!url) return null;
+        let method = String(o.method || 'GET').trim().toUpperCase();
+        if (!/^(GET|POST|PUT|PATCH|DELETE|HEAD)$/.test(method)) method = 'GET';
+        let headers = {};
+        if (o.headers && typeof o.headers === 'object' && !Array.isArray(o.headers)) {
+            Object.keys(o.headers).slice(0, 30).forEach(k => {
+                const v = o.headers[k];
+                if (k && v !== undefined && v !== null) headers[String(k)] = String(v);
+            });
+        }
+        let body = '';
+        if (o.body !== undefined && o.body !== null) {
+            body = (typeof o.body === 'string') ? o.body : (() => { try { return JSON.stringify(o.body); } catch (e) { return String(o.body); } })();
+        }
+        let bodyType = String(o.body_type || 'json').trim().toLowerCase();
+        if (!/^(json|text|form)$/.test(bodyType)) bodyType = 'json';
+        let maxChars = parseInt(o.max_chars, 10);
+        if (!(maxChars > 0)) maxChars = 8000;
+        maxChars = Math.max(500, Math.min(20000, maxChars));
+        let timeoutMs = parseInt(o.timeout_ms, 10);
+        if (!(timeoutMs > 0)) timeoutMs = 20000;
+        timeoutMs = Math.max(1000, Math.min(60000, timeoutMs));
+        let format = String(o.format || 'auto').trim().toLowerCase();
+        if (format !== 'raw') format = 'auto';
+        return { method, url, headers, body, body_type: bodyType, max_chars: maxChars, timeout_ms: timeoutMs, format };
+    }
+
+    function parseHttpCall(text) {
+        const src = String(text || '');
+        const m = src.match(/@@http@@([\s\S]*?)@@end@@/);
+        if (!m) {
+            // 宽容：没收尾的 @@http@@ {...} 也能识别（取到行尾/结尾）
+            const m2 = src.match(/@@http@@\s*(\{[\s\S]*)/);
+            if (!m2) return null;
+            const args = parseHttpArgs(m2[1]);
+            return args ? { args, raw: m2[1] } : { args: null, raw: m2[1] };
+        }
+        const args = parseHttpArgs(m[1]);
+        return args ? { args, raw: m[1] } : { args: null, raw: m[1] };
+    }
+    function stripHttpCall(text) {
+        return String(text || '')
+            .replace(/@@http@@[\s\S]*?@@end@@/g, '')
+            .replace(/@@http@@\s*\{[\s\S]*$/g, '')
+            .trim();
+    }
+    /** 流式阶段把所有文本工具的调用标记（skill/openapi http/search）藏起来，避免半截标记上屏 */
+    function stripTextToolStreaming(text) {
+        let s = String(text || '');
+        s = s.replace(/@@(?:skill|http|search)@@[\s\S]*?@@end@@/g, '');
+        const markers = ['@@skill@@', '@@http@@', '@@search@@', '@@idle@@'];
+        let cut = s.length;
+        for (const mk of markers) {
+            const idx = s.indexOf(mk);
+            if (idx >= 0 && idx < cut) cut = idx;
+        }
+        s = s.slice(0, cut);
+        // 结尾可能只输出了一半的标记（例如 @@ht / @@sk）：藏掉
+        for (const mk of markers) {
+            for (let k = Math.min(mk.length - 1, s.length); k >= 1; k--) {
+                if (s.endsWith(mk.slice(0, k))) { s = s.slice(0, s.length - k); break; }
+            }
+        }
+        return s;
+    }
+    function isBlockedHttpHost(host) {
+        try {
+            const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+            if (!h) return true;
+            if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
+            if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^0\./.test(h)) return true;
+            if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+            if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
+            if (h === '::1' || /^f[cd][0-9a-f]{2}:/i.test(h) || /^fe80:/i.test(h)) return true;
+            return false;
+        } catch (e) { return true; }
+    }
+    function jsHtmlToText(html, baseUrl) {
+        try {
+            if (typeof DOMParser === 'undefined') return String(html || '');
+            const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+            const title = (doc.title || '').trim();
+            let imgs = '';
+            try {
+                doc.querySelectorAll('script,style,noscript,svg').forEach(el => el.remove());
+                doc.querySelectorAll('img').forEach(im => {
+                    const src0 = im.getAttribute('src') || '';
+                    const alt = (im.getAttribute('alt') || '').trim();
+                    if (!src0) return;
+                    let src = src0;
+                    try { src = new URL(src0, baseUrl).href; } catch (e) { }
+                    imgs += '\n[图片' + (alt ? ': ' + alt : '') + '](' + src + ')\n';
+                });
+            } catch (e) { }
+            const txt = (doc.body && (doc.body.innerText || doc.body.textContent)) || '';
+            const out = (title ? '标题：' + title + '\n\n' : '') + imgs + (imgs ? '\n' : '') + txt;
+            return out.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+        } catch (e) { return String(html || ''); }
+    }
+
+    /** 执行 HTTP 工具：APK 走本机原生 /api/http（无 CORS 限制 + SSRF 拦截）；网页版走浏览器 fetch（受 CORS 限制） */
+    async function executeHttpTool(args) {
+        const a = (typeof args === 'string' || !args || Object.getPrototypeOf(args) !== Object.prototype) ? parseHttpArgs(args) : (function () {
+            // 传入对象（来自原生 tool_calls arguments 或 parseHttpCall 结果）也统一走一遍校验
+            try { return parseHttpArgs(JSON.stringify(args)); } catch (e) { return parseHttpArgs(args); }
+        })();
+        if (!a) return { ok: false, error: 'HTTP 工具参数无效（至少需要 url）' };
+        let u;
+        try { u = new URL(a.url); } catch (e) { return { ok: false, error: 'URL 格式不正确' }; }
+        if (!/^https?:$/.test(u.protocol)) return { ok: false, error: '只允许 http/https 地址' };
+        if (isBlockedHttpHost(u.hostname)) return { ok: false, error: '禁止访问本机 / 内网地址：' + u.hostname };
+
+        let nativeHost = '';
+        try {
+            if (IS_APP && window.AIChatNative && window.AIChatNative.apiConfig) {
+                const cfg = JSON.parse(window.AIChatNative.apiConfig() || '{}');
+                nativeHost = cfg.host ? String(cfg.host).replace(/\/+$/, '') : '';
+            }
+        } catch (e) { }
+
+        if (nativeHost) {
+            try {
+                const resp = await fetch(nativeHost + '/api/http', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        url: a.url, method: a.method, headers: a.headers, body: a.body,
+                        body_type: a.body_type, timeout_ms: a.timeout_ms, max_chars: a.max_chars, format: a.format,
+                    }),
+                });
+                const j = await resp.json().catch(() => null);
+                if (!j) return { ok: false, error: '本机 HTTP 服务返回异常（HTTP ' + resp.status + '）' };
+                return j;
+            } catch (e) {
+                return { ok: false, error: '本机 HTTP 服务不可用：' + (e && e.message ? e.message : '连接失败') };
+            }
+        }
+
+        // 网页预览版：浏览器 fetch（受 CORS 限制）
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), a.timeout_ms);
+        try {
+            const hdrs = Object.assign({}, a.headers);
+            const hasCT = Object.keys(hdrs).some(k => k.toLowerCase() === 'content-type');
+            if (!hasCT) {
+                if (a.body_type === 'form') hdrs['Content-Type'] = 'application/x-www-form-urlencoded; charset=utf-8';
+                else if (a.body_type === 'text') hdrs['Content-Type'] = 'text/plain; charset=utf-8';
+                else hdrs['Content-Type'] = 'application/json; charset=utf-8';
+            }
+            const hasBody = !/^(GET|HEAD)$/.test(a.method) && a.body;
+            const resp = await fetch(a.url, {
+                method: a.method, headers: hdrs, body: hasBody ? a.body : undefined, signal: ctrl.signal,
+            });
+            let text = await resp.text();
+            const ct = resp.headers.get('content-type') || '';
+            let truncated = false;
+            let outBody = text;
+            const html = /html/i.test(ct) || /^\s*<!doctype html|^\s*<html/i.test(text.slice(0, 300));
+            if (html && a.format !== 'raw') outBody = jsHtmlToText(text, a.url);
+            if (outBody.length > a.max_chars) { outBody = outBody.slice(0, a.max_chars); truncated = true; }
+            return {
+                ok: resp.ok, status: resp.status, status_text: resp.statusText || '', url: resp.url || a.url,
+                content_type: ct, format: html && a.format !== 'raw' ? 'text' : 'raw',
+                body: outBody, truncated, length: outBody.length,
+            };
+        } catch (e) {
+            if (e && e.name === 'AbortError') return { ok: false, error: '请求超时' };
+            return { ok: false, error: '请求失败（网页版受浏览器跨域 CORS 限制，只能访问允许跨域的公开接口；完整能力请使用 APK）: ' + (e && e.message ? e.message : '网络错误') };
+        } finally { clearTimeout(timer); }
+    }
+
+    function formatHttpToolResult(args, r) {
+        const a = args || {};
+        const lines = ['【HTTP 工具结果】' + (a.method || 'GET') + ' ' + (a.url || '')];
+        if (!r || r.ok === false && r.error) {
+            lines.push('请求失败：' + ((r && r.error) || '未知错误'));
+        } else {
+            lines.push('状态：' + (r.status || 0) + ' ' + (r.status_text || ''));
+            if (r.content_type) lines.push('类型：' + r.content_type);
+            if (r.truncated) lines.push('（返回内容较长，已截断）');
+            lines.push('正文：');
+            lines.push((r.body === undefined || r.body === null || r.body === '') ? '（空）' : String(r.body));
+        }
+        lines.push('');
+        lines.push('请基于以上真实返回结果继续完成用户请求；如果请求失败或没有可用数据，如实说明，不要编造数据或链接。');
+        return lines.join('\n');
+    }
+    function httpToolBlockDetail(args, r) {
+        const a = args || {};
+        const head = (a.method || 'GET') + ' ' + (a.url || '');
+        if (!r || r.error) return head + '\n失败：' + ((r && r.error) || '未知错误');
+        return head + '\n状态：' + (r.status || 0) + ' ' + (r.status_text || '')
+            + (r.truncated ? '（已截断）' : '')
+            + '\n' + String(r.body === undefined || r.body === null ? '' : r.body).slice(0, 1200);
+    }
+
+    function stripAllToolCalls(text) {
+        return stripHttpCall(stripSearchCall(stripSkillCall(text)));
+    }
+    function makeToolObj(kind, name, detail, extra) {
+        const o = { kind: kind || 'tool', name: name || '工具', detail: String(detail == null ? '' : detail).slice(0, 4000) };
+        if (extra && typeof extra === 'object') Object.assign(o, extra);
+        return o;
+    }
+    /** 给普通 OpenAI 兼容接口的原生 tools 声明列表 */
+    function buildNativeTools(conv) {
+        const p = conv ? providerOf(conv) : currentProvider();
+        if (!isStandardOpenAI(p)) return null;
+        const arr = [];
+        if (httpToolOn()) arr.push(HTTP_TOOL_SCHEMA);
+        if (settings.searchEnabled && p.tools !== false) arr.push(WEB_SEARCH_TOOL);
+        return arr.length ? arr : null;
+    }
+
     // ========== 识图 ==========
-    const pendingImages = [];   // 待发送的图片（dataURL）
     let visionBusy = false;
     // 发送锁：从「上屏」到「识图 + 回复」全程占住，避免两轮识图交叉导致图片串台
     let sendBusy = false;
@@ -3052,198 +3276,11 @@ Example structure:
         if (isGenerating) return;
         // waifu 模式：必须走多气泡流程，否则 ||| 拆出来的多条会全挤在一个气泡里
         if (isWaifuMode()) { runWaifuTurn(); return; }
-        turnConvId = activeConvId;
-        _turnMeta = null; _turnMetaConsumed = false;
+        // 普通模式直接复用统一的 runNormalTurn（含技能 / HTTP / 联网工具循环）
         const tailMsg = getMessages().slice(-1)[0];
         const regenOpts = (tailMsg && tailMsg.role === 'user' && Array.isArray(tailMsg.images) && tailMsg.images.length)
             ? { noImage: true, hasImages: true } : undefined;
-        const noImage = !!(regenOpts && regenOpts.noImage);
-
-        let prompt = fitPrompt(buildPrompt(userMsg, undefined, regenOpts));
-
-        // 创建AI气泡 - 修复：aiRow 已有 position:relative
-        const aiRow = document.createElement('div');
-        aiRow.className = 'msg-row assistant pop-in';
-        aiRow.innerHTML = getAvatarHTML(aiProfile, 'assistant');
-
-        const aiBubble = document.createElement('div');
-        aiBubble.className = `bubble ${settings.bubbleStyle} assistant`;
-        const aiContent = document.createElement('div');
-        aiContent.className = 'bubble-content';
-        aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
-        aiBubble.appendChild(aiContent);
-        const aiCol = document.createElement('div');
-        aiCol.className = 'bubble-col';
-        aiCol.appendChild(aiBubble);
-        aiRow.appendChild(aiCol);
-        messagesContainer.appendChild(aiRow);
-        scrollToBottom(true);
-        const think = makeThinkStream(aiCol, aiRow, aiBubble);
-
-        isGenerating = true;
-        updateInputState();
-        abortController = new AbortController();
-
-        // 空闲超时：每收到一段数据就重新计时，长回复不会被 90 秒整体时限砍断
-        let timeoutId = null;
-        const bumpTimeout = () => {
-            if (timeoutId) clearTimeout(timeoutId);
-            timeoutId = setTimeout(() => { if (abortController) abortController.abort(); }, REQUEST_TIMEOUT);
-        };
-        bumpTimeout();
-
-        // 注意：fullText 必须在 try 外声明，catch（含 AbortError）里要用它收尾
-        let fullText = '';
-        try {
-            const useNativeTools = settings.searchEnabled && !localSearchEnabled() && currentProvider().type === 'openai';
-            let chatMessages = buildMessages(userMsg, undefined, regenOpts);
-
-            const turn = await callChatRetry({
-                promptText: prompt,
-                messages: chatMessages,
-                rebuild: () => {
-                    prompt = fitPrompt(buildPrompt(userMsg, undefined, regenOpts));
-                    chatMessages = buildMessages(userMsg, undefined, regenOpts);
-                    return { promptText: prompt, messages: chatMessages };
-                },
-                signal: abortController.signal,
-                onActivity: bumpTimeout,
-                tools: useNativeTools ? [WEB_SEARCH_TOOL] : null,
-                onReasoning: think.onReasoning,
-                onDelta: (d) => {
-                    try{bumpTimeout();}catch(e){}
-                    think.onContent();
-                    fullText += d;
-                    const visible = stripGenimgStreaming(stripSearchCall(fullText));
-                    if (!visible && /@@search@@/.test(fullText)) {
-                        aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
-                        return;
-                    }
-                    throttledRender(aiContent, visible);
-                },
-            });
-            clearTimeout(timeoutId);
-
-            // 原生工具调用：模型自己决定要搜 → 真正执行 → 以 tool 消息回传 → 再答一次
-            let didNativeSearch = false;
-            if (useNativeTools && turn && Array.isArray(turn.toolCalls) && turn.toolCalls.length) {
-                const calls = turn.toolCalls.filter(c => c && c.name === 'web_search').slice(0, 3);
-                if (calls.length) {
-                    didNativeSearch = true;
-                    aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
-                    scrollToBottom();
-                    chatMessages.push({
-                        role: 'assistant',
-                        content: turn.text || '',
-                        tool_calls: calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
-                    });
-                    for (const c of calls) {
-                        let q = '';
-                        try { q = String(((JSON.parse(c.arguments || '{}') || {}).query) || ''); } catch (e) { q = String(c.arguments || ''); }
-                        q = q.trim() || String(userMsg).slice(0, 80);
-                        setBusyHint('正在联网搜索：' + q.slice(0, 26));
-                        let toolText = '';
-                        try {
-                            const payload = await tavilySearch(q);
-                            toolText = formatSearchResults(payload);
-                        } catch (e) {
-                            toolText = '搜索失败：' + (String(e && e.message) || '接口异常');
-                        }
-                        setBusyHint('');
-                        chatMessages.push({ role: 'tool', tool_call_id: c.id, content: toolText });
-                    }
-                    fullText = '';
-                    aiContent.innerHTML = '';
-                    await callChatRetry({
-                        promptText: prompt,
-                        messages: chatMessages,
-                        signal: abortController.signal,
-                        onActivity: bumpTimeout,
-                        tools: null,
-                        onReasoning: think.onReasoning,
-                        onDelta: (d) => { try{bumpTimeout();}catch(e){} think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
-                    });
-                }
-            }
-
-            if (settings.searchEnabled && !localSearchEnabled() && !didNativeSearch) {
-                const sq = parseSearchCall(fullText);
-                if (sq) {
-                    try {
-                        aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
-                        scrollToBottom();
-                        setBusyHint('正在联网搜索…');
-                        const payload = await tavilySearch(sq);
-                        const evidence = formatSearchResults(payload);
-                        setBusyHint('');
-                        const firstClean = stripSearchCall(fullText);
-                        const secondPrompt = prompt
-                            + (firstClean ? '\n' + firstClean + '\n' : '\n')
-                            + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制，必要时标注来源编号：\n'
-                            + evidence + '\n\n[AI]：';
-                        fullText = '';
-                        await callChatRetry({
-                            promptText: fitPrompt(secondPrompt),
-                            messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
-                            signal: abortController.signal,
-                            onActivity: bumpTimeout,
-                            onReasoning: think.onReasoning,
-                            onDelta: (d) => { try{bumpTimeout();}catch(e){} think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
-                        });
-                    } catch (e) {
-                        console.error('联网搜索失败', e);
-                        setBusyHint('');
-                        fullText = stripSearchCall(fullText);
-                        if (!fullText) fullText = '（联网搜索没成功：' + (String(e && e.message) || '接口异常') + '）';
-                        aiContent.innerHTML = renderMarkdown(fullText);
-                        highlightCode(aiContent);
-                    }
-                } else {
-                    fullText = stripSearchCall(fullText);
-                }
-            }
-
-            const { text, prompt: imgPrompt } = extractGenimg(fullText);
-            const final = filterAd(text);
-            if (final) {
-                finalRender(aiContent, final);
-                think.finish();
-                pushToTurnConv(think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() }));
-            } else {
-                aiRow.remove();
-            }
-            if (imgPrompt && !noImage && imageGenOn()) handleGenImage(imgPrompt);
-
-        } catch (err) {
-            clearTimeout(timeoutId);
-            if (err.name === 'AbortError') {
-                // 收尾必须用原始 Markdown 源文本：以前取 DOM 的 textContent，
-                // 存进去的是渲染后的纯文本，切回对话后代码块/公式/表格全都变回一堆符号
-                let stopped = '';
-                try { stopped = filterAd(extractGenimg(stripGenimgStreaming(stripSearchCall(stripSkillCall(fullText)))).text).trim(); } catch (e) { stopped = ''; }
-                if (stopped) {
-                    aiContent.innerHTML = renderMarkdown(stopped) + ' <span style="opacity:0.6;font-size:13px;">\u23f1 已停止</span>';
-                    try { highlightCode(aiContent); } catch (e) { }
-                    think.finish();
-                    pushToTurnConv(think.attach({ role: 'assistant', content: stopped, timestamp: Date.now(), id: uid() }));
-                } else {
-                    aiContent.innerHTML = '\u23f1 请求超时或已停止';
-                }
-            } else {
-                aiContent.innerHTML = `<div style="color:var(--danger);">\u26a0\ufe0f ${escapeHTML(err.message || '网络或服务异常')}</div><div class="msg-error-actions"><button class="msg-retry-btn" onclick="window.__retryRegenerate()">\ud83d\udd04 重试</button></div>`;
-                console.error('重新生成失败:', err);
-            }
-        } finally {
-            try { think.finish(); think.cleanup(); } catch (e) { }
-            isGenerating = false;
-            updateInputState();
-            abortController = null;
-            if (currentConv()) currentConv().updatedAt = Date.now();
-            saveAll();
-            updateContextUsage();
-            updateStats();
-            flushPendingLocalSessionSwitch();
-        }
+        await runNormalTurn(userMsg, regenOpts);
     }
 
     // 重试重新生成（挂到全局）
@@ -3475,157 +3512,234 @@ Example structure:
         // 注意：fullText 必须在 try 外声明，catch（含 AbortError）里要用它收尾
         let fullText = '';
         try {
-            const useNativeTools = settings.searchEnabled && !localSearchEnabled() && currentProvider().type === 'openai';
+            const pTurn = currentProvider();
+            const stdOA = isStandardOpenAI(pTurn);
+            const nativeToolDefs = buildNativeTools();
+            // 克制程度：本机 WebAPI 循环少（防官网限流），公益接口适度，其它 OpenAI 兼容接口放宽
+            const toolLimits = stdOA
+                ? { maxFollow: 8, maxHttp: 5, maxSearch: 4 }
+                : (pTurn.id === 'local' ? { maxFollow: 3, maxHttp: 2, maxSearch: 0 } : { maxFollow: 4, maxHttp: 3, maxSearch: 1 });
+            const extraParts = [];
             let chatMessages = buildMessages(userMsg, undefined, opts);
+            let skillLoaded = false;
+            let followUps = 0, httpUsed = 0, searchUsed = 0;
+            let finalTextRaw = '';
+            const closeThink = () => {
+                try { think.finish(); think.cleanup(); } catch (e) { }
+                const sn = thinkSnapshot(think);
+                if (sn.text) turnSeq.push({ type: 'think', text: sn.text, ms: sn.ms });
+            };
+            const showTool = (toolObj) => {
+                turnTools.push(toolObj);
+                turnSeq.push({ type: 'tool', kind: toolObj.kind, id: toolObj.id, name: toolObj.name, detail: toolObj.detail });
+                try { appendToolBlock(aiCol, aiRow, aiBubble, toolObj); } catch (e) { }
+            };
+            const restartThink = () => {
+                think = makeThinkStream(aiCol, aiRow, aiBubble);
+                aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                scrollToBottom();
+            };
 
-            const turn = await callChatRetry({
-                promptText: prompt,
-                messages: chatMessages,
-                rebuild: () => {
-                    prompt = fitPrompt(buildPrompt(userMsg, undefined, opts));
-                    chatMessages = buildMessages(userMsg, undefined, opts);
-                    return { promptText: prompt, messages: chatMessages };
-                },
-                signal: abortController.signal,
-                onActivity: bumpTimeout,
-                tools: useNativeTools ? [WEB_SEARCH_TOOL] : null,
-                onReasoning: think.onReasoning,
-                onDelta: (d) => {
-                    try{bumpTimeout();}catch(e){}
-                    think.onContent();
-                    fullText += d;
-                    const visible = stripGenimgStreaming(stripSearchCall(stripSkillStreaming(fullText)));
-                    if (!visible && (/@@search@@/.test(fullText) || /@@skill@@/.test(fullText) || /^\s*@/.test(fullText))) {
-                        aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
-                        return;
-                    }
-                    throttledRender(aiContent, visible);
-                },
-            });
-            clearTimeout(timeoutId);
-
-            // Skill 按需加载：模型先只输出 @@skill@@ 标记，前端注入完整技能说明后再请求一次；
-            // 第二轮由 DeepSeek 内置联网自己一次走完整个流程（不循环、不多轮，避免限流）
-            const skCall = parseSkillCall(fullText);
-            if (skCall && skillModuleAvailable()) {
-                const skDef = skillById(skCall.name);
-                if (skDef && convSkillEnabled(currentConv(), skDef.id)) {
-                    fullText = stripSkillCall(fullText);
-                    // 第一轮思考结束 → 工具调用块 → 第二轮重新开一个新的思考块（顺序：思考1 → 工具 → 思考2 → 正文）
-                    try { think.finish(); think.cleanup(); } catch (e) { }
-                    const _snap1 = thinkSnapshot(think);
-                    if (_snap1.text) turnSeq.push({ type: 'think', text: _snap1.text, ms: _snap1.ms });
-                    const toolObj = { kind: 'skill', id: skDef.id, name: skDef.name, detail: skDef.content };
-                    turnTools.push(toolObj);
-                    turnSeq.push({ type: 'tool', kind: 'skill', id: skDef.id, name: skDef.name, detail: skDef.content });
-                    try { appendToolBlock(aiCol, aiRow, aiBubble, toolObj); } catch (e) { }
-                    think = makeThinkStream(aiCol, aiRow, aiBubble);
-                    aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
-                    fullText = '';
-                    const skillExtra = buildSkillInjection(skDef);
-                    const skillOpts = { ...(opts || {}), skillLoaded: true };
-                    prompt = fitPrompt(buildPrompt(userMsg, skillExtra, skillOpts));
-                    chatMessages = buildMessages(userMsg, skillExtra, skillOpts);
-                    await callChatRetry({
-                        promptText: prompt,
-                        messages: chatMessages,
-                        signal: abortController.signal,
-                        onActivity: bumpTimeout,
-                        tools: null,
-                        onReasoning: think.onReasoning,
-                        onDelta: (d) => {
-                            try{bumpTimeout();}catch(e){}
-                            think.onContent();
-                            fullText += d;
-                            throttledRender(aiContent, stripGenimgStreaming(stripSearchCall(stripSkillStreaming(fullText))));
-                        },
-                    });
-                } else {
-                    fullText = stripSkillCall(fullText);
-                    if (!fullText) fullText = '（技能「' + skCall.name + '」不存在或已在当前对话中关闭）';
+            for (let step = 0; step <= toolLimits.maxFollow; step++) {
+                const stepOpts = { ...(opts || {}), skillLoaded };
+                const extraText = extraParts.join('\n\n');
+                if (!stdOA) {
+                    prompt = fitPrompt(buildPrompt(userMsg, extraText, stepOpts));
+                    chatMessages = buildMessages(userMsg, extraText, stepOpts);
                 }
-            }
-
-            // 原生工具调用：模型自己决定要搜 → 真正执行 → 以 tool 消息回传 → 再答一次
-            let didNativeSearch = false;
-            if (useNativeTools && turn && Array.isArray(turn.toolCalls) && turn.toolCalls.length) {
-                const calls = turn.toolCalls.filter(c => c && c.name === 'web_search').slice(0, 3);
-                if (calls.length) {
-                    didNativeSearch = true;
-                    aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
-                    scrollToBottom();
-                    chatMessages.push({
-                        role: 'assistant',
-                        content: turn.text || '',
-                        tool_calls: calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
-                    });
-                    for (const c of calls) {
-                        let q = '';
-                        try { q = String(((JSON.parse(c.arguments || '{}') || {}).query) || ''); } catch (e) { q = String(c.arguments || ''); }
-                        q = q.trim() || String(userMsg).slice(0, 80);
-                        setBusyHint('正在联网搜索：' + q.slice(0, 26));
-                        let toolText = '';
-                        try {
-                            const payload = await tavilySearch(q);
-                            toolText = formatSearchResults(payload);
-                        } catch (e) {
-                            toolText = '搜索失败：' + (String(e && e.message) || '接口异常');
+                fullText = '';
+                aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                const toolsForCall = stdOA ? (nativeToolDefs && nativeToolDefs.length ? nativeToolDefs : null) : null;
+                try { bumpTimeout(); } catch (e) { }
+                const stepTurn = await callChatRetry({
+                    promptText: prompt,
+                    messages: chatMessages,
+                    rebuild: () => {
+                        if (!stdOA) {
+                            const e2 = extraParts.join('\n\n');
+                            prompt = fitPrompt(buildPrompt(userMsg, e2, stepOpts));
+                            chatMessages = buildMessages(userMsg, e2, stepOpts);
                         }
-                        setBusyHint('');
-                        chatMessages.push({ role: 'tool', tool_call_id: c.id, content: toolText });
-                    }
-                    fullText = '';
-                    aiContent.innerHTML = '';
-                    await callChatRetry({
-                        promptText: prompt,
-                        messages: chatMessages,
-                        signal: abortController.signal,
-                        onActivity: bumpTimeout,
-                        tools: null,
-                        onReasoning: think.onReasoning,
-                        onDelta: (d) => { try{bumpTimeout();}catch(e){} think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
-                    });
-                }
-            }
+                        return { promptText: prompt, messages: chatMessages };
+                    },
+                    signal: abortController.signal,
+                    onActivity: bumpTimeout,
+                    tools: toolsForCall,
+                    onReasoning: think.onReasoning,
+                    onDelta: (d) => {
+                        try { bumpTimeout(); } catch (e) { }
+                        think.onContent();
+                        fullText += d;
+                        const visible = stripGenimgStreaming(stripTextToolStreaming(fullText));
+                        if (!visible && /^\s*@/.test(fullText)) {
+                            aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                            return;
+                        }
+                        throttledRender(aiContent, visible);
+                    },
+                });
+                clearTimeout(timeoutId);
 
-            if (settings.searchEnabled && !localSearchEnabled() && !didNativeSearch) {
-                const sq = parseSearchCall(fullText);
-                if (sq) {
-                    try {
-                        aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
-                        scrollToBottom();
-                        setBusyHint('正在联网搜索…');
-                        const payload = await tavilySearch(sq);
-                        const evidence = formatSearchResults(payload);
-                        setBusyHint('');
-                        const firstClean = stripSearchCall(fullText);
-                        const secondPrompt = prompt
-                            + (firstClean ? '\n' + firstClean + '\n' : '\n')
-                            + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制，必要时标注来源编号：\n'
-                            + evidence + '\n\n[AI]：';
-                        fullText = '';
-                        await callChatRetry({
-                            promptText: fitPrompt(secondPrompt),
-                            messages: withEvidence(buildMessages(userMsg), evidence, firstClean),
-                            signal: abortController.signal,
-                            onActivity: bumpTimeout,
-                            onReasoning: think.onReasoning,
-                            onDelta: (d) => { try{bumpTimeout();}catch(e){} think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(fullText)); },
+                // ① 原生工具调用（其它 OpenAI 兼容接口：http_request / web_search）
+                if (stdOA && stepTurn && Array.isArray(stepTurn.toolCalls) && stepTurn.toolCalls.length) {
+                    const allCalls = stepTurn.toolCalls.map((c, ci) => ({ id: (c && c.id) || ('call_' + ci + '_' + uid()), name: (c && c.name) || '', arguments: (c && c.arguments) || '{}' }));
+                    const calls = allCalls.filter(c => c.name === 'web_search' || c.name === 'http_request');
+                    if (calls.length) {
+                        const canRun = followUps < toolLimits.maxFollow;
+                        closeThink();
+                        chatMessages.push({
+                            role: 'assistant',
+                            content: stepTurn.text || '',
+                            tool_calls: allCalls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
                         });
-                    } catch (e) {
-                        console.error('联网搜索失败', e);
-                        setBusyHint('');
-                        fullText = stripSearchCall(fullText);
-                        if (!fullText) fullText = '（联网搜索没成功：' + (String(e && e.message) || '接口异常') + '）';
-                        aiContent.innerHTML = renderMarkdown(fullText);
-                        highlightCode(aiContent);
+                        for (const c of allCalls) {
+                            const cid = c.id;
+                            let toolText = '';
+                            if (c.name !== 'web_search' && c.name !== 'http_request') {
+                                chatMessages.push({ role: 'tool', tool_call_id: cid, name: c.name || 'tool', content: '不支持的工具：' + (c.name || '') });
+                                continue;
+                            }
+                            if (!canRun) {
+                                toolText = '工具调用次数已达本轮上限：请直接基于已有信息回答，不要再调用工具。';
+                            } else if (c.name === 'web_search') {
+                                if (!settings.searchEnabled || pTurn.tools === false) toolText = '联网搜索未开启。';
+                                else if (searchUsed >= toolLimits.maxSearch) toolText = '本轮联网搜索次数已用完，请直接回答。';
+                                else {
+                                    let q = '';
+                                    try { q = String(((JSON.parse(c.arguments || '{}') || {}).query) || ''); } catch (e) { q = String(c.arguments || ''); }
+                                    q = q.trim() || String(userMsg).slice(0, 80);
+                                    searchUsed++;
+                                    setBusyHint('正在联网搜索：' + q.slice(0, 26));
+                                    let ev = '';
+                                    try { ev = formatSearchResults(await tavilySearch(q)); }
+                                    catch (e) { ev = '搜索失败：' + (String(e && e.message) || '接口异常'); }
+                                    setBusyHint('');
+                                    toolText = ev;
+                                    showTool(makeToolObj('tool', '联网搜索', ('搜索：' + q + '\n' + ev).slice(0, 4000), { tool: 'web_search' }));
+                                }
+                            } else if (c.name === 'http_request') {
+                                if (!httpToolOn()) toolText = 'HTTP 工具未开启。';
+                                else if (httpUsed >= toolLimits.maxHttp) toolText = '本轮 HTTP 请求次数已用完，请直接基于已有信息回答。';
+                                else {
+                                    const args = parseHttpArgs(c.arguments || '');
+                                    if (!args) {
+                                        toolText = '【HTTP 工具结果】参数无效：至少需要合法的 url。';
+                                    } else {
+                                        httpUsed++;
+                                        setBusyHint('正在请求：' + args.method + ' ' + String(args.url).slice(0, 40) + '…');
+                                        const r = await executeHttpTool(args);
+                                        setBusyHint('');
+                                        toolText = formatHttpToolResult(args, r);
+                                        showTool(makeToolObj('tool', 'HTTP 请求', httpToolBlockDetail(args, r), { tool: 'http_request' }));
+                                    }
+                                }
+                            }
+                            chatMessages.push({ role: 'tool', tool_call_id: cid, name: c.name, content: toolText });
+                        }
+                        if (followUps < toolLimits.maxFollow) {
+                            followUps++;
+                            restartThink();
+                            continue;
+                        }
+                        // 次数用完：带 tools:null 让模型直接收尾
+                        aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                        fullText = '';
+                        try { bumpTimeout(); } catch (e) { }
+                        await callChatRetry({
+                            promptText: prompt, messages: chatMessages, signal: abortController.signal,
+                            onActivity: bumpTimeout, onReasoning: think.onReasoning, tools: null,
+                            onDelta: (d) => { try { bumpTimeout(); } catch (e) { } think.onContent(); fullText += d; throttledRender(aiContent, stripGenimgStreaming(stripTextToolStreaming(fullText))); },
+                        });
+                        clearTimeout(timeoutId);
+                        finalTextRaw = fullText; break;
                     }
-                } else {
-                    fullText = stripSearchCall(fullText);
                 }
-            }
 
-            const { text, prompt: imgPrompt } = extractGenimg(stripSkillCall(fullText));
+                // ② 技能加载（所有接口统一用 @@skill@@ 文本标记）
+                const skCall = !skillLoaded ? parseSkillCall(fullText) : null;
+                if (skCall && skillModuleAvailable()) {
+                    const skDef = skillById(skCall.name);
+                    if (skDef && convSkillEnabled(currentConv(), skDef.id) && followUps < toolLimits.maxFollow) {
+                        fullText = stripSkillCall(fullText);
+                        closeThink();
+                        showTool({ kind: 'skill', id: skDef.id, name: skDef.name, detail: skDef.content });
+                        skillLoaded = true;
+                        if (stdOA) chatMessages.push({ role: 'user', content: buildSkillInjection(skDef) });
+                        else extraParts.push(buildSkillInjection(skDef));
+                        followUps++;
+                        restartThink();
+                        continue;
+                    } else if (!skDef || !convSkillEnabled(currentConv(), skDef.id)) {
+                        fullText = stripSkillCall(fullText);
+                        if (!fullText) fullText = '（技能「' + skCall.name + '」不存在或已在当前对话中关闭）';
+                    }
+                }
+
+                // ③ 文本协议 HTTP（本机 WebAPI / 公益接口）
+                if (!stdOA && httpToolOn()) {
+                    const hc = parseHttpCall(fullText);
+                    if (hc) {
+                        if (followUps >= toolLimits.maxFollow) {
+                            fullText = stripAllToolCalls(fullText);
+                        } else if (!hc.args) {
+                            fullText = stripAllToolCalls(fullText);
+                            extraParts.push('【HTTP 工具】上一次调用格式无效（需要合法 JSON，至少包含 "url" 字段）。请按正确格式重新调用或直接回答。');
+                            followUps++;
+                            restartThink();
+                            continue;
+                        } else if (httpUsed >= toolLimits.maxHttp) {
+                            fullText = stripAllToolCalls(fullText);
+                            extraParts.push('【HTTP 工具】本轮 HTTP 请求次数已用完，请直接基于现有信息回答，不要再调用。');
+                            followUps++;
+                            restartThink();
+                            continue;
+                        } else {
+                            fullText = stripAllToolCalls(fullText);
+                            const args = hc.args;
+                            httpUsed++;
+                            closeThink();
+                            setBusyHint('正在请求：' + args.method + ' ' + String(args.url).slice(0, 40) + '…');
+                            const r = await executeHttpTool(args);
+                            setBusyHint('');
+                            showTool(makeToolObj('tool', 'HTTP 请求', httpToolBlockDetail(args, r), { tool: 'http_request' }));
+                            extraParts.push(formatHttpToolResult(args, r));
+                            followUps++;
+                            restartThink();
+                            continue;
+                        }
+                    }
+                }
+
+                // ④ 文本协议联网搜索（仅公益接口）
+                if (!stdOA && pTurn.type === 'free' && settings.searchEnabled) {
+                    const sq = parseSearchCall(fullText);
+                    if (sq) {
+                        if (followUps >= toolLimits.maxFollow || searchUsed >= toolLimits.maxSearch) {
+                            fullText = stripSearchCall(fullText);
+                        } else {
+                            const firstClean = stripSearchCall(fullText);
+                            searchUsed++;
+                            closeThink();
+                            setBusyHint('正在联网搜索：' + sq.slice(0, 24));
+                            let evidence = '';
+                            try { evidence = formatSearchResults(await tavilySearch(sq)); }
+                            catch (e) { evidence = '搜索失败：' + (String(e && e.message) || '接口异常'); }
+                            setBusyHint('');
+                            showTool(makeToolObj('tool', '联网搜索', ('搜索：' + sq + '\n' + evidence).slice(0, 4000), { tool: 'web_search' }));
+                            extraParts.push((firstClean ? firstClean + '\n\n' : '') + '【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n' + evidence);
+                            fullText = '';
+                            followUps++;
+                            restartThink();
+                            continue;
+                        }
+                    }
+                }
+
+                finalTextRaw = fullText;
+                break;
+            }
+            fullText = finalTextRaw || fullText;
+            const { text, prompt: imgPrompt } = extractGenimg(stripAllToolCalls(fullText));
             const final = filterAd(text);
             if (final) {
                 finalRender(aiContent, final);
@@ -4588,85 +4702,169 @@ Example structure:
                 }
                 if (ds.length) wOpts = Object.assign({}, wOpts || {}, { directImages: ds });
             }
-            let wPrompt = fitPrompt(buildPrompt(last.content, undefined, wOpts));
+            const pW = currentProvider();
+            const wStdOA = isStandardOpenAI(pW);
+            const wNativeDefs = buildNativeTools();
+            const wLimits = wStdOA
+                ? { maxFollow: 8, maxHttp: 5, maxSearch: 4 }
+                : (pW.id === 'local' ? { maxFollow: 3, maxHttp: 2, maxSearch: 0 } : { maxFollow: 4, maxHttp: 3, maxSearch: 1 });
+            const wExtra = [];
             let wMessages = buildMessages(last.content, undefined, wOpts);
-            const wNative = settings.searchEnabled && !localSearchEnabled() && currentProvider().type === 'openai';
-            const wTurn = await callChatRetry({
-                promptText: wPrompt,
-                messages: wMessages,
-                rebuild: () => {
-                    wPrompt = fitPrompt(buildPrompt(last.content, undefined, wOpts));
-                    wMessages = buildMessages(last.content, undefined, wOpts);
-                    return { promptText: wPrompt, messages: wMessages };
-                },
-                signal: abortController.signal,
-                tools: wNative ? [WEB_SEARCH_TOOL] : null,
-                onDelta: (d) => { fullText += d; },
-            });
-
-            let wDidSearch = false;
-            if (wNative && wTurn && Array.isArray(wTurn.toolCalls) && wTurn.toolCalls.length) {
-                const calls = wTurn.toolCalls.filter(c => c && c.name === 'web_search').slice(0, 3);
-                if (calls.length) {
-                    wDidSearch = true;
-                    wMessages.push({
-                        role: 'assistant',
-                        content: wTurn.text || '',
-                        tool_calls: calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
-                    });
-                    for (const c of calls) {
-                        let q = '';
-                        try { q = String(((JSON.parse(c.arguments || '{}') || {}).query) || ''); } catch (e) { q = String(c.arguments || ''); }
-                        q = q.trim() || String(last.content || '').slice(0, 80);
-                        setBusyHint('正在联网搜索：' + q.slice(0, 26));
-                        let toolText = '';
-                        try { toolText = formatSearchResults(await tavilySearch(q)); }
-                        catch (e) { toolText = '搜索失败：' + (String(e && e.message) || '接口异常'); }
-                        setBusyHint('');
-                        wMessages.push({ role: 'tool', tool_call_id: c.id, content: toolText });
-                    }
-                    fullText = '';
-                    await callChatRetry({
-                        promptText: wPrompt,
-                        messages: wMessages,
-                        signal: abortController.signal,
-                        tools: null,
-                        onDelta: (d) => { fullText += d; },
-                    });
+            let wPrompt = fitPrompt(buildPrompt(last.content, undefined, wOpts));
+            let wSkillLoaded = false, wFollow = 0, wHttp = 0, wSearch = 0, wFinal = '';
+            const wResetTyping = () => { typing.content.innerHTML = '<div class="typing-bubble"><i></i><i></i><i></i></div>'; };
+            const wBusy = (t) => { try { setBusyHint(t || ''); } catch (e) { } };
+            for (let step = 0; step <= wLimits.maxFollow; step++) {
+                const wStepOpts = Object.assign({}, wOpts || {}, { skillLoaded: wSkillLoaded });
+                const wExtraText = wExtra.join('\n\n');
+                if (!wStdOA) {
+                    wPrompt = fitPrompt(buildPrompt(last.content, wExtraText, wStepOpts));
+                    wMessages = buildMessages(last.content, wExtraText, wStepOpts);
                 }
-            }
+                fullText = '';
+                wBusy('');
+                const wTools = wStdOA && wNativeDefs && wNativeDefs.length ? wNativeDefs : null;
+                const wTurn = await callChatRetry({
+                    promptText: wPrompt,
+                    messages: wMessages,
+                    rebuild: () => {
+                        if (!wStdOA) {
+                            const e2 = wExtra.join('\n\n');
+                            wPrompt = fitPrompt(buildPrompt(last.content, e2, wStepOpts));
+                            wMessages = buildMessages(last.content, e2, wStepOpts);
+                        }
+                        return { promptText: wPrompt, messages: wMessages };
+                    },
+                    signal: abortController.signal,
+                    tools: wTools,
+                    onDelta: (d) => { fullText += d; },
+                });
 
-            if (settings.searchEnabled && !localSearchEnabled() && !wDidSearch) {
-                const sq = parseSearchCall(fullText);
-                if (sq) {
-                    try {
-                        typing.content.innerHTML = '<div class="typing-bubble"><i></i><i></i><i></i></div>';
-                        setBusyHint('正在联网搜索…');
-                        const payload = await tavilySearch(sq);
-                        const evidence = formatSearchResults(payload);
-                        setBusyHint('');
-                        const firstClean = stripSearchCall(fullText);
-                        const basePrompt = fitPrompt(buildPrompt(last.content));
-                        const secondPrompt = basePrompt
-                            + (firstClean ? '\n' + firstClean + '\n' : '\n')
-                            + '\n【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n'
-                            + evidence + '\n\n[AI]：';
-                        fullText = '';
-                        await callChatRetry({
-                            promptText: fitPrompt(secondPrompt),
-                            messages: withEvidence(buildMessages(last.content), evidence, firstClean),
-                            signal: abortController.signal,
-                            onDelta: (d) => { fullText += d; },
+                // ① 原生工具调用（其它 OpenAI 兼容接口）
+                if (wStdOA && wTurn && Array.isArray(wTurn.toolCalls) && wTurn.toolCalls.length) {
+                    const allCalls = wTurn.toolCalls.map((c, ci) => ({ id: (c && c.id) || ('call_' + ci + '_' + uid()), name: (c && c.name) || '', arguments: (c && c.arguments) || '{}' }));
+                    const calls = allCalls.filter(c => c.name === 'web_search' || c.name === 'http_request');
+                    if (calls.length) {
+                        const canRun = wFollow < wLimits.maxFollow;
+                        wMessages.push({
+                            role: 'assistant',
+                            content: wTurn.text || '',
+                            tool_calls: allCalls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
                         });
-                    } catch (e) {
-                        console.error('联网搜索失败', e);
-                        setBusyHint('');
-                        fullText = stripSearchCall(fullText) || '（联网搜索没成功：' + (String(e && e.message) || '接口异常') + '）';
+                        for (const c of allCalls) {
+                            const cid = c.id;
+                            let toolText = '';
+                            if (c.name !== 'web_search' && c.name !== 'http_request') {
+                                wMessages.push({ role: 'tool', tool_call_id: cid, name: c.name || 'tool', content: '不支持的工具：' + (c.name || '') });
+                                continue;
+                            }
+                            if (!canRun) toolText = '工具调用次数已达本轮上限：请直接基于已有信息回答，不要再调用工具。';
+                            else if (c.name === 'web_search') {
+                                if (!settings.searchEnabled || pW.tools === false) toolText = '联网搜索未开启。';
+                                else if (wSearch >= wLimits.maxSearch) toolText = '本轮联网搜索次数已用完，请直接回答。';
+                                else {
+                                    let q = '';
+                                    try { q = String(((JSON.parse(c.arguments || '{}') || {}).query) || ''); } catch (e) { q = String(c.arguments || ''); }
+                                    q = q.trim() || String(last.content || '').slice(0, 80);
+                                    wSearch++;
+                                    wBusy('正在联网搜索：' + q.slice(0, 26));
+                                    try { toolText = formatSearchResults(await tavilySearch(q)); }
+                                    catch (e) { toolText = '搜索失败：' + (String(e && e.message) || '接口异常'); }
+                                    wBusy('');
+                                }
+                            } else if (c.name === 'http_request') {
+                                if (!httpToolOn()) toolText = 'HTTP 工具未开启。';
+                                else if (wHttp >= wLimits.maxHttp) toolText = '本轮 HTTP 请求次数已用完，请直接基于已有信息回答。';
+                                else {
+                                    const args = parseHttpArgs(c.arguments || '');
+                                    if (!args) toolText = '【HTTP 工具结果】参数无效：至少需要合法的 url。';
+                                    else {
+                                        wHttp++;
+                                        wBusy('正在请求：' + args.method + ' ' + String(args.url).slice(0, 36) + '…');
+                                        const r = await executeHttpTool(args);
+                                        wBusy('');
+                                        toolText = formatHttpToolResult(args, r);
+                                    }
+                                }
+                            }
+                            wMessages.push({ role: 'tool', tool_call_id: cid, name: c.name, content: toolText });
+                        }
+                        if (wFollow < wLimits.maxFollow) { wFollow++; wResetTyping(); continue; }
+                        wResetTyping(); fullText = '';
+                        await callChatRetry({ promptText: wPrompt, messages: wMessages, signal: abortController.signal, tools: null, onDelta: (d) => { fullText += d; } });
+                        wFinal = fullText; break;
                     }
-                } else {
-                    fullText = stripSearchCall(fullText);
                 }
+
+                // ② 技能加载（所有接口统一文本标记）
+                const skCall = !wSkillLoaded ? parseSkillCall(fullText) : null;
+                if (skCall && skillModuleAvailable()) {
+                    const skDef = skillById(skCall.name);
+                    if (skDef && convSkillEnabled(conv, skDef.id) && wFollow < wLimits.maxFollow) {
+                        fullText = stripSkillCall(fullText);
+                        wBusy('正在加载技能：' + skDef.name);
+                        wSkillLoaded = true;
+                        if (wStdOA) wMessages.push({ role: 'user', content: buildSkillInjection(skDef) });
+                        else wExtra.push(buildSkillInjection(skDef));
+                        wFollow++;
+                        wResetTyping();
+                        continue;
+                    } else if (!skDef || !convSkillEnabled(conv, skDef.id)) {
+                        fullText = stripSkillCall(fullText);
+                        if (!fullText) fullText = '（技能「' + skCall.name + '」不存在或已在当前对话中关闭）';
+                    }
+                }
+
+                // ③ 文本协议 HTTP
+                if (!wStdOA && httpToolOn()) {
+                    const hc = parseHttpCall(fullText);
+                    if (hc) {
+                        if (wFollow >= wLimits.maxFollow) fullText = stripAllToolCalls(fullText);
+                        else if (!hc.args) {
+                            fullText = stripAllToolCalls(fullText);
+                            wExtra.push('【HTTP 工具】上一次调用格式无效（需要合法 JSON，至少包含 "url" 字段）。请按正确格式重新调用或直接回答。');
+                            wFollow++; wResetTyping(); continue;
+                        } else if (wHttp >= wLimits.maxHttp) {
+                            fullText = stripAllToolCalls(fullText);
+                            wExtra.push('【HTTP 工具】本轮 HTTP 请求次数已用完，请直接基于现有信息回答，不要再调用。');
+                            wFollow++; wResetTyping(); continue;
+                        } else {
+                            fullText = stripAllToolCalls(fullText);
+                            const args = hc.args; wHttp++;
+                            wBusy('正在请求：' + args.method + ' ' + String(args.url).slice(0, 36) + '…');
+                            const r = await executeHttpTool(args);
+                            wBusy('');
+                            wExtra.push(formatHttpToolResult(args, r));
+                            wFollow++; wResetTyping(); continue;
+                        }
+                    }
+                }
+
+                // ④ 文本协议联网搜索（仅公益接口）
+                if (!wStdOA && pW.type === 'free' && settings.searchEnabled) {
+                    const sq = parseSearchCall(fullText);
+                    if (sq) {
+                        if (wFollow >= wLimits.maxFollow || wSearch >= wLimits.maxSearch) fullText = stripSearchCall(fullText);
+                        else {
+                            const firstClean = stripSearchCall(fullText);
+                            wSearch++;
+                            wResetTyping();
+                            wBusy('正在联网搜索：' + sq.slice(0, 24));
+                            let evidence = '';
+                            try { evidence = formatSearchResults(await tavilySearch(sq)); }
+                            catch (e) { evidence = '搜索失败：' + (String(e && e.message) || '接口异常'); }
+                            wBusy('');
+                            wExtra.push((firstClean ? firstClean + '\n\n' : '') + '【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n' + evidence);
+                            fullText = '';
+                            wFollow++; wResetTyping(); continue;
+                        }
+                    }
+                }
+
+                wFinal = fullText; break;
             }
+            fullText = stripAllToolCalls(wFinal || fullText);
+            wBusy('');
             typing.row.remove();
             // 生成期间用户又发了新消息 → 这轮回复已经过时，丢掉重来（否则会答非所问）
             const lastUserNow = [...getMessages()].reverse().find(m => m.role === 'user');
@@ -6863,22 +7061,21 @@ ${chunkBlock}
         else hint.textContent = n + ' 字符 · 过长：每轮都会随请求发送，免费接口可能因此断流（已自动重试）。建议压到 600 字符以内。';
     }
 
+    function refreshHttpToolHint() {
+        const el = $('#http-tool-hint');
+        if (!el) return;
+        const cb = $('#set-httptool');
+        const on = cb ? cb.checked : settings.httpToolEnabled !== false;
+        if (!on) { el.textContent = '已关闭：模型不能调用 HTTP 工具（技能里需要联网的步骤会改用其它可用联网方式或无法执行）。'; return; }
+        el.textContent = IS_APP
+            ? 'APK 原生 HTTP 工具：支持 GET/POST/PUT/PATCH/DELETE，可访问公开 http(s) 接口并读取网页正文（自动拦截本机/内网地址）。所有接口、普通与 Waifu 模式都可调用，无需手动加载。'
+            : '⚠️ 当前是纯网页预览版：HTTP 工具走浏览器 fetch，受跨域（CORS）限制，只能访问允许跨域的公开接口，很多网页/接口会请求失败；完整 HTTP 工具能力请使用 APK。';
+    }
     // ========== 设置面板：技能（Skill）管理 ==========
     function refreshSkillScopeHint() {
         const el = $('#skill-scope-hint');
         if (!el) return;
-        const conv = currentConv();
-        let why = '';
-        try {
-            const p = currentProvider();
-            if (!conv) why = '尚未选中对话：启停状态会写入当前对话（新建对话后生效）。';
-            else if (p.id !== 'local') why = '当前对话不是「本机网页 API」，技能不会加载。';
-            else if (conv.mode === 'waifu') why = '当前对话是 Waifu 模式，技能只在普通模式加载。';
-            else if (!localSearchEnabled()) why = '本机网页 API 的官网内置联网未开启，技能不会加载。';
-        } catch (e) { }
-        el.textContent = why
-            ? ('技能只在本机网页 API + 普通模式 + 开启内置联网时按需加载。' + why + ' 启停状态跟随对话保存。')
-            : '已满足启用条件：技能只在本机网页 API + 普通模式 + 开启内置联网时按需加载；启停状态跟随当前对话保存。';
+        el.textContent = '技能全局通用：所有接口（本机 WebAPI / 公益接口 / 其它 OpenAI 兼容接口）以及普通模式、Waifu 模式都能按需加载；需要联网或查询接口时由 HTTP 工具（或接口自带联网）完成。启停状态跟随当前对话保存。';
     }
 
     function renderSkillSettings() {
@@ -6949,7 +7146,6 @@ ${chunkBlock}
             $('#sk-desc').value = '';
             $('#sk-content').value = '';
             $('#sk-import').value = '';
-            if ($('#sk-cat')) $('#sk-cat').value = 'prompt';
             setTimeout(() => { try { $('#sk-name').focus(); } catch (e) { } }, 50);
         }
     }
@@ -6967,9 +7163,8 @@ ${chunkBlock}
         const name = String((o && o.name) || '').trim();
         const desc = String((o && o.desc) || '').trim();
         const content = String((o && o.content) || '').trim();
-        const cat = (o && (o.category === 'net' || o.cat === 'net')) ? 'net' : 'prompt';
         if (!name || !content) throw new Error('需要 name 和 content 字段');
-        return { name, desc, content, cat };
+        return { name, desc, content };
     }
 
     function syncLocalSearchPromptUI() {
@@ -7043,6 +7238,8 @@ ${chunkBlock}
         $('#set-search').checked = !!settings.searchEnabled;
         $('#set-searchsource').value = settings.searchSource || 'public';
         $('#set-searchkey').value = settings.tavilyKey || '';
+        if ($('#set-httptool')) $('#set-httptool').checked = settings.httpToolEnabled !== false;
+        refreshHttpToolHint();
         refreshSearchToggle();
         if ($('#set-selfportrait')) {
             $('#set-selfportrait').value = settings.selfPortrait || '';
@@ -7096,6 +7293,7 @@ ${chunkBlock}
         { const _ig = $('#set-imagegen'); if (_ig && !_ig.disabled) settings.imageGenEnabled = !!_ig.checked; }
         settings.visionEnabled = $('#set-vision').checked;
         settings.searchEnabled = $('#set-search').checked;
+        if ($('#set-httptool')) settings.httpToolEnabled = !!$('#set-httptool').checked;
         settings.searchSource = $('#set-searchsource').value;
         settings.tavilyKey = ($('#set-searchkey').value || '').trim();
         savePromptsFromUI();
@@ -7541,7 +7739,6 @@ ${chunkBlock}
                     $('#sk-name').value = o.name;
                     $('#sk-desc').value = o.desc;
                     $('#sk-content').value = o.content;
-                    if ($('#sk-cat')) $('#sk-cat').value = o.cat || 'prompt';
                     showToast('已解析并填入，可检查后保存', 'success', 1800);
                 } catch (e) { showToast('解析失败：' + (e.message || '格式不对'), 'error', 2200); }
             });
@@ -7550,10 +7747,9 @@ ${chunkBlock}
                 const name = ($('#sk-name').value || '').trim();
                 const desc = ($('#sk-desc').value || '').trim();
                 const content = ($('#sk-content').value || '').trim();
-                const cat = ($('#sk-cat') && $('#sk-cat').value === 'net') ? 'net' : 'prompt';
                 if (!name || !content) { showToast('技能名称和执行步骤都要填', 'error', 2000); return; }
                 if (allSkills().some(x => x.name === name)) { showToast('已有同名技能，换个名字', 'error', 2000); return; }
-                const sk = { id: 'custom_' + uid(), name: name.slice(0, 40), desc: desc.slice(0, 200), content, cat };
+                const sk = { id: 'custom_' + uid(), name: name.slice(0, 40), desc: desc.slice(0, 200), content };
                 settings.customSkills = Array.isArray(settings.customSkills) ? settings.customSkills : [];
                 settings.customSkills.push(sk);
                 const c = currentConv();
@@ -7985,6 +8181,12 @@ ${chunkBlock}
             });
             $('#set-vision').addEventListener('change', () => {
                 settings.visionEnabled = $('#set-vision').checked;
+                saveAll();
+            });
+            const setHttpTool = $('#set-httptool');
+            if (setHttpTool) setHttpTool.addEventListener('change', () => {
+                settings.httpToolEnabled = !!setHttpTool.checked;
+                refreshHttpToolHint();
                 saveAll();
             });
             $('#set-search').addEventListener('change', () => {
@@ -8443,6 +8645,17 @@ ${chunkBlock}
                 (settings.providers || []).forEach(pr => { if (pr && pr.id === 'local' && (!pr.maxChars || pr.maxChars === 38000)) pr.maxChars = 40000; });
             } catch (e) { }
             settings._defaultsV9 = true;
+            saveAll();
+        }
+        // v10：本机联网提示词不再暴露内部检索语法；清掉老用户本地存下的旧模板（含 site: / view_source / num_lines / search( 等）
+        if (!settings._defaultsV10) {
+            try {
+                const oldLS = settings.prompts && settings.prompts.localSearch;
+                if (typeof oldLS === 'string' && /view_source|num_lines|site:|search\(/.test(oldLS)) {
+                    delete settings.prompts.localSearch;
+                }
+            } catch (e) { }
+            settings._defaultsV10 = true;
             saveAll();
         }
         ensureProviders();

@@ -83,6 +83,8 @@ src = src.replace(/\}\)\(\);\s*$/, `
         localModeOf, setLocalMode, ensureLocalConvMode, dsPendingMsgs, dsTagMsg, dsSettleTurn, parseDsMeta, dsHasBackfill,
         dsPickSidFromTurn, syncDsBindFromNative, dsBindResetToSeed, isStandardOpenAI, openAiEndpoint, fetchOpenAiModelList,
         providerContextTokens, providerWarnTokens, parseUsage, noteOpenAiUsage, invalidateOaUsage,
+        parseHttpArgs, parseHttpCall, stripHttpCall, stripTextToolStreaming, httpToolPromptBlock, httpToolOn,
+        capabilityProfile, capabilityBlock, isBlockedHttpHost, stripAllToolCalls, buildNativeTools, makeToolObj, httpToolBlockDetail,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -504,35 +506,49 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('stripSkillStreaming 正常文本不动', T.stripSkillStreaming('你好呀') === '你好呀');
 
     const ids = T.allSkills().map(x => x.id);
-    ok('内置技能包含 梗鲸表情包/动漫美少女图片/计算/PDF/技能创建器，且已移除 网页API侦查 / GitHub速查',
-        ['meme', 'anime_pic', 'calc', 'pdf_read', 'skill_creator'].every(x => ids.includes(x))
-        && !ids.includes('github') && !ids.includes('recon_webapi') && ids.length === 5);
+    ok('内置技能包含 梗鲸表情包/动漫美少女图片/计算/技能创建器，已删 PDF 精读且共 4 个',
+        ['meme', 'anime_pic', 'calc', 'skill_creator'].every(x => ids.includes(x))
+        && !ids.includes('pdf_read') && !ids.includes('github') && !ids.includes('recon_webapi') && ids.length === 4);
     const c1 = { skills: { enabled: {} } };
     ok('对话内技能默认启用', T.convSkillEnabled(c1, 'meme') === true);
     T.setConvSkillEnabled(c1, 'meme', false);
     ok('单个对话可关闭技能且不影响默认', T.convSkillEnabled(c1, 'meme') === false && T.convSkillEnabled({}, 'meme') === true);
     const inj = T.buildSkillInjection(T.allSkills().find(x => x.id === 'meme'));
-    ok('技能注入文本包含流程并禁止再次调用', /site:aigengtu\.com/.test(inj) && /不要输出 @@skill@@/.test(inj));
+    ok('技能注入文本包含流程并禁止再次调用', /aigengtu\.com\/archive/.test(inj) && /不要输出 @@skill@@/.test(inj));
     ok('注入包含不暴露台词/大肥鱼说字段的要求', /不要写出「台词」「大肥鱼说」/.test(inj));
     const lsp = T.getPrompt('localSearch');
-    ok('本机联网能力说明包含已实测能力', /site:/.test(lsp) && /loc\/num_lines/.test(lsp) && /PDF/.test(lsp));
-    ok('本机联网能力说明包含 view_source 与灵活兜底', /view_source/.test(lsp) && /不是穷举/.test(lsp) && /自行判断使用/.test(lsp));
-    ok('本机联网能力说明不列举不可靠语法', !/括号\s*OR|before:|-排除词/.test(lsp));
+    ok('本机联网能力提示已去除内部语法', /联网/.test(lsp) && !/view_source|num_lines|site:/.test(lsp) && /不要编造/.test(lsp));
     const animeSkill = T.allSkills().find(x => x.id === 'anime_pic');
-    ok('动漫美少女技能补全多端点', /\/bg\/\?type=json/.test(animeSkill.content) && /moemp/.test(animeSkill.content) && /\/acg\/\?type=json/.test(animeSkill.content));
+    ok('动漫美少女技能改为 HTTP 工具调用', /HTTP/.test(animeSkill.content) && /\/bg\/\?type=json|\/acg\/\?type=json|moemp/.test(animeSkill.content));
     const imp = T.parseSkillImport('说明\n```skill\n{"name":"天气查询","desc":"查天气","content":"打开 wttr.in 查询"}\n```');
     ok('parseSkillImport 解析 skill 代码块', imp.name === '天气查询' && imp.desc === '查天气' && imp.content === '打开 wttr.in 查询');
     ok('skills 默认设置存在', Array.isArray(T.freshSettings().customSkills));
     ok('技能创建器排第一且已无 recon_webapi/github', T.allSkills()[0].id === 'skill_creator' && !T.allSkills().some(x => x.id === 'recon_webapi' || x.id === 'github'));
-    ok('技能分类：skill_creator 纯描述 / 其他内置联网',
-        T.allSkills().find(x => x.id === 'skill_creator').cat === 'prompt'
-        && T.allSkills().find(x => x.id === 'meme').cat === 'net');
-    ok('技能目录按类别标注且无优先级/不必加载说法',
-        /\[联网型\]/.test(T.skillCatalogBlock()) && /\[纯描述型\]/.test(T.skillCatalogBlock())
-        && !/不必加载技能/.test(T.skillCatalogBlock()) && /不是二选一/.test(T.skillCatalogBlock()));
-    const impNet = T.parseSkillImport('```skill\n{"name":"接口侦查","desc":"查接口","category":"net","content":"用 open 读 JSON"}\n```');
-    ok('parseSkillImport 支持 category 分类', impNet.cat === 'net');
-    ok('skill_creator 要求创建前先加载且输出 category', (() => { const x = T.allSkills().find(x => x.id === 'skill_creator'); return /必须先输出 @@skill@@/.test(x.content) && /"category"/.test(x.content); })());
+    ok('技能已移除分类字段', T.allSkills().every(x => x.cat === undefined));
+    ok('技能目录不再按联网型/纯描述型分类', !/\[联网型\]/.test(T.skillCatalogBlock()) && !/\[纯描述型\]/.test(T.skillCatalogBlock()) && /@@skill@@/.test(T.skillCatalogBlock()));
+    const impNet = T.parseSkillImport('```skill\n{"name":"接口侦查","desc":"查接口","category":"net","content":"用 HTTP 请求 JSON"}\n```');
+    ok('parseSkillImport 忽略旧 category 字段', impNet.name === '接口侦查' && impNet.cat === undefined);
+    ok('skill_creator 要求创建前先加载且用 HTTP 工具，不输出 category', (() => { const x = T.allSkills().find(x => x.id === 'skill_creator'); return /必须先输出 @@skill@@/.test(x.content) && /HTTP 工具/.test(x.content) && !/"category"/.test(x.content); })());
+    // HTTP 工具
+    ok('httpToolPromptBlock 含 @@http@@ 格式与防编造要求', /@@http@@/.test(T.httpToolPromptBlock()) && /严禁编造/.test(T.httpToolPromptBlock()));
+    ok('parseHttpCall 解析文本标记', (() => { const h = T.parseHttpCall('@@http@@ {"method":"POST","url":"https://api.mathjs.org/v4/?expr=2%2B2"} @@end@@'); return h && h.args && h.args.method === 'POST' && /mathjs/.test(h.args.url); })());
+    ok('parseHttpCall 容忍残缺标记', (() => { const h = T.parseHttpCall('前文\n@@http@@ {"url":"https://example.com/a"}'); return h && h.args && h.args.url === 'https://example.com/a'; })());
+    ok('parseHttpCall 非 http 标记返回 null', T.parseHttpCall('普通文本没有工具') === null);
+    ok('parseHttpArgs 非法 JSON 也能兜底抽 url', (() => { const a = T.parseHttpArgs('GET https://example.com/x'); return a && a.url === 'https://example.com/x' && a.method === 'GET'; })());
+    ok('parseHttpArgs 方法白名单', T.parseHttpArgs('{"method":"TRACE","url":"https://example.com"}').method === 'GET');
+    ok('stripHttpCall 去掉完整标记', T.stripHttpCall('@@http@@ {"url":"https://example.com"} @@end@@') === '');
+    ok('stripTextToolStreaming 隐藏半截标记', T.stripTextToolStreaming('你好\n@@ht') === '你好\n' && T.stripTextToolStreaming('结果@@http@@ {"url":"http') === '结果');
+    ok('stripTextToolStreaming 正常文本不动', T.stripTextToolStreaming('你好呀') === '你好呀');
+    ok('stripAllToolCalls 清除全部文本标记', T.stripAllToolCalls('A@@skill@@ {"name":"calc"} @@end@@B@@http@@ {"url":"https://x.com"} @@end@@C@@search@@ {"query":"q"} @@end@@D') === 'ABCD');
+    ok('isBlockedHttpHost 拦截内网与回环', T.isBlockedHttpHost('localhost') && T.isBlockedHttpHost('127.0.0.1') && T.isBlockedHttpHost('192.168.1.2') && T.isBlockedHttpHost('10.0.0.5') && T.isBlockedHttpHost('::1'));
+    ok('isBlockedHttpHost 放行公网域名', !T.isBlockedHttpHost('api.mathjs.org') && !T.isBlockedHttpHost('aigengtu.com'));
+    ok('httpToolOn 默认开启且可关闭', (() => { const old = T.settings.httpToolEnabled; T.settings.httpToolEnabled = undefined; const a = T.httpToolOn(); T.settings.httpToolEnabled = false; const b = T.httpToolOn(); T.settings.httpToolEnabled = old; return a === true && b === false; })());
+    const _withProv = (id, fn) => { const oldP = T.settings.providers, oldC = T.conversations[cid].providerId, oldS = T.settings.searchEnabled; if (id && !T.settings.providers.some(x => x.id === id)) T.settings.providers = (T.settings.providers || []).concat([{ id, type: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'k', model: 'm' }]); T.conversations[cid].providerId = id; try { return fn(); } finally { T.settings.providers = oldP; T.conversations[cid].providerId = oldC; T.settings.searchEnabled = oldS; } };
+    ok('buildNativeTools：标准 OpenAI 给出 http_request/web_search', _withProv('oa1', () => { T.settings.searchEnabled = true; const t = T.buildNativeTools() || []; return t.some(x => x.function && x.function.name === 'http_request') && t.some(x => x.function && x.function.name === 'web_search'); }));
+    ok('buildNativeTools：本机/公益接口不走原生工具', _withProv('free', () => T.buildNativeTools() === null));
+    ok('capabilityBlock：文本 HTTP 提示含 @@http@@ 且与本机内置联网分开说明', _withProv('free', () => { const b = T.capabilityBlock(T.capabilityProfile()); return /@@http@@/.test(b) && /由前端真实执行/.test(b); }));
+    ok('capabilityBlock：标准 OpenAI 走原生 http_request 而非文本标记', _withProv('oa2', () => { const b = T.capabilityBlock(T.capabilityProfile()); return /http_request 工具/.test(b) && !/@@http@@/.test(b); }));
+    ok('capabilityProfile：技能全局可用（不区分接口与模式）', _withProv('free', () => T.capabilityProfile({ idle: true }).skills === false && T.capabilityProfile().skills === true));
     ok('预设会话 DeepSeek娘字段完整且默认本机绑定', T.PRESET_DEEPSEEK_GIRL.title === 'DeepSeek娘'
         && /DeepSeek娘/.test(T.PRESET_DEEPSEEK_GIRL.systemPrompt)
         && /Photorealistic 8k/.test(T.PRESET_DEEPSEEK_GIRL.selfPortrait)

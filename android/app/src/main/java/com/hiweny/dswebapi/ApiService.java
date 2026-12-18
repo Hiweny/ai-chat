@@ -802,6 +802,10 @@ public class ApiService extends Service {
             OpenAiProxy.handle(req, res);
             return;
         }
+        if ("/api/http".equals(p)) {
+            HttpTool.handle(req, res);
+            return;
+        }
         if (p.startsWith("/app/") || "/app".equals(p) || "/app/index.html".equals(p)) {
             serveApp(p, res);
             return;
