@@ -83,7 +83,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         localModeOf, setLocalMode, ensureLocalConvMode, dsPendingMsgs, dsTagMsg, dsSettleTurn, parseDsMeta, dsHasBackfill,
         dsPickSidFromTurn, syncDsBindFromNative, dsBindResetToSeed, isStandardOpenAI, openAiEndpoint, fetchOpenAiModelList,
         providerContextTokens, providerWarnTokens, parseUsage, noteOpenAiUsage, invalidateOaUsage,
-        parseHttpArgs, parseHttpCall, stripHttpCall, stripTextToolStreaming, httpToolPromptBlock, httpToolOn, parseTavilyUsage, fmtTavilyUsageLine,
+        parseHttpArgs, parseHttpCall, stripHttpCall, stripTextToolStreaming, httpToolPromptBlock, httpToolOn, parseTavilyUsage, fmtTavilyQuota, renderTavilyQuotaHTML,
         capabilityProfile, capabilityBlock, isBlockedHttpHost, stripAllToolCalls, buildNativeTools, makeToolObj, httpToolBlockDetail,
         tavilyExtract, formatExtractResults, parseFetchCall, stripFetchCall, fetchPromptBlock, WEB_FETCH_TOOL, WEB_SEARCH_TOOL,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
@@ -550,8 +550,13 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('parseHttpArgs 非法 JSON 也能兜底抽 url', (() => { const a = T.parseHttpArgs('GET https://example.com/x'); return a && a.url === 'https://example.com/x' && a.method === 'GET'; })());
     ok('parseHttpArgs 方法白名单', T.parseHttpArgs('{"method":"TRACE","url":"https://example.com"}').method === 'GET');
     ok('parseHttpArgs 默认超时 45 秒、上限 120 秒', T.parseHttpArgs('{"url":"https://example.com"}').timeout_ms === 45000 && T.parseHttpArgs('{"url":"https://example.com","timeout_ms":999999}').timeout_ms === 120000);
-    ok('parseTavilyUsage 解析套餐额度与剩余', (() => { const u = T.parseTavilyUsage({ key: { usage: 1026, limit: null, search_usage: 1015, extract_usage: 11 }, account: { current_plan: 'Researcher', plan_usage: 1026, plan_limit: 1000 } }); return u.used === 1026 && u.limit === 1000 && u.remaining === 0 && u.plan === 'Researcher' && u.extract === 11; })());
-    ok('fmtTavilyUsageLine 输出已用/上限/剩余', /已用 1,026 \/ 1,000/.test(T.fmtTavilyUsageLine({ used: 1026, limit: 1000, remaining: 0, plan: 'Researcher', search: 1015, extract: 11 })));
+    ok('parseTavilyUsage 解析套餐额度/剩余/超额', (() => { const u = T.parseTavilyUsage({ key: { usage: 1026, limit: null, search_usage: 1015, extract_usage: 11 }, account: { current_plan: 'Researcher', plan_usage: 1026, plan_limit: 1000 } }); return u.used === 1026 && u.limit === 1000 && u.remaining === 0 && u.over === 26 && u.plan === 'Researcher' && u.extract === 11; })());
+    ok('fmtTavilyQuota 正常：剩余/总计 + 副行明细', (() => { const v = T.fmtTavilyQuota({ used: 2, limit: 1000, over: 0, plan: 'Researcher', search: 2, extract: 0 }); return v.state === 'ok' && v.main === '剩余 998 / 1,000' && /已用 2/.test(v.sub) && /搜索 2 · 抓取 0/.test(v.sub) && /Researcher/.test(v.sub); })());
+    ok('fmtTavilyQuota 超额：显示已用/上限并写明超了多少', (() => { const v = T.fmtTavilyQuota({ used: 1026, limit: 1000, over: 26, plan: 'Researcher', search: 1015, extract: 11 }); return v.state === 'over' && /已用 1,026 \/ 1,000/.test(v.main) && /超 26/.test(v.main) && !/已用/.test(v.sub); })());
+    ok('fmtTavilyQuota 刚好用完：标明已用完', (() => { const v = T.fmtTavilyQuota({ used: 1000, limit: 1000, over: 0 }); return v.state === 'over' && /已用完/.test(v.main); })());
+    ok('fmtTavilyQuota 未知上限：只给已用', (() => { const v = T.fmtTavilyQuota({ used: 7, limit: 0 }); return v.state === 'unknown' && v.main === '已用 7'; })());
+    ok('renderTavilyQuotaHTML 我的 Key 与公益 Key 分开渲染、公益逐把列出', (() => { const h = T.renderTavilyQuotaHTML({ own: { ok: true, u: { used: 2, limit: 1000, over: 0, plan: 'Researcher', search: 2, extract: 0 } }, pub: [{ ok: true, u: { used: 1026, limit: 1000, over: 26, plan: 'Researcher', search: 1015, extract: 11 } }, { ok: true, u: { used: 1012, limit: 1000, over: 12, plan: 'Researcher', search: 968, extract: 44 } }] }, 'tvly-own', ''); return /我的 Key/.test(h) && /剩余 998 \/ 1,000/.test(h) && /公益 Key ×2/.test(h) && /已全部用完/.test(h) && /#1/.test(h) && /超 26/.test(h) && /#2/.test(h) && /超 12/.test(h) && !/•/.test(h); })());
+    ok('renderTavilyQuotaHTML 未填 Key 时明说未填写', (() => { const h = T.renderTavilyQuotaHTML({ own: null, pub: [{ ok: true, u: { used: 5, limit: 1000, over: 0 } }, { ok: true, u: { used: 6, limit: 1000, over: 0 } }] }, '', ''); return /未填写/.test(h) && /公益 Key ×2/.test(h) && /合计剩余 1,989/.test(h); })());
     ok('stripHttpCall 去掉完整标记', T.stripHttpCall('@@http@@ {"url":"https://example.com"} @@end@@') === '');
     ok('stripTextToolStreaming 隐藏半截标记', T.stripTextToolStreaming('你好\n@@ht') === '你好\n' && T.stripTextToolStreaming('结果@@http@@ {"url":"http') === '结果');
     ok('stripTextToolStreaming 正常文本不动', T.stripTextToolStreaming('你好呀') === '你好呀');

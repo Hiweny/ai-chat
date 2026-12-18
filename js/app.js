@@ -2597,7 +2597,7 @@ Example structure:
     }
 
     // 一次普通模式回复里的思考流：流式展开 → 正文开始后自动收起 → 结果随消息保存
-    function makeThinkStream(col, row, bubble) {
+    function makeThinkStream(col, row, bubble, onEl) {
         const st = { full: '', el: null, start: 0, raf: null, done: false };
         st.finish = () => {
             if (!st.el || st.done) return;
@@ -2615,6 +2615,7 @@ Example structure:
                 st.el = createThinkBlock(false, '', { live: true });
                 col.insertBefore(st.el, bubble);
                 syncThinkAvatar(row);
+                if (typeof onEl === 'function') { try { onEl(st.el); } catch (e) { } }
             }
             if (st.raf) return;
             st.raf = requestAnimationFrame(() => {
@@ -2690,9 +2691,9 @@ Example structure:
         return el;
     }
 
-    // ===== 普通模式：连续工具调用链折叠（同一段没发消息的工具链，最多显示 2 步，其余折叠成一条可展开的窄条） =====
+    // ===== 普通模式：连续工具链折叠（思考块也算一块窄条；同一段没发消息的窄条最多显示 2 步，其余折叠成一条可展开的窄条） =====
     const TOOL_RUN_MAX_VISIBLE = 2;
-    /** runEls：同一段连续工具链的 .tool-block 元素数组（会挂 __foldBar / __expanded 状态） */
+    /** runEls：同一段连续工具链的窄条元素数组（.think-block / .tool-block，会挂 __foldBar / __expanded 状态） */
     function foldToolRun(runEls) {
         try {
             if (!runEls || !runEls.length) return;
@@ -2734,7 +2735,7 @@ Example structure:
             const expanded = !!runEls.__expanded;
             const title = bar.querySelector('.tool-title');
             const caret = bar.querySelector('.tool-caret');
-            if (title) title.textContent = expanded ? ('收起折叠的 ' + hideCount + ' 步') : ('已折叠 ' + hideCount + ' 步工具调用（点击展开）');
+            if (title) title.textContent = expanded ? '收起' : ('已折叠 ' + hideCount + ' 步');
             if (caret) caret.style.transform = expanded ? 'rotate(180deg)' : '';
             const btn = bar.querySelector('.tool-fold-btn');
             if (btn) btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
@@ -2836,33 +2837,35 @@ Example structure:
             bubble.appendChild(copyBtn);
         }
 
-        if (msg.role === 'assistant' && Array.isArray(msg.sequence) && msg.sequence.length) {
-            let runEls = [];
-            msg.sequence.forEach(it => {
-                try {
-                    if (!it) return;
-                    if (it.type === 'think') { if (settings.showThinking && it.text) col.appendChild(createThinkBlock(true, it.text, { ms: it.ms || 0 })); }
-                    else if (it.type === 'tool') {
-                        if (!runEls) runEls = [];
-                        const el = createToolBlock(it);
-                        col.appendChild(el);
-                        runEls.push(el);
-                        foldToolRun(runEls);
-                    } else if (it.type === 'text') {
-                        runEls = null;   // 中间消息打断了连续工具链
-                        const ib = createInterimBubble(it.text);
-                        if (ib) col.appendChild(ib);
-                    }
-                } catch (e) { }
-            });
-        } else {
-            if (msg.role === 'assistant' && settings.showThinking && msg.reasoning) {
-                col.appendChild(createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 }));
-            }
-            if (msg.role === 'assistant' && Array.isArray(msg.tools) && msg.tools.length) {
-                const tEls = [];
-                msg.tools.forEach(t => { try { const el = createToolBlock(t); col.appendChild(el); tEls.push(el); } catch (e) { } });
-                foldToolRun(tEls);
+        if (msg.role === 'assistant') {
+            // 思考块（窄条）与工具块（窄条）算同一条工具链，超过 2 步的部分折叠
+            if (Array.isArray(msg.sequence) && msg.sequence.length) {
+                let runEls = null;
+                const pushRun = (el) => { if (!el) return; if (!runEls) runEls = []; runEls.push(el); foldToolRun(runEls); };
+                msg.sequence.forEach(it => {
+                    try {
+                        if (!it) return;
+                        if (it.type === 'think') {
+                            if (settings.showThinking && it.text) { const el = createThinkBlock(true, it.text, { ms: it.ms || 0 }); col.appendChild(el); pushRun(el); }
+                        } else if (it.type === 'tool') {
+                            const el = createToolBlock(it); col.appendChild(el); pushRun(el);
+                        } else if (it.type === 'text') {
+                            runEls = null;   // 中间消息打断了连续工具链
+                            const ib = createInterimBubble(it.text);
+                            if (ib) col.appendChild(ib);
+                        }
+                    } catch (e) { }
+                });
+            } else {
+                let tEls = null;
+                const pushRun = (el) => { if (!el) return; if (!tEls) tEls = []; tEls.push(el); foldToolRun(tEls); };
+                if (settings.showThinking && msg.reasoning) {
+                    const el = createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 });
+                    col.appendChild(el); pushRun(el);
+                }
+                if (Array.isArray(msg.tools) && msg.tools.length) {
+                    msg.tools.forEach(t => { try { const el = createToolBlock(t); col.appendChild(el); pushRun(el); } catch (e) { } });
+                }
             }
         }
         col.appendChild(bubble);
@@ -3475,6 +3478,14 @@ Example structure:
         if (!raw) { try { highlightCode(aiContent); } catch (e) { } }
     }
 
+    /** 清空流式气泡并取消排队中的旧帧（插入中间消息 / 重新思考时必须调用，否则旧帧会把刚才的文字又写回气泡） */
+    function resetStreamBubble(aiContent) {
+        if (rafId) { try { cancelAnimationFrame(rafId); } catch (e) { } rafId = 0; }
+        rafPending = false;
+        lastRenderTime = 0;
+        if (aiContent) aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+    }
+
     // ========== 重新生成 ==========
     async function regenerateMessage(msg) {
         if (isGenerating) return;
@@ -3724,7 +3735,15 @@ Example structure:
         aiRow.appendChild(aiCol);
         messagesContainer.appendChild(aiRow);
         scrollToBottom(true);
-        let think = makeThinkStream(aiCol, aiRow, aiBubble);
+        // 连续工具链折叠：curRunEls 是同一段（中间没发消息）窄条元素的 DOM 列表（思考块、工具块都算一块）
+        let curRunEls = null;
+        const pushRunEl = (el) => {
+            if (!el) return;
+            if (!curRunEls) curRunEls = [];
+            curRunEls.push(el);
+            foldToolRun(curRunEls);
+        };
+        let think = makeThinkStream(aiCol, aiRow, aiBubble, pushRunEl);
         const turnTools = [];
         const turnSeq = [];
 
@@ -3756,28 +3775,22 @@ Example structure:
             let followUps = 0, httpUsed = 0, searchUsed = 0, fetchUsed = 0, nudgeUsed = false;
             let finalTextRaw = '';
             const closeThink = () => {
+                if (think && think.__closed) return;
+                if (think) think.__closed = true;
                 try { think.finish(); think.cleanup(); } catch (e) { }
                 const sn = thinkSnapshot(think);
                 if (sn.text) turnSeq.push({ type: 'think', text: sn.text, ms: sn.ms });
             };
-            // 连续工具链折叠：curRunEls 是同一段（中间没发消息）工具窄条的 DOM 列表
-            let curRunEls = null;
-            const pushToolEl = (el) => {
-                if (!el) return;
-                if (!curRunEls) curRunEls = [];
-                curRunEls.push(el);
-                foldToolRun(curRunEls);
-            };
             const showTool = (toolObj) => {
                 turnTools.push(toolObj);
                 turnSeq.push({ type: 'tool', kind: toolObj.kind, id: toolObj.id, name: toolObj.name, detail: toolObj.detail });
-                try { pushToolEl(appendToolBlock(aiCol, aiRow, aiBubble, toolObj)); } catch (e) { }
+                try { pushRunEl(appendToolBlock(aiCol, aiRow, aiBubble, toolObj)); } catch (e) { }
             };
             /** 先显示「进行中」的窄条，完成后把真实详情填进去（普通模式不再用输入框上方的 busy hint） */
             const beginTool = (name, pendingDetail) => {
                 const obj = makeToolObj('tool', name, pendingDetail || '进行中…');
                 let el = null;
-                try { el = appendToolBlock(aiCol, aiRow, aiBubble, obj); pushToolEl(el); } catch (e) { }
+                try { el = appendToolBlock(aiCol, aiRow, aiBubble, obj); pushRunEl(el); } catch (e) { }
                 return {
                     el,
                     finish(detail, extra) {
@@ -3791,20 +3804,27 @@ Example structure:
                 };
             };
             /** 工具调用过程中模型输出的中间消息：显示成气泡插在最终气泡之前，并记进 sequence（不打断丢失） */
+            let lastInterimTxt = '';
             const addInterim = (txt) => {
                 const t = String(txt == null ? '' : txt).trim();
                 if (!t) return '';
+                // 立刻清掉流式气泡（并取消排队旧帧），否则同一个气泡里会同时挂着同一段文字
+                resetStreamBubble(aiContent);
+                if (t === lastInterimTxt) return '';
+                lastInterimTxt = t;
                 curRunEls = null;
                 turnSeq.push({ type: 'text', text: t });
                 try {
                     const el = createInterimBubble(t);
-                    if (el) { aiCol.insertBefore(el, aiBubble); syncThinkAvatar(aiRow); scrollToBottom(); }
+                    if (el) { aiCol.insertBefore(el, aiBubble); syncThinkAvatar(aiRow); }
                 } catch (e) { }
+                scrollToBottom();
                 return t;
             };
             const restartThink = () => {
-                think = makeThinkStream(aiCol, aiRow, aiBubble);
-                aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                try { think.cleanup(); } catch (e) { }
+                think = makeThinkStream(aiCol, aiRow, aiBubble, pushRunEl);
+                resetStreamBubble(aiContent);
                 scrollToBottom();
             };
 
@@ -3816,7 +3836,7 @@ Example structure:
                     chatMessages = buildMessages(userMsg, extraText, stepOpts);
                 }
                 fullText = '';
-                aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                resetStreamBubble(aiContent);
                 const toolsForCall = stdOA ? (nativeToolDefs && nativeToolDefs.length ? nativeToolDefs : null) : null;
                 try { bumpTimeout(); } catch (e) { }
                 const stepTurn = await callChatRetry({
@@ -3950,6 +3970,7 @@ Example structure:
                     if (skDef && convSkillEnabled(currentConv(), skDef.id)) {
                         if (followUps >= toolLimits.maxFollow) {
                             fullText = stripAllToolCalls(fullText);
+                            closeThink();
                             if (!nudgeUsed) {
                                 nudgeUsed = true;
                                 extraParts.push('【工具提示】本轮工具调用次数已达上限，请直接基于已有信息回答，不要再输出任何工具标记。');
@@ -3960,9 +3981,9 @@ Example structure:
                         } else {
                             const rawBefore = fullText;
                             const interimSk = filterAd(stripSkillCall(fullText)).trim();
-                            if (interimSk) addInterim(interimSk);
                             fullText = stripSkillCall(fullText);
                             closeThink();
+                            if (interimSk) addInterim(interimSk);
                             showTool({ kind: 'skill', id: skDef.id, name: skDef.name, detail: skDef.content });
                             skillLoaded = true;
                             if (stdOA) {
@@ -3970,7 +3991,6 @@ Example structure:
                                 chatMessages.push({ role: 'user', content: buildSkillInjection(skDef) });
                             } else {
                                 extraParts.push(buildSkillInjection(skDef));
-                                if (interimSk) extraParts.push('（你刚才已经对用户说过：' + interimSk + '）');
                             }
                             followUps++;
                             restartThink();
@@ -3996,41 +4016,42 @@ Example structure:
                         const leftTxt = filterAd(stripAllToolCalls(fullText)).trim();
                         if (blocked) {
                             fullText = stripAllToolCalls(fullText);
-                            if (leftTxt) addInterim(leftTxt);
+                            closeThink();
                             if (!nudgeUsed) {
+                                if (leftTxt) addInterim(leftTxt);
                                 nudgeUsed = true;
                                 extraParts.push('【工具提示】本轮工具调用次数/限额已用完，请直接基于已有信息回答，不要再输出任何工具标记。');
                                 restartThink();
                                 continue;
                             }
-                            if (!fullText.trim()) fullText = '（工具调用次数已达本轮上限，请稍后重试或换个问法）';
+                            // 已经提醒过一次：不再重复插同样的中间消息，直接收尾
+                            if (!fullText.trim() || (leftTxt && leftTxt === lastInterimTxt)) fullText = '（工具调用次数已达本轮上限，请稍后重试或换个问法）';
                         } else if (hcCall) {
                             fullText = stripAllToolCalls(fullText);
+                            closeThink();
                             if (leftTxt) addInterim(leftTxt);
                             const args = hcCall.args;
                             if (!args) {
                                 extraParts.push('【HTTP 工具】上一次调用格式无效（需要合法 JSON，至少包含 "url" 字段）。请按正确格式重新调用或直接回答。');
                             } else {
                                 httpUsed++;
-                                closeThink();
                                 const h = beginTool('HTTP 请求', '正在请求：' + args.method + ' ' + String(args.url).slice(0, 40) + '…');
                                 const r = await executeHttpTool(args);
                                 h.finish(httpToolBlockDetail(args, r), { tool: 'http_request' });
                                 extraParts.push(formatHttpToolResult(args, r));
                             }
-                            if (leftTxt) extraParts.push('（你刚才已经对用户说过：' + leftTxt + '）');
                             followUps++;
                             restartThink();
                             continue;
                         } else if (fcCall) {
                             const firstCleanF = stripFetchCall(fullText);
                             fullText = stripAllToolCalls(fullText);
+                            closeThink();
                             if (leftTxt) addInterim(leftTxt);
                             if (!fcCall.urls.length) {
                                 extraParts.push('【联网抓取】上一次调用格式无效（需要 @@fetch@@ {"url":"https://..."} @@end@@ 这样的格式）。请重新调用或直接回答。');
                             } else {
                                 fetchUsed++;
-                                closeThink();
                                 const h = beginTool('网页抓取', '正在抓取：' + String(fcCall.urls[0]).slice(0, 40) + '…');
                                 let ev = '';
                                 try { ev = formatExtractResults(await tavilyExtract(fcCall.urls)); }
@@ -4038,7 +4059,6 @@ Example structure:
                                 h.finish(('抓取：' + fcCall.urls.join(' , ') + '\n' + ev).slice(0, 4000), { tool: 'web_fetch' });
                                 extraParts.push((firstCleanF && firstCleanF !== leftTxt ? firstCleanF + '\n\n' : '') + '【网页抓取结果】以下是刚抓取到的网页正文，请据此回答，不要提"抓取"或"资料"这些机制：\n' + ev);
                             }
-                            if (leftTxt) extraParts.push('（你刚才已经对用户说过：' + leftTxt + '）');
                             followUps++;
                             restartThink();
                             continue;
@@ -4070,7 +4090,7 @@ Example structure:
             if (final) {
                 finalRender(aiContent, final);
                 think.finish();
-                const _snapLast = thinkSnapshot(think);
+                const _snapLast = (think && think.__closed) ? { text: '', ms: 0 } : thinkSnapshot(think);
                 const _amsg = think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
                 if (turnTools.length) {
                     const seq = turnSeq.slice();
@@ -5040,11 +5060,14 @@ Example structure:
             let wPrompt = fitPrompt(buildPrompt(last.content, undefined, wOpts));
             let wSkillLoaded = false, wFollow = 0, wHttp = 0, wSearch = 0, wFetch = 0, wNudge = false, wFinal = '';
             const wResetTyping = () => { typing.content.innerHTML = '<div class="typing-bubble"><i></i><i></i><i></i></div>'; };
+            let wLastInterim = '';
             const wBusy = (t) => { try { setBusyHint(t || ''); } catch (e) { } };
             /** 工具调用过程中模型发出的中间消息：在 waifu 模式里正常播成气泡（并标记 turnInterim，重建 prompt 时不被算进历史） */
             const wPlayInterim = async (txt) => {
                 const t = String(txt == null ? '' : txt).trim();
                 if (!t) return false;
+                if (t === wLastInterim) { try { wResetTyping(); } catch (e) { } return false; }
+                wLastInterim = t;
                 const c0 = currentConv();
                 const n0 = c0 && Array.isArray(c0.messages) ? c0.messages.length : 0;
                 await playWaifuBubbles(t, !wNoImage);
@@ -5191,7 +5214,6 @@ Example structure:
                                 wMessages.push({ role: 'user', content: buildSkillInjection(skDef) });
                             } else {
                                 wExtra.push(buildSkillInjection(skDef));
-                                if (interimW) wExtra.push('（你刚才已经对用户说过：' + interimW + '）');
                             }
                             wFollow++;
                             wResetTyping();
@@ -5222,14 +5244,14 @@ Example structure:
                         };
                         if (blocked) {
                             fullText = stripAllToolCalls(fullText);
-                            if (await playLeftW()) { if (waifu.interrupted) { wFinal = ''; break; } }
                             if (!wNudge) {
+                                if (await playLeftW()) { if (waifu.interrupted) { wFinal = ''; break; } }
                                 wNudge = true;
                                 wExtra.push('【工具提示】本轮工具调用次数/限额已用完，请直接基于已有信息回答，不要再输出任何工具标记。');
                                 wResetTyping();
                                 continue;
                             }
-                            if (!fullText.trim()) fullText = '（工具调用次数已达本轮上限，请稍后重试或换个问法）';
+                            if (!fullText.trim() || (leftW && leftW === wLastInterim)) fullText = '（工具调用次数已达本轮上限，请稍后重试或换个问法）';
                         } else if (hcCall) {
                             fullText = stripAllToolCalls(fullText);
                             if (await playLeftW()) { if (waifu.interrupted) { wFinal = ''; break; } }
@@ -5243,7 +5265,6 @@ Example structure:
                                 wBusy('');
                                 wExtra.push(formatHttpToolResult(args, r));
                             }
-                            if (leftW) wExtra.push('（你刚才已经对用户说过：' + leftW + '）');
                             wFollow++; wResetTyping(); continue;
                         } else if (fcCall) {
                             const firstCleanF = stripFetchCall(fullText);
@@ -5260,7 +5281,6 @@ Example structure:
                                 wBusy('');
                                 wExtra.push((firstCleanF && firstCleanF !== leftW ? firstCleanF + '\n\n' : '') + '【网页抓取结果】以下是刚抓取到的网页正文，请据此回答，不要提"抓取"或"资料"这些机制：\n' + ev);
                             }
-                            if (leftW) wExtra.push('（你刚才已经对用户说过：' + leftW + '）');
                             wFollow++; wResetTyping(); continue;
                         } else if (sqCall) {
                             const firstClean = stripSearchCall(fullText);
@@ -7192,19 +7212,34 @@ ${chunkBlock}
         return {
             used, limit,
             remaining: limit > 0 ? Math.max(0, limit - used) : null,
+            over: limit > 0 ? Math.max(0, used - limit) : 0,
             plan: String(acc.current_plan || ''),
             search: Number(kk.search_usage || 0) || 0,
             extract: Number(kk.extract_usage || 0) || 0,
         };
     }
-    function fmtTavilyUsageLine(u) {
-        if (!u) return '';
-        const p = ['已用 ' + Number(u.used || 0).toLocaleString()];
-        if (u.limit > 0) p[0] += ' / ' + Number(u.limit).toLocaleString();
-        p.push(u.remaining === null ? '上限未提供' : ('剩余 ' + Number(u.remaining).toLocaleString()));
-        if (u.search || u.extract) p.push('搜索 ' + u.search + ' · 抓取 ' + u.extract);
-        if (u.plan) p.push(u.plan);
-        return p.join(' · ');
+    /** 单条额度的展示模型：主行（剩余多少 / 用完超多少）+ 副行（已用、搜索抓取次数、套餐） */
+    function fmtTavilyQuota(u) {
+        if (!u) return { state: 'err', main: '—', sub: '' };
+        const used = Number(u.used || 0), limit = Number(u.limit || 0);
+        let state = 'ok', main = '';
+        if (limit > 0) {
+            if (used >= limit) {
+                state = 'over';
+                const over = Number(u.over || 0) || Math.max(0, used - limit);
+                main = '已用 ' + used.toLocaleString() + ' / ' + limit.toLocaleString() + (over > 0 ? ('（超 ' + over.toLocaleString() + '）') : '（已用完）');
+            } else {
+                main = '剩余 ' + (limit - used).toLocaleString() + ' / ' + limit.toLocaleString();
+            }
+        } else {
+            state = 'unknown';
+            main = '已用 ' + used.toLocaleString();
+        }
+        const sub = [];
+        if (state !== 'over' && limit > 0) sub.push('已用 ' + used.toLocaleString());
+        if (u.search || u.extract) sub.push('搜索 ' + Number(u.search || 0).toLocaleString() + ' · 抓取 ' + Number(u.extract || 0).toLocaleString());
+        if (u.plan) sub.push(u.plan);
+        return { state, main, sub: sub.join(' · ') };
     }
     async function tavilyUsageOf(key) {
         const resp = await fetch('https://api.tavily.com/usage', { headers: { Authorization: 'Bearer ' + String(key || '').trim() } });
@@ -7229,7 +7264,7 @@ ${chunkBlock}
         _quotaBusy = true;
         _quotaSig = sig;
         if (_quotaData) renderSearchQuota('刷新中…');
-        else quota.textContent = '正在查询 Tavily 额度…';
+        else quota.innerHTML = '<div class="quota-empty">正在查询 Tavily 额度…</div>';
         const [ownRes, pubRes] = await Promise.all([
             ownKey ? tavilyUsageOf(ownKey).then(u => ({ ok: true, u })).catch(e => ({ ok: false, err: String(e && e.message || e) })) : Promise.resolve(null),
             Promise.all(PUBLIC_TAVILY_KEYS.map(k => tavilyUsageOf(k).then(u => ({ ok: true, u })).catch(e => ({ ok: false, err: String(e && e.message || e) })))),
@@ -7239,34 +7274,53 @@ ${chunkBlock}
         _quotaBusy = false;
         renderSearchQuota();
     }
+    /** 纯函数：把额度数据渲染成 HTML（我的 Key / 公益 Key 分开两块，超额写明，无 • 堆砌） */
+    function renderTavilyQuotaHTML(d, ownKey, pendingText) {
+        const esc = (x) => String(x == null ? '' : x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const card = (name, v, lines) => (
+            '<div class="quota-card">'
+            + '<div class="quota-row"><span class="quota-name">' + esc(name) + '</span>'
+            + '<span class="quota-main quota-' + esc(v.state) + '">' + esc(v.main) + '</span></div>'
+            + (v.sub ? '<div class="quota-sub">' + esc(v.sub) + '</div>' : '')
+            + ((lines && lines.length) ? lines.map((vv, i) => (
+                '<div class="quota-line"><span class="quota-idx">#' + (i + 1) + '</span>'
+                + '<span class="quota-main quota-' + esc(vv.state) + '">' + esc(vv.main) + '</span></div>'
+            )).join('') : '')
+            + '</div>'
+        );
+        if (!d) return '<div class="quota-empty">打开设置后可查询 Tavily 剩余额度</div>';
+        const html = [];
+        // 我的 Key
+        if (!String(ownKey || '').trim()) html.push(card('我的 Key', { state: 'muted', main: '未填写', sub: '留空时只用下面的公益额度' }));
+        else if (d.own && d.own.ok) html.push(card('我的 Key', fmtTavilyQuota(d.own.u)));
+        else html.push(card('我的 Key', { state: 'err', main: '查询失败', sub: (d.own && d.own.err) || '' }));
+        // 公益 Key：主行给合计，多把（或有超额）时再逐把列一行
+        const pub = d.pub || [];
+        const okOnes = pub.filter(x => x && x.ok).map(x => x.u);
+        const failN = pub.filter(x => x && !x.ok).length;
+        if (okOnes.length) {
+            const views = okOnes.map(fmtTavilyQuota);
+            const anyOver = views.some(v => v.state === 'over');
+            const allOver = views.every(v => v.state === 'over');
+            const remainOf = (u) => (u.remaining != null ? Math.max(0, Number(u.remaining) || 0) : (Number(u.limit || 0) > 0 ? Math.max(0, Number(u.limit) - (Number(u.used) || 0)) : null));
+            const remList = okOnes.map(remainOf);
+            const canSum = remList.every(v => v !== null);
+            const totalRemain = canSum ? remList.reduce((a, v) => a + (v || 0), 0) : null;
+            const head = {
+                state: allOver ? 'over' : (anyOver ? 'warn' : 'ok'),
+                main: allOver ? '已全部用完' : (totalRemain !== null ? ('合计剩余 ' + totalRemain.toLocaleString()) : '部分上限未提供'),
+                sub: (okOnes.length === 1) ? views[0].sub : '',
+            };
+            html.push(card('公益 Key ×' + okOnes.length, head, (okOnes.length > 1 || anyOver) ? views : null));
+        }
+        if (failN) html.push(card('公益 Key', { state: 'err', main: failN + ' 个查询失败', sub: '' }));
+        if (pendingText) html.push('<div class="quota-sub" style="padding:0 2px;">' + esc(pendingText) + '</div>');
+        return html.join('');
+    }
     function renderSearchQuota(pendingText) {
         const quota = $('#search-quota');
         if (!quota) return;
-        const d = _quotaData;
-        if (!d) {
-            quota.textContent = '打开设置后可查询 Tavily 剩余额度（我的 Key 与公益 Key 分开显示）。';
-            return;
-        }
-        const lines = [];
-        const ownKey = String(settings.tavilyKey || '').trim();
-        if (!ownKey) lines.push('我的 Key：未填写（只用公益额度）');
-        else if (d.own && d.own.ok) lines.push('我的 Key：' + fmtTavilyUsageLine(d.own.u));
-        else lines.push('我的 Key：查询失败' + (d.own && d.own.err ? '（' + d.own.err + '）' : ''));
-        const pub = d.pub || [];
-        const okOnes = pub.filter(x => x && x.ok).map(x => x.u);
-        if (okOnes.length) {
-            const canSumRemain = okOnes.every(u => u.remaining !== null);
-            const totalRemain = canSumRemain ? okOnes.reduce((a, u) => a + (u.remaining || 0), 0) : null;
-            lines.push('公益 Key（' + pub.length + ' 个）：' + (totalRemain !== null ? ('合计剩余 ' + totalRemain.toLocaleString()) : '部分上限未提供')
-                + ' · ' + okOnes.map((u, i) => ('#' + (i + 1) + ' 剩余 ' + (u.remaining === null ? '?' : u.remaining))).join(' / '));
-            okOnes.forEach((u, i) => lines.push('  · 公益#' + (i + 1) + '：' + fmtTavilyUsageLine(u)));
-        }
-        const failN = pub.filter(x => x && !x.ok).length;
-        if (failN) lines.push('公益 Key：' + failN + ' 个查询失败');
-        if (pendingText) lines.push(pendingText);
-        quota.textContent = lines.join('\n');
-        quota.style.whiteSpace = 'pre-wrap';
-        quota.style.lineHeight = '1.55';
+        quota.innerHTML = renderTavilyQuotaHTML(_quotaData, String(settings.tavilyKey || '').trim(), pendingText);
     }
     function refreshSearchToggle() {
         const el = $('#set-search');
