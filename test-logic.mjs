@@ -83,7 +83,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         localModeOf, setLocalMode, ensureLocalConvMode, dsPendingMsgs, dsTagMsg, dsSettleTurn, parseDsMeta, dsHasBackfill,
         dsPickSidFromTurn, syncDsBindFromNative, dsBindResetToSeed, isStandardOpenAI, openAiEndpoint, fetchOpenAiModelList,
         providerContextTokens, providerWarnTokens, parseUsage, noteOpenAiUsage, invalidateOaUsage,
-        parseHttpArgs, parseHttpCall, stripHttpCall, stripTextToolStreaming, httpToolPromptBlock, httpToolOn,
+        parseHttpArgs, parseHttpCall, stripHttpCall, stripTextToolStreaming, httpToolPromptBlock, httpToolOn, parseTavilyUsage, fmtTavilyUsageLine,
         capabilityProfile, capabilityBlock, isBlockedHttpHost, stripAllToolCalls, buildNativeTools, makeToolObj, httpToolBlockDetail,
         tavilyExtract, formatExtractResults, parseFetchCall, stripFetchCall, fetchPromptBlock, WEB_FETCH_TOOL, WEB_SEARCH_TOOL,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
@@ -192,6 +192,18 @@ T.settings.imageGenEnabled = true;
 // 图片消息参与上下文（用画面描述）
 T.conversations[cid].messages.push({ role: 'assistant', type: 'image', prompt: 'a girl selfie, sunlight', id: 'img1' });
 ok('图片以画面描述进入上下文', T.buildPrompt('U2').includes('画面：a girl selfie'));
+// historyMsgs：本轮工具循环里发出的中间消息（turnInterim）不算历史；普通回复照旧
+{
+    const c = T.conversations[cid];
+    const n0 = c.messages.length;
+    c.messages.push({ role: 'user', content: 'CURQ', id: 'cq1' });
+    c.messages.push({ role: 'assistant', content: '中间消息', id: 'ca1', turnInterim: true });
+    ok('historyMsgs 排除本轮用户消息与本轮中间消息', T.historyMsgs('CURQ').length === n0);
+    c.messages.pop();
+    c.messages.push({ role: 'assistant', content: '正式回复', id: 'ca2' });
+    ok('historyMsgs 用户消息后是普通回复时不过度排除', T.historyMsgs('CURQ').length === n0 + 2);
+    c.messages.pop(); c.messages.pop();
+}
 T.conversations[cid].messages.pop();
 
 // 联网搜索：标记解析
@@ -537,6 +549,9 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('parseHttpCall 非 http 标记返回 null', T.parseHttpCall('普通文本没有工具') === null);
     ok('parseHttpArgs 非法 JSON 也能兜底抽 url', (() => { const a = T.parseHttpArgs('GET https://example.com/x'); return a && a.url === 'https://example.com/x' && a.method === 'GET'; })());
     ok('parseHttpArgs 方法白名单', T.parseHttpArgs('{"method":"TRACE","url":"https://example.com"}').method === 'GET');
+    ok('parseHttpArgs 默认超时 45 秒、上限 120 秒', T.parseHttpArgs('{"url":"https://example.com"}').timeout_ms === 45000 && T.parseHttpArgs('{"url":"https://example.com","timeout_ms":999999}').timeout_ms === 120000);
+    ok('parseTavilyUsage 解析套餐额度与剩余', (() => { const u = T.parseTavilyUsage({ key: { usage: 1026, limit: null, search_usage: 1015, extract_usage: 11 }, account: { current_plan: 'Researcher', plan_usage: 1026, plan_limit: 1000 } }); return u.used === 1026 && u.limit === 1000 && u.remaining === 0 && u.plan === 'Researcher' && u.extract === 11; })());
+    ok('fmtTavilyUsageLine 输出已用/上限/剩余', /已用 1,026 \/ 1,000/.test(T.fmtTavilyUsageLine({ used: 1026, limit: 1000, remaining: 0, plan: 'Researcher', search: 1015, extract: 11 })));
     ok('stripHttpCall 去掉完整标记', T.stripHttpCall('@@http@@ {"url":"https://example.com"} @@end@@') === '');
     ok('stripTextToolStreaming 隐藏半截标记', T.stripTextToolStreaming('你好\n@@ht') === '你好\n' && T.stripTextToolStreaming('结果@@http@@ {"url":"http') === '结果');
     ok('stripTextToolStreaming 正常文本不动', T.stripTextToolStreaming('你好呀') === '你好呀');

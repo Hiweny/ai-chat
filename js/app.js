@@ -1131,11 +1131,20 @@ Example structure:
     function historyMsgs(userMsg) {
         const msgs = getMessages().slice();
         if (!userMsg || !msgs.length) return msgs;
-        const last = msgs[msgs.length - 1];
-        if (last.role !== 'user') return msgs;
         const target = String(userMsg);
-        if (String(last.content || '') === target || String(msgText(last)) === target) msgs.pop();
-        return msgs;
+        let li = -1;
+        for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i] && msgs[i].role === 'user') { li = i; break; } }
+        if (li < 0) return msgs;
+        const um = msgs[li];
+        const match = String(um.content || '') === target || String(msgText(um)) === target;
+        if (!match) return msgs;
+        // 这条用户消息之后如果只是本轮工具循环里发出的「中间消息」（turnInterim），也一并排除在历史之外，
+        // 避免本轮上下文重复；若后面还有别的正式回复则保持原样不动。
+        for (let i = li + 1; i < msgs.length; i++) {
+            const x = msgs[i];
+            if (!x || x.role !== 'assistant' || !x.turnInterim) return msgs;
+        }
+        return msgs.slice(0, li);
     }
 
     function buildPrompt(userMsg, extra, opts) {
@@ -1418,7 +1427,16 @@ Example structure:
                     }
                 }
             }
-            const doneLocal = () => { try { if (p.id === 'local' && !opts.noBind && out.meta) { _turnMeta = out.meta; _turnMetaConsumed = false; } } catch (e) { } };
+            const doneLocal = () => {
+                try {
+                    if (p.id === 'local' && !opts.noBind && out.meta) {
+                        // 工具循环一轮里会发多次请求：任一步被防撤回拦截，整轮都按「被撤回」处理，下一轮由智能回填补上
+                        if (out.meta.recalled) _turnRecallAny = true;
+                        if (_turnRecallAny && !out.meta.recalled) out.meta.recalled = true;
+                        _turnMeta = out.meta; _turnMetaConsumed = false;
+                    }
+                } catch (e) { }
+            };
             if (Array.isArray(tools) && tools.length) {
                 body.tools = tools;
                 body.tool_choice = 'auto';
@@ -1985,6 +2003,7 @@ Example structure:
                     body: { type: 'string', description: '可选请求体（POST/PUT/PATCH 用），JSON 请求就传 JSON 字符串' },
                     body_type: { type: 'string', enum: ['json', 'text', 'form'], description: '请求体类型，默认 json' },
                     max_chars: { type: 'number', description: '返回正文最多保留多少字符（500~20000，默认 8000）' },
+                    timeout_ms: { type: 'number', description: '超时毫秒数（1000~120000，默认 45000）；慢速网页/接口可以调大' },
                     format: { type: 'string', enum: ['auto', 'raw'], description: '默认 auto：HTML 页面自动整理成可读 Markdown 文本；需要原始内容用 raw' }
                 },
                 required: ['url']
@@ -1996,7 +2015,7 @@ Example structure:
         return '【外部 HTTP 工具】\n'
             + '需要执行技能里写明的接口步骤、查询公开 API 或读取网页数据时，可以单独输出一行调用：\n'
             + '@@http@@ {"method":"GET","url":"https://example.com/api","headers":{},"body":"","body_type":"json"} @@end@@\n'
-            + '说明：@@http@@ 开头、@@end@@ 结尾，中间是 JSON；method 默认 GET；headers 可选；只有 POST/PUT/PATCH 才需要 body；max_chars 可选（500~20000，默认 8000）；format 可选 auto（默认，HTML 页面会整理成可读 Markdown）/raw（原始内容）。\n'
+            + '说明：@@http@@ 开头、@@end@@ 结尾，中间是 JSON；method 默认 GET；headers 可选；只有 POST/PUT/PATCH 才需要 body；max_chars 可选（500~20000，默认 8000）；timeout_ms 可选（1000~120000，默认 45000）；format 可选 auto（默认，HTML 页面会整理成可读 Markdown）/raw（原始内容）。\n'
             + '它只是发起请求的工具，不是联网搜索（实时信息检索另有联网能力，不要混用）。我会真正发起请求并把结果返回给你，你再基于结果回答。一次只输出一个调用；只能访问公开 http/https 地址；请求失败或没有数据就如实说明，严禁编造返回结果；不要在给用户的正文里输出调用格式、URL 或请求过程。';
     }
 
@@ -2040,8 +2059,8 @@ Example structure:
         if (!(maxChars > 0)) maxChars = 8000;
         maxChars = Math.max(500, Math.min(20000, maxChars));
         let timeoutMs = parseInt(o.timeout_ms, 10);
-        if (!(timeoutMs > 0)) timeoutMs = 20000;
-        timeoutMs = Math.max(1000, Math.min(60000, timeoutMs));
+        if (!(timeoutMs > 0)) timeoutMs = 45000;
+        timeoutMs = Math.max(1000, Math.min(120000, timeoutMs));
         let format = String(o.format || 'auto').trim().toLowerCase();
         if (format !== 'raw') format = 'auto';
         return { method, url, headers, body, body_type: bodyType, max_chars: maxChars, timeout_ms: timeoutMs, format };
@@ -2671,6 +2690,75 @@ Example structure:
         return el;
     }
 
+    // ===== 普通模式：连续工具调用链折叠（同一段没发消息的工具链，最多显示 2 步，其余折叠成一条可展开的窄条） =====
+    const TOOL_RUN_MAX_VISIBLE = 2;
+    /** runEls：同一段连续工具链的 .tool-block 元素数组（会挂 __foldBar / __expanded 状态） */
+    function foldToolRun(runEls) {
+        try {
+            if (!runEls || !runEls.length) return;
+            const first = runEls[0];
+            const parent = first && first.parentNode;
+            if (!parent) return;
+            const hideCount = runEls.length - TOOL_RUN_MAX_VISIBLE;
+            let bar = runEls.__foldBar || null;
+            if (hideCount <= 0) {
+                if (bar && bar.parentNode) bar.remove();
+                runEls.__foldBar = null;
+                runEls.forEach(el => { if (el) el.style.display = ''; });
+                return;
+            }
+            if (typeof runEls.__expanded !== 'boolean') runEls.__expanded = false;
+            if (!bar || bar.parentNode !== parent) {
+                bar = document.createElement('div');
+                bar.className = 'tool-fold-bar';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `tool-pill bubble ${settings.bubbleStyle} assistant tool-fold-btn`;
+                btn.setAttribute('aria-expanded', 'false');
+                const title = document.createElement('span');
+                title.className = 'tool-title';
+                const caret = document.createElement('span');
+                caret.className = 'tool-caret';
+                caret.textContent = '▾';
+                btn.appendChild(title);
+                btn.appendChild(caret);
+                bar.appendChild(btn);
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    runEls.__expanded = !runEls.__expanded;
+                    foldToolRun(runEls);
+                });
+                parent.insertBefore(bar, first);
+                runEls.__foldBar = bar;
+            }
+            const expanded = !!runEls.__expanded;
+            const title = bar.querySelector('.tool-title');
+            const caret = bar.querySelector('.tool-caret');
+            if (title) title.textContent = expanded ? ('收起折叠的 ' + hideCount + ' 步') : ('已折叠 ' + hideCount + ' 步工具调用（点击展开）');
+            if (caret) caret.style.transform = expanded ? 'rotate(180deg)' : '';
+            const btn = bar.querySelector('.tool-fold-btn');
+            if (btn) btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            for (let i = 0; i < runEls.length; i++) {
+                const el = runEls[i];
+                if (!el) continue;
+                el.style.display = (i < hideCount && !expanded) ? 'none' : '';
+            }
+        } catch (e) { }
+    }
+    /** 工具调用过程中模型发出的中间消息：渲染成一个普通助手气泡（插在最终气泡之前） */
+    function createInterimBubble(text) {
+        const txt = String(text == null ? '' : text).trim();
+        if (!txt) return null;
+        const b = document.createElement('div');
+        b.className = `bubble ${settings.bubbleStyle} assistant interim-msg`;
+        const c = document.createElement('div');
+        c.className = 'bubble-content';
+        try { c.innerHTML = renderMarkdown(txt); } catch (e) { c.textContent = txt; }
+        try { highlightCode(c); } catch (e) { }
+        b.appendChild(c);
+        return b;
+    }
+
     // ========== 渲染消息 ==========
     function renderMessage(msg, animate = true, skipScroll = false) {
         hideWelcome();
@@ -2749,11 +2837,22 @@ Example structure:
         }
 
         if (msg.role === 'assistant' && Array.isArray(msg.sequence) && msg.sequence.length) {
+            let runEls = [];
             msg.sequence.forEach(it => {
                 try {
                     if (!it) return;
                     if (it.type === 'think') { if (settings.showThinking && it.text) col.appendChild(createThinkBlock(true, it.text, { ms: it.ms || 0 })); }
-                    else if (it.type === 'tool') col.appendChild(createToolBlock(it));
+                    else if (it.type === 'tool') {
+                        if (!runEls) runEls = [];
+                        const el = createToolBlock(it);
+                        col.appendChild(el);
+                        runEls.push(el);
+                        foldToolRun(runEls);
+                    } else if (it.type === 'text') {
+                        runEls = null;   // 中间消息打断了连续工具链
+                        const ib = createInterimBubble(it.text);
+                        if (ib) col.appendChild(ib);
+                    }
                 } catch (e) { }
             });
         } else {
@@ -2761,7 +2860,9 @@ Example structure:
                 col.appendChild(createThinkBlock(true, msg.reasoning, { ms: msg.reasoningMs || 0 }));
             }
             if (msg.role === 'assistant' && Array.isArray(msg.tools) && msg.tools.length) {
-                msg.tools.forEach(t => { try { col.appendChild(createToolBlock(t)); } catch (e) { } });
+                const tEls = [];
+                msg.tools.forEach(t => { try { const el = createToolBlock(t); col.appendChild(el); tEls.push(el); } catch (e) { } });
+                foldToolRun(tEls);
             }
         }
         col.appendChild(bubble);
@@ -3587,7 +3688,7 @@ Example structure:
         const _oaUsed = (_stdOA && _stdOAConv && _stdOAConv.oaUsage && _stdOAConv.oaUsage.providerId === currentProvider().id)
             ? Number(_stdOAConv.oaUsage.total) || 0 : 0;
         // 增量模式：历史在官网会话里，不走本地按字符数的自动压缩（改走官网用量 70% 阈值自动总结并换新会话）
-        _turnMeta = null; _turnMetaConsumed = false;
+        _turnMeta = null; _turnMetaConsumed = false; _turnRecallAny = false;
         const _bindOn = localIncrementalOn(currentConv());
         const _overWarn = _stdOA ? (_oaUsed > 0 && _oaUsed >= _oaWarn) : (prompt.length > Math.min(warnAt, cap));
         const _overWarnOnly = _stdOA ? (_oaUsed > 0 && _oaUsed >= _oaWarn) : (prompt.length > warnAt);
@@ -3659,10 +3760,47 @@ Example structure:
                 const sn = thinkSnapshot(think);
                 if (sn.text) turnSeq.push({ type: 'think', text: sn.text, ms: sn.ms });
             };
+            // 连续工具链折叠：curRunEls 是同一段（中间没发消息）工具窄条的 DOM 列表
+            let curRunEls = null;
+            const pushToolEl = (el) => {
+                if (!el) return;
+                if (!curRunEls) curRunEls = [];
+                curRunEls.push(el);
+                foldToolRun(curRunEls);
+            };
             const showTool = (toolObj) => {
                 turnTools.push(toolObj);
                 turnSeq.push({ type: 'tool', kind: toolObj.kind, id: toolObj.id, name: toolObj.name, detail: toolObj.detail });
-                try { appendToolBlock(aiCol, aiRow, aiBubble, toolObj); } catch (e) { }
+                try { pushToolEl(appendToolBlock(aiCol, aiRow, aiBubble, toolObj)); } catch (e) { }
+            };
+            /** 先显示「进行中」的窄条，完成后把真实详情填进去（普通模式不再用输入框上方的 busy hint） */
+            const beginTool = (name, pendingDetail) => {
+                const obj = makeToolObj('tool', name, pendingDetail || '进行中…');
+                let el = null;
+                try { el = appendToolBlock(aiCol, aiRow, aiBubble, obj); pushToolEl(el); } catch (e) { }
+                return {
+                    el,
+                    finish(detail, extra) {
+                        obj.detail = String(detail == null ? '' : detail).slice(0, 4000);
+                        if (extra && typeof extra === 'object') Object.assign(obj, extra);
+                        if (el) { try { const tx = el.querySelector('.tool-text'); if (tx) tx.textContent = obj.detail; } catch (e) { } }
+                        turnTools.push(obj);
+                        turnSeq.push({ type: 'tool', kind: obj.kind, id: obj.id, name: obj.name, detail: obj.detail });
+                        return obj;
+                    }
+                };
+            };
+            /** 工具调用过程中模型输出的中间消息：显示成气泡插在最终气泡之前，并记进 sequence（不打断丢失） */
+            const addInterim = (txt) => {
+                const t = String(txt == null ? '' : txt).trim();
+                if (!t) return '';
+                curRunEls = null;
+                turnSeq.push({ type: 'text', text: t });
+                try {
+                    const el = createInterimBubble(t);
+                    if (el) { aiCol.insertBefore(el, aiBubble); syncThinkAvatar(aiRow); scrollToBottom(); }
+                } catch (e) { }
+                return t;
             };
             const restartThink = () => {
                 think = makeThinkStream(aiCol, aiRow, aiBubble);
@@ -3710,13 +3848,16 @@ Example structure:
                 });
                 clearTimeout(timeoutId);
 
-                // ① 原生工具调用（其它 OpenAI 兼容接口：http_request / web_search）
+                // ① 原生工具调用（其它 OpenAI 兼容接口：http_request / web_search / web_fetch）
                 if (stdOA && stepTurn && Array.isArray(stepTurn.toolCalls) && stepTurn.toolCalls.length) {
                     const allCalls = stepTurn.toolCalls.map((c, ci) => ({ id: (c && c.id) || ('call_' + ci + '_' + uid()), name: (c && c.name) || '', arguments: (c && c.arguments) || '{}' }));
                     const calls = allCalls.filter(c => c.name === 'web_search' || c.name === 'web_fetch' || c.name === 'http_request');
                     if (calls.length) {
                         const canRun = followUps < toolLimits.maxFollow;
                         closeThink();
+                        // 模型在调用工具的同时还说了话：先作为一条中间消息显示并记进 sequence（不能吞掉）
+                        const interimN = filterAd(stripAllToolCalls(String(stepTurn.text || ''))).trim();
+                        if (interimN) addInterim(interimN);
                         chatMessages.push({
                             role: 'assistant',
                             content: stepTurn.text || '',
@@ -3739,13 +3880,12 @@ Example structure:
                                     try { q = String(((JSON.parse(c.arguments || '{}') || {}).query) || ''); } catch (e) { q = String(c.arguments || ''); }
                                     q = q.trim() || String(userMsg).slice(0, 80);
                                     searchUsed++;
-                                    setBusyHint('正在联网搜索：' + q.slice(0, 26));
+                                    const h = beginTool('联网搜索', '正在搜索：' + q.slice(0, 26) + '…');
                                     let ev = '';
                                     try { ev = formatSearchResults(await tavilySearch(q)); }
                                     catch (e) { ev = '搜索失败：' + (String(e && e.message) || '接口异常'); }
-                                    setBusyHint('');
                                     toolText = ev;
-                                    showTool(makeToolObj('tool', '联网搜索', ('搜索：' + q + '\n' + ev).slice(0, 4000), { tool: 'web_search' }));
+                                    h.finish(('搜索：' + q + '\n' + ev).slice(0, 4000), { tool: 'web_search' });
                                 }
                             } else if (c.name === 'web_fetch') {
                                 if (!settings.searchEnabled || pTurn.tools === false) toolText = '联网搜索/抓取网页未开启。';
@@ -3758,13 +3898,12 @@ Example structure:
                                     if (!us.length) toolText = '【网页抓取结果】参数无效：需要 urls 数组（1~3 个 http/https 网址）。';
                                     else {
                                         fetchUsed++;
-                                        setBusyHint('正在抓取网页：' + String(us[0]).slice(0, 40) + '…');
+                                        const h = beginTool('网页抓取', '正在抓取：' + String(us[0]).slice(0, 40) + '…');
                                         let ev = '';
                                         try { ev = formatExtractResults(await tavilyExtract(us)); }
                                         catch (e) { ev = '抓取失败：' + (String(e && e.message) || '接口异常'); }
-                                        setBusyHint('');
                                         toolText = ev;
-                                        showTool(makeToolObj('tool', '网页抓取', ('抓取：' + us.join(' , ') + '\n' + ev).slice(0, 4000), { tool: 'web_fetch' }));
+                                        h.finish(('抓取：' + us.join(' , ') + '\n' + ev).slice(0, 4000), { tool: 'web_fetch' });
                                     }
                                 }
                             } else if (c.name === 'http_request') {
@@ -3776,11 +3915,10 @@ Example structure:
                                         toolText = '【HTTP 工具结果】参数无效：至少需要合法的 url。';
                                     } else {
                                         httpUsed++;
-                                        setBusyHint('正在请求：' + args.method + ' ' + String(args.url).slice(0, 40) + '…');
+                                        const h = beginTool('HTTP 请求', '正在请求：' + args.method + ' ' + String(args.url).slice(0, 40) + '…');
                                         const r = await executeHttpTool(args);
-                                        setBusyHint('');
                                         toolText = formatHttpToolResult(args, r);
-                                        showTool(makeToolObj('tool', 'HTTP 请求', httpToolBlockDetail(args, r), { tool: 'http_request' }));
+                                        h.finish(httpToolBlockDetail(args, r), { tool: 'http_request' });
                                     }
                                 }
                             }
@@ -3820,12 +3958,20 @@ Example structure:
                             }
                             if (!fullText.trim()) fullText = '（工具调用次数已达本轮上限，请稍后重试或换个问法）';
                         } else {
+                            const rawBefore = fullText;
+                            const interimSk = filterAd(stripSkillCall(fullText)).trim();
+                            if (interimSk) addInterim(interimSk);
                             fullText = stripSkillCall(fullText);
                             closeThink();
                             showTool({ kind: 'skill', id: skDef.id, name: skDef.name, detail: skDef.content });
                             skillLoaded = true;
-                            if (stdOA) chatMessages.push({ role: 'user', content: buildSkillInjection(skDef) });
-                            else extraParts.push(buildSkillInjection(skDef));
+                            if (stdOA) {
+                                chatMessages.push({ role: 'assistant', content: rawBefore });
+                                chatMessages.push({ role: 'user', content: buildSkillInjection(skDef) });
+                            } else {
+                                extraParts.push(buildSkillInjection(skDef));
+                                if (interimSk) extraParts.push('（你刚才已经对用户说过：' + interimSk + '）');
+                            }
                             followUps++;
                             restartThink();
                             continue;
@@ -3847,8 +3993,10 @@ Example structure:
                             || (!!hcCall && httpUsed >= toolLimits.maxHttp)
                             || (!!fcCall && fetchUsed >= toolLimits.maxFetch)
                             || (!!sqCall && searchUsed >= toolLimits.maxSearch);
+                        const leftTxt = filterAd(stripAllToolCalls(fullText)).trim();
                         if (blocked) {
                             fullText = stripAllToolCalls(fullText);
+                            if (leftTxt) addInterim(leftTxt);
                             if (!nudgeUsed) {
                                 nudgeUsed = true;
                                 extraParts.push('【工具提示】本轮工具调用次数/限额已用完，请直接基于已有信息回答，不要再输出任何工具标记。');
@@ -3858,36 +4006,39 @@ Example structure:
                             if (!fullText.trim()) fullText = '（工具调用次数已达本轮上限，请稍后重试或换个问法）';
                         } else if (hcCall) {
                             fullText = stripAllToolCalls(fullText);
+                            if (leftTxt) addInterim(leftTxt);
                             const args = hcCall.args;
                             if (!args) {
                                 extraParts.push('【HTTP 工具】上一次调用格式无效（需要合法 JSON，至少包含 "url" 字段）。请按正确格式重新调用或直接回答。');
                             } else {
                                 httpUsed++;
                                 closeThink();
-                                setBusyHint('正在请求：' + args.method + ' ' + String(args.url).slice(0, 40) + '…');
+                                const h = beginTool('HTTP 请求', '正在请求：' + args.method + ' ' + String(args.url).slice(0, 40) + '…');
                                 const r = await executeHttpTool(args);
-                                setBusyHint('');
-                                showTool(makeToolObj('tool', 'HTTP 请求', httpToolBlockDetail(args, r), { tool: 'http_request' }));
+                                h.finish(httpToolBlockDetail(args, r), { tool: 'http_request' });
                                 extraParts.push(formatHttpToolResult(args, r));
                             }
+                            if (leftTxt) extraParts.push('（你刚才已经对用户说过：' + leftTxt + '）');
                             followUps++;
                             restartThink();
                             continue;
                         } else if (fcCall) {
+                            const firstCleanF = stripFetchCall(fullText);
                             fullText = stripAllToolCalls(fullText);
+                            if (leftTxt) addInterim(leftTxt);
                             if (!fcCall.urls.length) {
                                 extraParts.push('【联网抓取】上一次调用格式无效（需要 @@fetch@@ {"url":"https://..."} @@end@@ 这样的格式）。请重新调用或直接回答。');
                             } else {
                                 fetchUsed++;
                                 closeThink();
-                                setBusyHint('正在抓取网页：' + String(fcCall.urls[0]).slice(0, 40) + '…');
+                                const h = beginTool('网页抓取', '正在抓取：' + String(fcCall.urls[0]).slice(0, 40) + '…');
                                 let ev = '';
                                 try { ev = formatExtractResults(await tavilyExtract(fcCall.urls)); }
                                 catch (e) { ev = '抓取失败：' + (String(e && e.message) || '接口异常'); }
-                                setBusyHint('');
-                                showTool(makeToolObj('tool', '网页抓取', ('抓取：' + fcCall.urls.join(' , ') + '\n' + ev).slice(0, 4000), { tool: 'web_fetch' }));
-                                extraParts.push('【网页抓取结果】以下是刚抓取到的网页正文，请据此回答，不要提"抓取"或"资料"这些机制：\n' + ev);
+                                h.finish(('抓取：' + fcCall.urls.join(' , ') + '\n' + ev).slice(0, 4000), { tool: 'web_fetch' });
+                                extraParts.push((firstCleanF && firstCleanF !== leftTxt ? firstCleanF + '\n\n' : '') + '【网页抓取结果】以下是刚抓取到的网页正文，请据此回答，不要提"抓取"或"资料"这些机制：\n' + ev);
                             }
+                            if (leftTxt) extraParts.push('（你刚才已经对用户说过：' + leftTxt + '）');
                             followUps++;
                             restartThink();
                             continue;
@@ -3896,12 +4047,12 @@ Example structure:
                             fullText = '';
                             searchUsed++;
                             closeThink();
-                            setBusyHint('正在联网搜索：' + sqCall.slice(0, 24));
+                            if (leftTxt) addInterim(leftTxt);
+                            const h = beginTool('联网搜索', '正在搜索：' + sqCall.slice(0, 24) + '…');
                             let evidence = '';
                             try { evidence = formatSearchResults(await tavilySearch(sqCall)); }
                             catch (e) { evidence = '搜索失败：' + (String(e && e.message) || '接口异常'); }
-                            setBusyHint('');
-                            showTool(makeToolObj('tool', '联网搜索', ('搜索：' + sqCall + '\n' + evidence).slice(0, 4000), { tool: 'web_search' }));
+                            h.finish(('搜索：' + sqCall + '\n' + evidence).slice(0, 4000), { tool: 'web_search' });
                             extraParts.push((firstClean ? firstClean + '\n\n' : '') + '【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n' + evidence);
                             followUps++;
                             restartThink();
@@ -4814,6 +4965,7 @@ Example structure:
     async function runWaifuTurn() {
         if (!isWaifuMode()) return;
         turnConvId = activeConvId;
+        _turnRecallAny = false;
         if (isGenerating) {
             // 上一轮还在收尾，稍后重试，避免"打断后就不再回复"
             scheduleWaifuReply();
@@ -4889,6 +5041,22 @@ Example structure:
             let wSkillLoaded = false, wFollow = 0, wHttp = 0, wSearch = 0, wFetch = 0, wNudge = false, wFinal = '';
             const wResetTyping = () => { typing.content.innerHTML = '<div class="typing-bubble"><i></i><i></i><i></i></div>'; };
             const wBusy = (t) => { try { setBusyHint(t || ''); } catch (e) { } };
+            /** 工具调用过程中模型发出的中间消息：在 waifu 模式里正常播成气泡（并标记 turnInterim，重建 prompt 时不被算进历史） */
+            const wPlayInterim = async (txt) => {
+                const t = String(txt == null ? '' : txt).trim();
+                if (!t) return false;
+                const c0 = currentConv();
+                const n0 = c0 && Array.isArray(c0.messages) ? c0.messages.length : 0;
+                await playWaifuBubbles(t, !wNoImage);
+                if (c0 && Array.isArray(c0.messages)) {
+                    for (let i = n0; i < c0.messages.length; i++) {
+                        const mm = c0.messages[i];
+                        if (mm && mm.role === 'assistant') mm.turnInterim = true;
+                    }
+                }
+                try { wResetTyping(); } catch (e) { }
+                return true;
+            };
             for (let step = 0; step < wLimits.maxFollow + 2; step++) {
                 const wStepOpts = Object.assign({}, wOpts || {}, { skillLoaded: wSkillLoaded });
                 const wExtraText = wExtra.join('\n\n');
@@ -4921,6 +5089,12 @@ Example structure:
                     const calls = allCalls.filter(c => c.name === 'web_search' || c.name === 'web_fetch' || c.name === 'http_request');
                     if (calls.length) {
                         const canRun = wFollow < wLimits.maxFollow;
+                        // 调用工具的同时模型也发了消息：先在 waifu 模式里正常播成气泡（别吞掉）
+                        const interimW = filterAd(stripAllToolCalls(String(wTurn.text || ''))).trim();
+                        if (interimW) {
+                            await wPlayInterim(interimW);
+                            if (waifu.interrupted) { wFinal = ''; break; }
+                        }
                         wMessages.push({
                             role: 'assistant',
                             content: wTurn.text || '',
@@ -5003,11 +5177,22 @@ Example structure:
                             }
                             if (!fullText.trim()) fullText = '（工具调用次数已达本轮上限，请稍后重试或换个问法）';
                         } else {
+                            const rawW = fullText;
+                            const interimW = filterAd(stripSkillCall(fullText)).trim();
+                            if (interimW) {
+                                await wPlayInterim(interimW);
+                                if (waifu.interrupted) { wFinal = ''; break; }
+                            }
                             fullText = stripSkillCall(fullText);
                             wBusy('正在加载技能：' + skDef.name);
                             wSkillLoaded = true;
-                            if (wStdOA) wMessages.push({ role: 'user', content: buildSkillInjection(skDef) });
-                            else wExtra.push(buildSkillInjection(skDef));
+                            if (wStdOA) {
+                                wMessages.push({ role: 'assistant', content: rawW });
+                                wMessages.push({ role: 'user', content: buildSkillInjection(skDef) });
+                            } else {
+                                wExtra.push(buildSkillInjection(skDef));
+                                if (interimW) wExtra.push('（你刚才已经对用户说过：' + interimW + '）');
+                            }
                             wFollow++;
                             wResetTyping();
                             continue;
@@ -5029,8 +5214,15 @@ Example structure:
                             || (!!hcCall && wHttp >= wLimits.maxHttp)
                             || (!!fcCall && wFetch >= wLimits.maxFetch)
                             || (!!sqCall && wSearch >= wLimits.maxSearch);
+                        const leftW = filterAd(stripAllToolCalls(fullText)).trim();
+                        const playLeftW = async () => {
+                            if (!leftW) return false;
+                            await wPlayInterim(leftW);
+                            return true;
+                        };
                         if (blocked) {
                             fullText = stripAllToolCalls(fullText);
+                            if (await playLeftW()) { if (waifu.interrupted) { wFinal = ''; break; } }
                             if (!wNudge) {
                                 wNudge = true;
                                 wExtra.push('【工具提示】本轮工具调用次数/限额已用完，请直接基于已有信息回答，不要再输出任何工具标记。');
@@ -5040,38 +5232,41 @@ Example structure:
                             if (!fullText.trim()) fullText = '（工具调用次数已达本轮上限，请稍后重试或换个问法）';
                         } else if (hcCall) {
                             fullText = stripAllToolCalls(fullText);
+                            if (await playLeftW()) { if (waifu.interrupted) { wFinal = ''; break; } }
                             const args = hcCall.args;
                             if (!args) {
                                 wExtra.push('【HTTP 工具】上一次调用格式无效（需要合法 JSON，至少包含 "url" 字段）。请按正确格式重新调用或直接回答。');
                             } else {
                                 wHttp++;
-                                wResetTyping();
                                 wBusy('正在请求：' + args.method + ' ' + String(args.url).slice(0, 36) + '…');
                                 const r = await executeHttpTool(args);
                                 wBusy('');
                                 wExtra.push(formatHttpToolResult(args, r));
                             }
+                            if (leftW) wExtra.push('（你刚才已经对用户说过：' + leftW + '）');
                             wFollow++; wResetTyping(); continue;
                         } else if (fcCall) {
+                            const firstCleanF = stripFetchCall(fullText);
                             fullText = stripAllToolCalls(fullText);
+                            if (await playLeftW()) { if (waifu.interrupted) { wFinal = ''; break; } }
                             if (!fcCall.urls.length) {
                                 wExtra.push('【联网抓取】上一次调用格式无效（需要 @@fetch@@ {"url":"https://..."} @@end@@ 这样的格式）。请重新调用或直接回答。');
                             } else {
                                 wFetch++;
-                                wResetTyping();
                                 wBusy('正在抓取网页：' + String(fcCall.urls[0]).slice(0, 36) + '…');
                                 let ev = '';
                                 try { ev = formatExtractResults(await tavilyExtract(fcCall.urls)); }
                                 catch (e) { ev = '抓取失败：' + (String(e && e.message) || '接口异常'); }
                                 wBusy('');
-                                wExtra.push('【网页抓取结果】以下是刚抓取到的网页正文，请据此回答，不要提"抓取"或"资料"这些机制：\n' + ev);
+                                wExtra.push((firstCleanF && firstCleanF !== leftW ? firstCleanF + '\n\n' : '') + '【网页抓取结果】以下是刚抓取到的网页正文，请据此回答，不要提"抓取"或"资料"这些机制：\n' + ev);
                             }
+                            if (leftW) wExtra.push('（你刚才已经对用户说过：' + leftW + '）');
                             wFollow++; wResetTyping(); continue;
                         } else if (sqCall) {
                             const firstClean = stripSearchCall(fullText);
                             fullText = '';
                             wSearch++;
-                            wResetTyping();
+                            if (await playLeftW()) { if (waifu.interrupted) { wFinal = ''; break; } }
                             wBusy('正在联网搜索：' + sqCall.slice(0, 24));
                             let evidence = '';
                             try { evidence = formatSearchResults(await tavilySearch(sqCall)); }
@@ -5814,6 +6009,8 @@ ${chunkBlock}
     /** 本轮本机增量回复的 meta（由 callChat 在收到 ds_meta 时写入） */
     let _turnMeta = null;
     let _turnMetaConsumed = false;
+    /** 本轮（含工具循环的每一步请求）是否有任一步被官网防撤回拦截 */
+    let _turnRecallAny = false;
     let _lastRecallToastAt = 0;
     function _recallToast() {
         try {
@@ -6986,19 +7183,98 @@ ${chunkBlock}
         }
     }
 
+    // ===== Tavily 额度查询（GET https://api.tavily.com/usage）=====
+    function parseTavilyUsage(j) {
+        const acc = (j && j.account) || {};
+        const kk = (j && j.key) || {};
+        const limit = Number(acc.plan_limit || kk.limit || 0) || 0;
+        const used = Number(acc.plan_usage !== undefined ? acc.plan_usage : (kk.usage || 0)) || 0;
+        return {
+            used, limit,
+            remaining: limit > 0 ? Math.max(0, limit - used) : null,
+            plan: String(acc.current_plan || ''),
+            search: Number(kk.search_usage || 0) || 0,
+            extract: Number(kk.extract_usage || 0) || 0,
+        };
+    }
+    function fmtTavilyUsageLine(u) {
+        if (!u) return '';
+        const p = ['已用 ' + Number(u.used || 0).toLocaleString()];
+        if (u.limit > 0) p[0] += ' / ' + Number(u.limit).toLocaleString();
+        p.push(u.remaining === null ? '上限未提供' : ('剩余 ' + Number(u.remaining).toLocaleString()));
+        if (u.search || u.extract) p.push('搜索 ' + u.search + ' · 抓取 ' + u.extract);
+        if (u.plan) p.push(u.plan);
+        return p.join(' · ');
+    }
+    async function tavilyUsageOf(key) {
+        const resp = await fetch('https://api.tavily.com/usage', { headers: { Authorization: 'Bearer ' + String(key || '').trim() } });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return parseTavilyUsage(await resp.json());
+    }
+    let _quotaBusy = false, _quotaAt = 0, _quotaData = null, _quotaSig = '', _quotaTimer = 0;
+    async function refreshSearchQuota(force) {
+        const quota = $('#search-quota');
+        if (!quota) return;
+        const ownKey = String(settings.tavilyKey || '').trim();
+        const sig = ownKey;
+        const changed = sig !== _quotaSig;
+        if (!force && !changed && _quotaData && (Date.now() - _quotaAt) < 60000) { renderSearchQuota(); return; }
+        if (_quotaTimer) { clearTimeout(_quotaTimer); _quotaTimer = 0; }
+        if (!force && changed && _quotaSig !== '') {
+            // 改 Key 时防抖，避免每敲一个字就查一次
+            _quotaTimer = setTimeout(() => { _quotaTimer = 0; try { refreshSearchQuota(true); } catch (e) { } }, 900);
+            return;
+        }
+        if (_quotaBusy) return;
+        _quotaBusy = true;
+        _quotaSig = sig;
+        if (_quotaData) renderSearchQuota('刷新中…');
+        else quota.textContent = '正在查询 Tavily 额度…';
+        const [ownRes, pubRes] = await Promise.all([
+            ownKey ? tavilyUsageOf(ownKey).then(u => ({ ok: true, u })).catch(e => ({ ok: false, err: String(e && e.message || e) })) : Promise.resolve(null),
+            Promise.all(PUBLIC_TAVILY_KEYS.map(k => tavilyUsageOf(k).then(u => ({ ok: true, u })).catch(e => ({ ok: false, err: String(e && e.message || e) })))),
+        ]);
+        _quotaData = { own: ownRes, pub: pubRes, at: Date.now() };
+        _quotaAt = _quotaData.at;
+        _quotaBusy = false;
+        renderSearchQuota();
+    }
+    function renderSearchQuota(pendingText) {
+        const quota = $('#search-quota');
+        if (!quota) return;
+        const d = _quotaData;
+        if (!d) {
+            quota.textContent = '打开设置后可查询 Tavily 剩余额度（我的 Key 与公益 Key 分开显示）。';
+            return;
+        }
+        const lines = [];
+        const ownKey = String(settings.tavilyKey || '').trim();
+        if (!ownKey) lines.push('我的 Key：未填写（只用公益额度）');
+        else if (d.own && d.own.ok) lines.push('我的 Key：' + fmtTavilyUsageLine(d.own.u));
+        else lines.push('我的 Key：查询失败' + (d.own && d.own.err ? '（' + d.own.err + '）' : ''));
+        const pub = d.pub || [];
+        const okOnes = pub.filter(x => x && x.ok).map(x => x.u);
+        if (okOnes.length) {
+            const canSumRemain = okOnes.every(u => u.remaining !== null);
+            const totalRemain = canSumRemain ? okOnes.reduce((a, u) => a + (u.remaining || 0), 0) : null;
+            lines.push('公益 Key（' + pub.length + ' 个）：' + (totalRemain !== null ? ('合计剩余 ' + totalRemain.toLocaleString()) : '部分上限未提供')
+                + ' · ' + okOnes.map((u, i) => ('#' + (i + 1) + ' 剩余 ' + (u.remaining === null ? '?' : u.remaining))).join(' / '));
+            okOnes.forEach((u, i) => lines.push('  · 公益#' + (i + 1) + '：' + fmtTavilyUsageLine(u)));
+        }
+        const failN = pub.filter(x => x && !x.ok).length;
+        if (failN) lines.push('公益 Key：' + failN + ' 个查询失败');
+        if (pendingText) lines.push(pendingText);
+        quota.textContent = lines.join('\n');
+        quota.style.whiteSpace = 'pre-wrap';
+        quota.style.lineHeight = '1.55';
+    }
     function refreshSearchToggle() {
         const el = $('#set-search');
         const hint = $('#search-hint');
-        const quota = $('#search-quota');
         if (!el) return;
         el.checked = !!settings.searchEnabled;
         if (hint) hint.textContent = '开启后，遇到需要实时信息的问题模型会自己去查（公益接口用文本协议搜索 @@search@@ / 抓取网页 @@fetch@@；其它 OpenAI 兼容接口走原生 web_search / web_fetch 工具；本机 WebAPI 用自带的内部联网）。联网搜索与 HTTP 工具是两回事。';
-        if (quota) {
-            const own = !!String(settings.tavilyKey || '').trim();
-            const src = settings.searchSource === 'own' ? '优先用自己的 Key' : '优先公益额度';
-            quota.textContent = '公益额度：2 个可用 Key（已剔除失效的），当前合计剩余约 1100+ 次。'
-                + (own ? ' 已填自己的 Key，' + src + '。' : ' 未填自己的 Key，只用公益额度。');
-        }
+        try { refreshSearchQuota(false); } catch (e) { }
     }
 
     function renderImageProviderList() {
@@ -7333,11 +7609,30 @@ ${chunkBlock}
             const desc = document.createElement('div');
             desc.className = 'skill-row-desc';
             desc.textContent = sk.desc || '';
+            const detail = document.createElement('div');
+            detail.className = 'skill-detail';
+            detail.hidden = true;
+            detail.textContent = sk.content || '';
+            desc.appendChild(detail);
+            main.title = '点击查看技能内容';
+            main.addEventListener('click', (e) => {
+                if (e.target && e.target.closest && e.target.closest('.skill-detail')) return;
+                detail.hidden = !detail.hidden;
+            });
             main.appendChild(name);
             main.appendChild(desc);
             row.appendChild(chk);
             row.appendChild(main);
             if (!sk.builtin) {
+                const edit = document.createElement('button');
+                edit.type = 'button';
+                edit.className = 'skill-row-del skill-row-edit';
+                edit.textContent = '编辑';
+                edit.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    showSkillEditor(true, sk);
+                });
+                row.appendChild(edit);
                 const del = document.createElement('button');
                 del.type = 'button';
                 del.className = 'skill-row-del';
@@ -7355,16 +7650,24 @@ ${chunkBlock}
         });
     }
 
-    function showSkillEditor(show) {
+    let skillEditingId = null;   // 正在编辑的自定义技能 id（新建时为 null）
+    function showSkillEditor(show, sk) {
         const ed = $('#skill-editor');
         if (!ed) return;
         ed.hidden = !show;
         if (show) {
-            $('#sk-name').value = '';
-            $('#sk-desc').value = '';
-            $('#sk-content').value = '';
+            skillEditingId = (sk && !sk.builtin && sk.id) ? sk.id : null;
+            $('#sk-name').value = sk ? (sk.name || '') : '';
+            $('#sk-desc').value = sk ? (sk.desc || '') : '';
+            $('#sk-content').value = sk ? (sk.content || '') : '';
             $('#sk-import').value = '';
+            const sb = $('#sk-save');
+            if (sb) sb.textContent = skillEditingId ? '保存修改' : '保存技能';
             setTimeout(() => { try { $('#sk-name').focus(); } catch (e) { } }, 50);
+        } else {
+            skillEditingId = null;
+            const sb = $('#sk-save');
+            if (sb) sb.textContent = '保存技能';
         }
     }
 
@@ -7966,16 +8269,27 @@ ${chunkBlock}
                 const desc = ($('#sk-desc').value || '').trim();
                 const content = ($('#sk-content').value || '').trim();
                 if (!name || !content) { showToast('技能名称和执行步骤都要填', 'error', 2000); return; }
-                if (allSkills().some(x => x.name === name)) { showToast('已有同名技能，换个名字', 'error', 2000); return; }
-                const sk = { id: 'custom_' + uid(), name: name.slice(0, 40), desc: desc.slice(0, 200), content };
+                const editingId = skillEditingId;
+                if (allSkills().some(x => x.name === name && x.id !== editingId)) { showToast('已有同名技能，换个名字', 'error', 2000); return; }
                 settings.customSkills = Array.isArray(settings.customSkills) ? settings.customSkills : [];
-                settings.customSkills.push(sk);
+                let saved = null;
+                if (editingId) {
+                    const idx = settings.customSkills.findIndex(x => x && x.id === editingId);
+                    if (idx >= 0) {
+                        settings.customSkills[idx] = Object.assign({}, settings.customSkills[idx], { name: name.slice(0, 40), desc: desc.slice(0, 200), content });
+                        saved = settings.customSkills[idx];
+                    }
+                }
+                if (!saved) {
+                    saved = { id: 'custom_' + uid(), name: name.slice(0, 40), desc: desc.slice(0, 200), content };
+                    settings.customSkills.push(saved);
+                }
                 const c = currentConv();
-                if (c) setConvSkillEnabled(c, sk.id, true);
+                if (c && !editingId) setConvSkillEnabled(c, saved.id, true);
                 saveAll();
                 showSkillEditor(false);
                 renderSkillSettings();
-                showToast('已保存自定义技能', 'success', 1600);
+                showToast(editingId ? '已更新自定义技能' : '已保存自定义技能', 'success', 1600);
             });
         })();
         // 发送
@@ -8422,6 +8736,8 @@ ${chunkBlock}
                 saveAll();
                 refreshSearchToggle();
             });
+            const sqBtn = $('#search-quota-refresh');
+            if (sqBtn) sqBtn.addEventListener('click', () => { try { refreshSearchQuota(true); } catch (e) { } });
         }
         $('#ipe-save').addEventListener('click', saveImageProviderEditor);
         $('#ipe-cancel').addEventListener('click', () => { $('#imageprovider-editor').hidden = true; editingImageProviderId = null; });

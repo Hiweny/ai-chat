@@ -3926,9 +3926,31 @@ body.waifu-mode #scroll-bottom-btn {
 }
 .tool-block.expanded .tool-body { display: block; }
 .tool-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+/* 连续工具调用链折叠条（超过 2 步时，多的折叠成一条可展开的窄条） */
+.tool-fold-bar { margin: 0 0 3px; }
+.tool-fold-bar .tool-pill.bubble.assistant { opacity: .82; }
+.tool-fold-bar .tool-caret { transition: transform 0.18s ease; }
+
+/* 工具调用过程中模型发出的中间消息（与正式回复同样的气泡，但带一点区别） */
+.bubble.interim-msg { margin-bottom: 6px; }
+.bubble.interim-msg .bubble-content { font-size: 0.97em; }
 
 /* ========== 设置面板：技能（Skill） ========== */
 .skill-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.skill-row-main { cursor: pointer; }
+.skill-detail {
+    margin: 8px 0 2px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: rgba(127,127,135,0.10);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 260px;
+    overflow-y: auto;
+}
 .skill-row {
     display: flex; align-items: flex-start; gap: 9px;
     padding: 10px 11px; border-radius: 13px;
@@ -3948,6 +3970,7 @@ body.waifu-mode #scroll-bottom-btn {
     flex-shrink: 0; border: none; background: transparent; color: var(--danger, #e11d48);
     font-size: 12px; padding: 2px 4px; cursor: pointer;
 }
+.skill-row-del.skill-row-edit { color: var(--accent, #2563eb); }
 .skill-editor { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
 .skill-editor[hidden] { display: none !important; }
 .skill-editor input[type="text"], .skill-editor textarea {

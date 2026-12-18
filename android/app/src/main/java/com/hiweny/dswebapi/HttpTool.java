@@ -39,8 +39,8 @@ public class HttpTool {
             JSONObject headers = q.optJSONObject("headers");
             String body = q.optString("body", "");
             String bodyType = q.optString("body_type", "json").trim().toLowerCase(Locale.ROOT);
-            int timeoutMs = q.optInt("timeout_ms", 20000);
-            timeoutMs = Math.max(1000, Math.min(60000, timeoutMs));
+            int timeoutMs = q.optInt("timeout_ms", 45000);
+            timeoutMs = Math.max(1000, Math.min(120000, timeoutMs));
             int maxChars = q.optInt("max_chars", 12000);
             maxChars = Math.max(500, Math.min(50000, maxChars));
             String format = q.optString("format", "auto").trim().toLowerCase(Locale.ROOT);
