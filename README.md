@@ -3,7 +3,7 @@
 一个 AI 对话应用，分两层，**重心在 Android 版**：
 
 - **网页端**（`index.html` + `css/style.css` + `js/app.js`）：纯前端、零后端，直接部署在 GitHub Pages。它更像是 Android 版的**预览 / 通用版**——没有本机接口相关的全部能力，其它功能（对话、Waifu、生图/识图、Tavily 搜索、技能之外的设置、导入导出等）都能用。
-- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.62`（versionCode 62）。
+- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.63`（versionCode 63）。
 
 ---
 
@@ -180,6 +180,13 @@ Android APK（ShellActivity，底部三页）
 - **预设会话 DeepSeek娘**（APK 首次自动创建一次）：普通模式、本机接口、增量模式、技能全开，带专属提示词/自画像/头像；未登录本机 webapi 时提醒。全局默认用户头像有默认值，AI 头像默认留空。
 - **设置面板**：服务 / 人格 / 技能 / 对话 / 外观 / 数据 6 个 tab；APK 原生控制面板管服务启停、端口、Key、思考/搜索策略、无状态模式（全量）开关、上下文上限、日志、备份恢复等。外部 OpenAI 客户端也可直接调本地 `/v1`。
 
+## 近期更新（v1.0.63）
+
+- **生成中锁定当前对话**：AI 正在回复（含 Waifu 等待合并的那一小会儿）时，切换 / 新建 / 删除 / 清空对话都会被拦下并弹轻提示；等这条回复结束或点停止再切。
+- **稳健性**：提示词历史改按本轮消息 `id` 定位（不再靠文本相等）；没给 `index` 的多工具调用按 `id` 正确分槽拼接；联网搜索 / 抓取透传「停止」信号立即取消。
+- **细节**：最终正文为空但调过工具 / 有中间消息时保留并入库（空正文助手气泡自动隐藏）；消息搜索高亮计时器互不干扰；复制统一带 `execCommand` 兜底；`__retryRegenerate` 生成中不执行；主动消息退避计数不再重复 +1。
+- **Android 壳**：旋转 / 分屏后重算控制面板列宽；WebView 调试只在 debug 构建开启；不再放开 `setAllowUniversalAccessFromFileURLs`。
+
 ## 目录
 
 ```text
@@ -198,7 +205,7 @@ ai-chat/
 
 ## 测试与发布
 
-- `node --check js/app.js`、`node test-logic.mjs`（提示词/协议/模式/回填状态机等，164 项）。
+- `node --check js/app.js`、`node test-logic.mjs`（提示词/协议/模式/回填状态机等，283 项）。
 - Android 可用 `javac` 编译 `dswebapi/*.java` 做快速自检。
 - 发布：改 `android/app/build.gradle` 的 versionCode/versionName → 提交 → 推送 tag `apk-v1.0.x`，CI 构建并签名发布 `AIChat-<version>.apk`。
 

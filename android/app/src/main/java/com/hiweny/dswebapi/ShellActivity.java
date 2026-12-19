@@ -61,6 +61,8 @@ public class ShellActivity extends Activity {
     private View bottomNav;
     private WebView msgWeb;
     private ScrollView controlScroll;
+    /** 控制面板的内容列（宽度按屏幕重算，旋转/分屏后要更新）。 */
+    private LinearLayout controlCol;
     private LinearLayout webPanel;
     private int lastTop = -1, lastBottom = -1, lastIme = -1;
     private FrameLayout webContainer;
@@ -163,6 +165,7 @@ public class ShellActivity extends Activity {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        updateControlColWidth();
         Theme t2 = Theme.of(this);
         if (t2.dark != theme.dark) {
             theme = t2;
@@ -859,6 +862,24 @@ public class ShellActivity extends Activity {
 
     /* ================= 控制面板（DSWebApi 原实现，来自下方拼接） ================= */
 
+    /** 控制面板内容列宽：屏幕宽 - 两侧留白，最宽 760dp。 */
+    private int controlColWidth() {
+        int scrW = getResources().getDisplayMetrics().widthPixels - dp(28);
+        return Math.min(scrW, dp(760));
+    }
+
+    /** 旋转 / 分屏后重算控制面板列宽（原来只在建面板时算一次，转屏后列宽停在旧屏的宽度）。 */
+    private void updateControlColWidth() {
+        try {
+            if (controlCol == null) return;
+            android.view.ViewGroup.LayoutParams lp = controlCol.getLayoutParams();
+            if (lp instanceof FrameLayout.LayoutParams) {
+                int w = controlColWidth();
+                if (lp.width != w) { lp.width = w; controlCol.setLayoutParams(lp); }
+            }
+        } catch (Throwable ignored) { }
+    }
+
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
@@ -895,11 +916,11 @@ public class ShellActivity extends Activity {
         controlScroll.setFillViewport(true);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        // 平板适配：内容最宽 760dp 并居中，避免一行拉得过长
-        int scrW = getResources().getDisplayMetrics().widthPixels - dp(28);
+        controlCol = col;
+        // 平板适配：内容最宽 760dp 并居中，避免一行拉得过长（旋转后由 updateControlColWidth 重算）
         FrameLayout wrap = new FrameLayout(this);
         controlScroll.addView(wrap, new LinearLayout.LayoutParams(-1, -2));
-        wrap.addView(col, new FrameLayout.LayoutParams(Math.min(scrW, dp(760)), -2, Gravity.CENTER_HORIZONTAL));
+        wrap.addView(col, new FrameLayout.LayoutParams(controlColWidth(), -2, Gravity.CENTER_HORIZONTAL));
 
         // 标题
         TextView h = new TextView(this);

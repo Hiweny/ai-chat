@@ -88,6 +88,8 @@ src = src.replace(/\}\)\(\);\s*$/, `
         tavilyExtract, formatExtractResults, parseFetchCall, stripFetchCall, fetchPromptBlock, WEB_FETCH_TOOL, WEB_SEARCH_TOOL,
         countCodeLines, codeFoldMaxLines, isHtmlCodeLang, navRoundTarget, buildHtmlRunDoc, HTML_RUN_RUNTIME,
         fenceRawHtmlDocs, filterAd,
+        mergeToolCall, switchConversation, createConversation, convBusyNow,
+        _setGenForTest: (v) => { isGenerating = !!v; },
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -878,6 +880,55 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('filterAd: 正常文本里的「免费使用…下载」不被误删', T.filterAd('该软件可免费使用并支持离线下载') === '该软件可免费使用并支持离线下载', T.filterAd('该软件可免费使用并支持离线下载'));
     ok('filterAd: 公益站广告横幅仍会被清掉', T.filterAd('欢迎使用公益站! 站长合作邮箱：wxgpt@qq.com\n正文内容') === '正文内容', JSON.stringify(T.filterAd('欢迎使用公益站! 站长合作邮箱：wxgpt@qq.com\n正文内容')));
     ok('filterAd: 兜底文案仍会被清掉', T.filterAd('【系统提示：暂无有效回答】') === '', JSON.stringify(T.filterAd('【系统提示：暂无有效回答】')));
+
+    // ---- v1.0.63 mergeToolCall：没给 index 的接口按 id 归并/追加，不再全部挤到 0 号槽 ----
+    {
+        const acc = [];
+        T.mergeToolCall(acc, { id: 'a', function: { name: 'web_search', arguments: '{"q":' } });
+        T.mergeToolCall(acc, { id: 'b', function: { name: 'http_request', arguments: '{"url":' } });
+        T.mergeToolCall(acc, { id: 'a', function: { arguments: '"x"}' } });
+        ok('mergeToolCall: 无 index 不同 id 各占一个槽，同 id 续拼参数', acc.length === 2 && acc[0].arguments === '{"q":"x"}' && acc[1].name === 'http_request', JSON.stringify(acc));
+        const acc2 = [];
+        T.mergeToolCall(acc2, { index: 0, id: 'x', function: { name: 'f', arguments: '{"a":1}' } });
+        T.mergeToolCall(acc2, { index: 0, function: { arguments: '' } });
+        T.mergeToolCall(acc2, { index: 1, id: 'y', function: { name: 'g', arguments: '{}' } });
+        ok('mergeToolCall: 有 index 仍按 index 归并', acc2.length === 2 && acc2[0].id === 'x' && acc2[1].id === 'y', JSON.stringify(acc2));
+    }
+
+    // ---- v1.0.63 historyMsgs：优先按 msg.id 定位本轮用户消息（同文重复 / 文本被改也不认错）----
+    {
+        const cidH = 'ch';
+        T.conversations[cidH] = { id: cidH, title: 'h', summary: '', messages: [
+            { role: 'user', content: 'same', id: 'u1' }, { role: 'assistant', content: 'A1', id: 'a1' },
+            { role: 'user', content: 'same', id: 'u2' },
+        ], createdAt: 1, updatedAt: 1 };
+        T.setActive(cidH);
+        const h = T.historyMsgs('same', 'u2');
+        ok('historyMsgs: 按 id 定位本轮（同文重复也认对）→ 只剩前面两条', h.length === 2 && h[0].id === 'u1' && h[1].id === 'a1', String(h.length));
+        const h2 = T.historyMsgs('same');
+        ok('historyMsgs: 没给 id 仍回退文本匹配（兼容旧调用）', h2.length === 2, String(h2.length));
+        const h3 = T.historyMsgs('文本已被改过', 'u2');
+        ok('historyMsgs: 给了 id 就算文本对不上也能定位本轮', h3.length === 2, String(h3.length));
+        delete T.conversations[cidH]; T.setActive(cid);
+    }
+
+    // ---- v1.0.63 生成中锁定当前对话 ----
+    {
+        let ret = true;
+        try { T._setGenForTest(true); ret = T.switchConversation('another-conv'); } catch (e) { ret = 'ERR:' + e.message; }
+        ok('生成中 switchConversation 拒绝切走（返回 false）', ret === false, String(ret));
+        let nid = 'x';
+        try { nid = T.createConversation('新对话'); } catch (e) { nid = 'ERR:' + e.message; }
+        ok('生成中 createConversation 拒绝新建（返回 null）', nid === null, String(nid));
+        let busy = false;
+        try { T._setGenForTest(false); busy = T.convBusyNow(); } catch (e) { busy = 'ERR:' + e.message; }
+        ok('不在生成时不锁定对话', busy === false, String(busy));
+        T.waifu.timer = 123;
+        let busy2 = false;
+        try { busy2 = T.convBusyNow(); } catch (e) { busy2 = 'ERR:' + e.message; }
+        ok('waifu 等待合并回复期间也算忙碌（锁定对话）', busy2 === true, String(busy2));
+        T.waifu.timer = null;
+    }
 }
 
 console.log('\n============ 结果 ============');

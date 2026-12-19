@@ -1130,16 +1130,34 @@ Example structure:
     // 注意按「轮」算而不是按条数——waifu 模式一条回复会拆成好几条 AI 消息
     // 历史消息：全部带上，只把「本轮那条」摘掉。
     // 「保留最近轮数」是压缩用的，不是发送条数——这里不做任何轮数截断。
-    function historyMsgs(userMsg) {
+    /** 当前对话里最后一条用户消息的 id（本轮请求归属的那条）。 */
+    function lastUserId() {
+        try {
+            const msgs = getMessages();
+            for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i] && msgs[i].role === 'user' && msgs[i].id) return msgs[i].id; }
+        } catch (e) { }
+        return '';
+    }
+
+    function historyMsgs(userMsg, userMsgId) {
         const msgs = getMessages().slice();
-        if (!userMsg || !msgs.length) return msgs;
-        const target = String(userMsg);
+        if (!msgs.length) return msgs;
         let li = -1;
-        for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i] && msgs[i].role === 'user') { li = i; break; } }
-        if (li < 0) return msgs;
-        const um = msgs[li];
-        const match = String(um.content || '') === target || String(msgText(um)) === target;
-        if (!match) return msgs;
+        // 优先按消息 id 定位本轮那条用户消息（比文本相等稳：改了文本 / 图片描述 / 同文重复都不会认错）
+        if (userMsgId) {
+            for (let i = msgs.length - 1; i >= 0; i--) {
+                if (msgs[i] && msgs[i].role === 'user' && msgs[i].id === userMsgId) { li = i; break; }
+            }
+        }
+        if (li < 0) {
+            if (!userMsg) return msgs;
+            const target = String(userMsg);
+            for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i] && msgs[i].role === 'user') { li = i; break; } }
+            if (li < 0) return msgs;
+            const um = msgs[li];
+            const match = String(um.content || '') === target || String(msgText(um)) === target;
+            if (!match) return msgs;
+        }
         // 这条用户消息之后如果只是本轮工具循环里发出的「中间消息」（turnInterim），也一并排除在历史之外，
         // 避免本轮上下文重复；若后面还有别的正式回复则保持原样不动。
         for (let i = li + 1; i < msgs.length; i++) {
@@ -1151,7 +1169,7 @@ Example structure:
 
     function buildPrompt(userMsg, extra, opts) {
         const o = opts || {};
-        const hist = historyMsgs(userMsg);
+        const hist = historyMsgs(userMsg, o.userMsgId);
         const lastTs = hist.length ? hist[hist.length - 1].timestamp : null;
         const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
         const parts = [headBlocks({ ...o, gapMs })];
@@ -1195,7 +1213,7 @@ Example structure:
 
     // OpenAI 兼容接口用 messages 结构
     function buildMessages(userMsg, extra, opts) {
-        const hist = historyMsgs(userMsg);
+        const hist = historyMsgs(userMsg, opts && opts.userMsgId);
         const lastTs = hist.length ? hist[hist.length - 1].timestamp : null;
         const gapMs = lastTs ? Math.max(0, Date.now() - lastTs) : null;
         const sys = headBlocks({ ...(opts || {}), gapMs });
@@ -1299,9 +1317,20 @@ Example structure:
     };
 
     function mergeToolCall(acc, tc) {
-        const i = (tc && tc.index != null) ? tc.index : 0;
+        if (!tc) return acc;
+        let i = (tc.index != null && isFinite(Number(tc.index))) ? Math.max(0, Number(tc.index)) : -1;
+        const id = tc.id ? String(tc.id) : '';
+        // 没给 index 的接口：按 id 找已有槽位；全新的一次调用追加到末尾，别一律并进 0 号槽（多个工具会粘在一起）
+        if (i < 0) {
+            if (id) { for (let k = 0; k < acc.length; k++) { if (acc[k] && acc[k].id === id) { i = k; break; } } }
+            if (i < 0) {
+                const last = acc.length ? acc[acc.length - 1] : null;
+                if (last && (!last.id || !id || last.id === id)) i = acc.length - 1;
+                else i = acc.length;
+            }
+        }
         const cur = acc[i] || (acc[i] = { id: '', name: '', arguments: '' });
-        if (tc.id) cur.id = tc.id;
+        if (id) cur.id = id;
         const fn = tc.function || {};
         if (fn.name) cur.name = fn.name;          // 名字通常只在首片出现，覆盖而不是拼接，避免重复
         if (fn.arguments) cur.arguments += fn.arguments;
@@ -1595,7 +1624,7 @@ Example structure:
     }
 
     // ========== 生图 ==========
-    async function requestImage(promptText) {
+    async function requestImage(promptText, signal) {
         const p = currentImageProvider();
         if (!p) throw new Error('还没有配置生图服务');
         const url = p.baseUrl.replace(/\/+$/, '') + '/images/generations';
@@ -1603,6 +1632,8 @@ Example structure:
         if (p.apiKey) headers['Authorization'] = 'Bearer ' + p.apiKey;
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 180000);
+        const onAbort = () => { try { ctrl.abort(); } catch (e) { } };
+        if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
         try {
             const resp = await fetch(url, {
                 method: 'POST', headers, signal: ctrl.signal,
@@ -1630,6 +1661,7 @@ Example structure:
             throw new Error('生图返回格式不支持');
         } finally {
             clearTimeout(timer);
+            if (signal) { try { signal.removeEventListener('abort', onAbort); } catch (e) { } }
         }
     }
 
@@ -1756,11 +1788,13 @@ Example structure:
     window.__copyCode = function (btn) {
         const code = btn.parentElement.querySelector('code');
         if (code) {
-            navigator.clipboard.writeText(code.textContent).then(() => {
-                btn.textContent = '\u2705';
-                setTimeout(() => btn.textContent = '\u{1f4cb}', 1500);
-            }).catch(() => {
-                showToast('复制失败', 'error');
+            copyPlain(code.textContent).then((ok) => {
+                if (ok) {
+                    btn.textContent = '\u2705';
+                    setTimeout(() => btn.textContent = '\u{1f4cb}', 1500);
+                } else {
+                    showToast('复制失败', 'error');
+                }
             });
         }
     };
@@ -1931,7 +1965,7 @@ Example structure:
         return [...new Set(list)];
     }
 
-    async function tavilySearch(query) {
+    async function tavilySearch(query, signal) {
         const q = String(query || '').trim().slice(0, 200);
         if (!q) throw new Error('搜索词为空');
         const keys = searchKeyList();
@@ -1941,6 +1975,9 @@ Example structure:
             try {
                 const ac = new AbortController();
                 const at = setTimeout(() => ac.abort(), 30000);
+                // 用户点停止时，正在进行的搜索也跟着取消（不用等满 30 秒）
+                const onStop = () => { try { ac.abort(); } catch (e) { } };
+                if (signal) { if (signal.aborted) onStop(); else signal.addEventListener('abort', onStop, { once: true }); }
                 let resp;
                 try {
                     resp = await fetch('https://api.tavily.com/search', {
@@ -1951,7 +1988,10 @@ Example structure:
                             max_results: 5, include_answer: true, include_raw_content: false,
                         }),
                     });
-                } finally { clearTimeout(at); }
+                } finally {
+                    clearTimeout(at);
+                    if (signal) { try { signal.removeEventListener('abort', onStop); } catch (e) { } }
+                }
                 if (!resp.ok) {
                     const t = await resp.text().catch(() => '');
                     lastErr = new Error('HTTP ' + resp.status + ' ' + t.slice(0, 90));
@@ -1961,7 +2001,10 @@ Example structure:
                 if (data && Array.isArray(data.results)) return { data, query: q };
                 lastErr = new Error('搜索结果格式异常');
             } catch (e) {
-                if (e && e.name === 'AbortError') { lastErr = new Error('搜索超时（30 秒）'); break; }
+                if (e && e.name === 'AbortError') {
+                    if (signal && signal.aborted) throw e;   // 外部停止：冒泡给上层按中断收尾
+                    lastErr = new Error('搜索超时（30 秒）'); break;
+                }
                 lastErr = e;
             }
         }
@@ -1999,7 +2042,7 @@ Example structure:
     }
 
     // 联网抓取指定网页（Tavily extract）
-    async function tavilyExtract(urls) {
+    async function tavilyExtract(urls, signal) {
         const list = (Array.isArray(urls) ? urls : [urls]).map(u => String(u || '').trim())
             .filter(u => /^https?:\/\//i.test(u)).slice(0, 3);
         if (!list.length) throw new Error('没有合法的网页地址');
@@ -2010,6 +2053,9 @@ Example structure:
             try {
                 const ac = new AbortController();
                 const at = setTimeout(() => ac.abort(), 45000);
+                // 用户点停止时，正在进行的抓取也跟着取消（不用等满 45 秒）
+                const onStop = () => { try { ac.abort(); } catch (e) { } };
+                if (signal) { if (signal.aborted) onStop(); else signal.addEventListener('abort', onStop, { once: true }); }
                 let resp;
                 try {
                     resp = await fetch('https://api.tavily.com/extract', {
@@ -2017,7 +2063,10 @@ Example structure:
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ api_key: k, urls: list, extract_depth: 'basic' }),
                     });
-                } finally { clearTimeout(at); }
+                } finally {
+                    clearTimeout(at);
+                    if (signal) { try { signal.removeEventListener('abort', onStop); } catch (e) { } }
+                }
                 if (!resp.ok) {
                     const t = await resp.text().catch(() => '');
                     lastErr = new Error('HTTP ' + resp.status + ' ' + t.slice(0, 90));
@@ -2027,7 +2076,10 @@ Example structure:
                 if (data && (Array.isArray(data.results) || Array.isArray(data.failed_results))) return { data, urls: list };
                 lastErr = new Error('抓取结果格式异常');
             } catch (e) {
-                if (e && e.name === 'AbortError') { lastErr = new Error('抓取超时（45 秒）'); break; }
+                if (e && e.name === 'AbortError') {
+                    if (signal && signal.aborted) throw e;   // 外部停止：冒泡给上层按中断收尾
+                    lastErr = new Error('抓取超时（45 秒）'); break;
+                }
                 lastErr = e;
             }
         }
@@ -2912,6 +2964,8 @@ Example structure:
             highlightCode(contentDiv);
         }
         bubble.appendChild(contentDiv);
+        // 助手消息正文为空（例如这轮只调了工具 / 只有中间消息）：气泡本身隐藏，只留工具块/中间气泡
+        if (msg.role === 'assistant' && !String(msg.content || '').trim()) bubble.classList.add('bubble-empty');
 
         // 复制按钮
         if (msg.type !== 'image') {
@@ -2922,12 +2976,16 @@ Example structure:
             copyBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const txt = msg.content || '';
-                navigator.clipboard.writeText(filterAd(stripCiteMarkers(txt))).then(() => {
-                    copyBtn.innerHTML = '\u2705';
-                    copyBtn.classList.add('copied');
-                    setTimeout(() => { copyBtn.innerHTML = '\u{1f4cb}'; copyBtn.classList.remove('copied'); }, 1500);
-                    showToast('已复制到剪贴板', 'success', 1500);
-                }).catch(() => showToast('复制失败', 'error'));
+                copyPlain(filterAd(stripCiteMarkers(txt))).then((ok) => {
+                    if (ok) {
+                        copyBtn.innerHTML = '\u2705';
+                        copyBtn.classList.add('copied');
+                        setTimeout(() => { copyBtn.innerHTML = '\u{1f4cb}'; copyBtn.classList.remove('copied'); }, 1500);
+                        showToast('已复制到剪贴板', 'success', 1500);
+                    } else {
+                        showToast('复制失败', 'error');
+                    }
+                });
             });
             bubble.appendChild(copyBtn);
         }
@@ -4249,6 +4307,7 @@ Example structure:
 
     // 重试重新生成（挂到全局）
     window.__retryRegenerate = function () {
+        if (isGenerating) { showToast('AI 正在回复中，等这条回复结束再重试', 'info', 1800); return; }
         const msgs = getMessages();
         // 找到最后一条用户消息重新生成
         for (let i = msgs.length - 1; i >= 0; i--) {
@@ -4410,6 +4469,7 @@ Example structure:
     async function runNormalTurn(userMsg, opts) {
         if (isGenerating) { showToast('上一条还在生成中，等它说完再发；想中止就点输入框右边的停止按钮', 'info', 2400); return; }
         turnConvId = activeConvId;
+        opts = Object.assign({}, opts || {}, { userMsgId: (opts && opts.userMsgId) || lastUserId() });
         const noImage = !!(opts && opts.noImage);
 
         let prompt = buildPrompt(userMsg, undefined, opts);
@@ -4582,7 +4642,7 @@ Example structure:
                         fullText += d;
                         const visible = stripGenimgStreaming(stripTextToolStreaming(fullText));
                         if (!visible && /^\s*@/.test(fullText)) {
-                            aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                            resetStreamBubble(aiContent);   // 同时取消排队中的旧帧，避免旧帧把占位符覆盖掉
                             return;
                         }
                         throttledRender(aiContent, visible);
@@ -4624,7 +4684,7 @@ Example structure:
                                     searchUsed++;
                                     const h = beginTool('联网搜索', '正在搜索：' + q.slice(0, 26) + '…');
                                     let ev = '';
-                                    try { ev = formatSearchResults(await tavilySearch(q)); }
+                                    try { ev = formatSearchResults(await tavilySearch(q, abortController && abortController.signal)); }
                                     catch (e) { ev = '搜索失败：' + (String(e && e.message) || '接口异常'); }
                                     toolText = ev;
                                     h.finish(('搜索：' + q + '\n' + ev).slice(0, 4000), { tool: 'web_search' });
@@ -4642,7 +4702,7 @@ Example structure:
                                         fetchUsed++;
                                         const h = beginTool('网页抓取', '正在抓取：' + String(us[0]).slice(0, 40) + '…');
                                         let ev = '';
-                                        try { ev = formatExtractResults(await tavilyExtract(us)); }
+                                        try { ev = formatExtractResults(await tavilyExtract(us, abortController && abortController.signal)); }
                                         catch (e) { ev = '抓取失败：' + (String(e && e.message) || '接口异常'); }
                                         toolText = ev;
                                         h.finish(('抓取：' + us.join(' , ') + '\n' + ev).slice(0, 4000), { tool: 'web_fetch' });
@@ -4671,8 +4731,8 @@ Example structure:
                             restartThink();
                             continue;
                         }
-                        // 次数用完：带 tools:null 让模型直接收尾
-                        aiContent.innerHTML = '<div class="typing-indicator"><span></span><span></span><span></span></div>';
+                        // 次数用完：带 tools:null 让模型直接收尾（先重建 think，收尾这一步的思考也能正常显示）
+                        restartThink();
                         fullText = '';
                         try { bumpTimeout(); } catch (e) { }
                         await callChatRetry({
@@ -4776,7 +4836,7 @@ Example structure:
                                 fetchUsed++;
                                 const h = beginTool('网页抓取', '正在抓取：' + String(fcCall.urls[0]).slice(0, 40) + '…');
                                 let ev = '';
-                                try { ev = formatExtractResults(await tavilyExtract(fcCall.urls)); }
+                                try { ev = formatExtractResults(await tavilyExtract(fcCall.urls, abortController && abortController.signal)); }
                                 catch (e) { ev = '抓取失败：' + (String(e && e.message) || '接口异常'); }
                                 h.finish(('抓取：' + fcCall.urls.join(' , ') + '\n' + ev).slice(0, 4000), { tool: 'web_fetch' });
                                 extraParts.push((firstCleanF && firstCleanF !== leftTxt ? firstCleanF + '\n\n' : '') + '【网页抓取结果】以下是刚抓取到的网页正文，请据此回答，不要提"抓取"或"资料"这些机制：\n' + ev);
@@ -4792,7 +4852,7 @@ Example structure:
                             if (leftTxt) addInterim(leftTxt);
                             const h = beginTool('联网搜索', '正在搜索：' + sqCall.slice(0, 24) + '…');
                             let evidence = '';
-                            try { evidence = formatSearchResults(await tavilySearch(sqCall)); }
+                            try { evidence = formatSearchResults(await tavilySearch(sqCall, abortController && abortController.signal)); }
                             catch (e) { evidence = '搜索失败：' + (String(e && e.message) || '接口异常'); }
                             h.finish(('搜索：' + sqCall + '\n' + evidence).slice(0, 4000), { tool: 'web_search' });
                             extraParts.push((firstClean ? firstClean + '\n\n' : '') + '【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n' + evidence);
@@ -4826,7 +4886,22 @@ Example structure:
                 }
                 pushToTurnConv(_amsg);
             } else {
-                aiRow.remove();
+                // 最终正文为空：若这轮调过工具 / 发过中间消息，不能把整行删掉——保留这些块并入库（否则刷新后全丢）
+                const seq0 = turnSeq.slice();
+                const hasChain = turnTools.length > 0 || seq0.some(x => x && (x.type === 'tool' || x.type === 'text'));
+                if (hasChain) {
+                    try { aiBubble.remove(); } catch (e) { }
+                    const _amsg2 = think.attach({ role: 'assistant', content: '', timestamp: Date.now(), id: uid() });
+                    const _snapLast2 = (think && think.__closed) ? { text: '', ms: 0 } : thinkSnapshot(think);
+                    if (_snapLast2.text) seq0.push({ type: 'think', text: _snapLast2.text, ms: _snapLast2.ms });
+                    if (turnTools.length) _amsg2.tools = turnTools.slice();
+                    _amsg2.sequence = seq0;
+                    _amsg2.reasoning = seq0.filter(x => x.type === 'think').map(x => x.text).join('\n\n');
+                    _amsg2.reasoningMs = seq0.filter(x => x.type === 'think').reduce((a, x) => a + (x.ms || 0), 0);
+                    pushToTurnConv(_amsg2);
+                } else {
+                    aiRow.remove();
+                }
             }
             if (imgPrompt && !noImage && imageGenOn()) handleGenImage(imgPrompt);
 
@@ -4868,7 +4943,6 @@ Example structure:
             updateContextUsage();
             updateStats();
             cleanupOldDOMNodes();
-            flushPendingLocalSessionSwitch();
         }
     }
 
@@ -5329,8 +5403,8 @@ Example structure:
         try { await runIdleTurn(); }
         catch (e) {
             // 主动消息撞上 503/限流：当成这次不发，静默退避，不打扰用户（控制台留一条便于排查）
+            // 退避计数在下面的 short 分支统一 +1，这里不要再加（否则失败一次算两步）
             try { console.warn('主动消息发送失败：', e && e.message ? e.message : e); } catch (x) { }
-            idle.attempts = Math.min(6, idle.attempts + 1);
         } finally { idle.running = false; }
 
         if (idle.phase === 'short') {
@@ -5730,6 +5804,7 @@ Example structure:
         if (!isWaifuMode()) return;
         turnConvId = activeConvId;
         _turnRecallAny = false;
+        const wTurnUid = lastUserId();
         if (isGenerating) {
             // 上一轮还在收尾，稍后重试，避免"打断后就不再回复"
             scheduleWaifuReply();
@@ -5749,7 +5824,7 @@ Example structure:
             const _wNeedCompact = _wStdOA
                 ? (settings.autoCompact !== false && _wUsed > 0 && _wUsed >= providerWarnTokens(conv))
                 : (IS_APP && isLocalConv(conv) && localModeOf(conv) === DS_FULL && settings.autoCompact !== false
-                    && (() => { const p0 = buildPrompt(last.content, undefined, undefined); const wAt = providerWarnChars(), cap = providerMaxChars(); return p0.length > Math.min(wAt, cap); })());
+                    && (() => { const p0 = buildPrompt(last.content, undefined, { userMsgId: wTurnUid }); const wAt = providerWarnChars(), cap = providerMaxChars(); return p0.length > Math.min(wAt, cap); })());
             if (_wNeedCompact) {
                 setBusyHint('上下文较长，正在自动压缩旧消息…');
                 let okc = false;
@@ -5793,6 +5868,7 @@ Example structure:
                 }
                 if (ds.length) wOpts = Object.assign({}, wOpts || {}, { directImages: ds });
             }
+            wOpts = Object.assign({}, wOpts || {}, { userMsgId: wTurnUid });
             const pW = currentProvider();
             const wStdOA = isStandardOpenAI(pW);
             const wNativeDefs = buildNativeTools();
@@ -5884,7 +5960,7 @@ Example structure:
                                     q = q.trim() || String(last.content || '').slice(0, 80);
                                     wSearch++;
                                     wBusy('正在联网搜索：' + q.slice(0, 26));
-                                    try { toolText = formatSearchResults(await tavilySearch(q)); }
+                                    try { toolText = formatSearchResults(await tavilySearch(q, abortController && abortController.signal)); }
                                     catch (e) { toolText = '搜索失败：' + (String(e && e.message) || '接口异常'); }
                                     wBusy('');
                                 }
@@ -5900,7 +5976,7 @@ Example structure:
                                     else {
                                         wFetch++;
                                         wBusy('正在抓取网页：' + String(us[0]).slice(0, 36) + '…');
-                                        try { toolText = formatExtractResults(await tavilyExtract(us)); }
+                                        try { toolText = formatExtractResults(await tavilyExtract(us, abortController && abortController.signal)); }
                                         catch (e) { toolText = '抓取失败：' + (String(e && e.message) || '接口异常'); }
                                         wBusy('');
                                     }
@@ -6020,7 +6096,7 @@ Example structure:
                                 wFetch++;
                                 wBusy('正在抓取网页：' + String(fcCall.urls[0]).slice(0, 36) + '…');
                                 let ev = '';
-                                try { ev = formatExtractResults(await tavilyExtract(fcCall.urls)); }
+                                try { ev = formatExtractResults(await tavilyExtract(fcCall.urls, abortController && abortController.signal)); }
                                 catch (e) { ev = '抓取失败：' + (String(e && e.message) || '接口异常'); }
                                 wBusy('');
                                 wExtra.push((firstCleanF && firstCleanF !== leftW ? firstCleanF + '\n\n' : '') + '【网页抓取结果】以下是刚抓取到的网页正文，请据此回答，不要提"抓取"或"资料"这些机制：\n' + ev);
@@ -6033,7 +6109,7 @@ Example structure:
                             if (await playLeftW()) { if (waifu.interrupted) { wFinal = ''; break; } }
                             wBusy('正在联网搜索：' + sqCall.slice(0, 24));
                             let evidence = '';
-                            try { evidence = formatSearchResults(await tavilySearch(sqCall)); }
+                            try { evidence = formatSearchResults(await tavilySearch(sqCall, abortController && abortController.signal)); }
                             catch (e) { evidence = '搜索失败：' + (String(e && e.message) || '接口异常'); }
                             wBusy('');
                             wExtra.push((firstClean ? firstClean + '\n\n' : '') + '【联网检索结果】以下是刚查到的最新资料，请据此直接回答，不要提"搜索"或"资料"这些机制：\n' + evidence);
@@ -6114,7 +6190,7 @@ Example structure:
 
     // ========== 消息编辑 ==========
     function showEditDialog(msg) {
-        if (isGenerating) return;
+        if (isGenerating) { convLockedToast('AI 正在回复中，等这条回复结束或点停止后再编辑消息'); return; }
         contextMenuTarget = msg;
         editInput.value = msg.content;
         editOverlay.classList.add('active');
@@ -6225,13 +6301,17 @@ Example structure:
         highlightCurrentMatch();
     }
 
+    let _msgHighlightTimer = 0;
     function highlightCurrentMatch() {
         const row = msgSearchMatches[msgSearchIndex];
         if (!row) return;
+        // 上一次的高亮计时器还在的话先撤掉——否则翻下一条时会被旧计时器提前掐灭
+        if (_msgHighlightTimer) { clearTimeout(_msgHighlightTimer); _msgHighlightTimer = 0; }
+        messagesContainer.querySelectorAll('.msg-highlight').forEach(el => el.classList.remove('msg-highlight'));
         row.classList.add('msg-highlight');
         row.scrollIntoView({ behavior: 'smooth', block: 'center' });
         // 移除高亮动画
-        setTimeout(() => row.classList.remove('msg-highlight'), 600);
+        _msgHighlightTimer = setTimeout(() => { _msgHighlightTimer = 0; row.classList.remove('msg-highlight'); }, 600);
     }
 
     function clearMsgSearchHighlights() {
@@ -6282,10 +6362,9 @@ Example structure:
 
         switch (action) {
             case 'copy': {
-                const txt = msg.role === 'user' ? msg.content : msg.content;
-                navigator.clipboard.writeText(filterAd(txt)).then(() => {
-                    showToast('已复制到剪贴板', 'success', 1500);
-                }).catch(() => showToast('复制失败', 'error'));
+                copyPlain(filterAd(msg.content || '')).then((ok) => {
+                    showToast(ok ? '已复制到剪贴板' : '复制失败', ok ? 'success' : 'error', 1500);
+                });
                 break;
             }
             case 'edit': {
@@ -6595,6 +6674,7 @@ ${chunkBlock}
 
     // ========== 对话管理 ==========
     function createConversation(title, focusInput = true) {
+        if (convBusyNow()) { convLockedToast('AI 正在回复中，等这条回复结束或点停止后再新建对话'); return null; }
         const id = uid();
         ensureProviders();
         const _pid = settings.chatProviderId;
@@ -7128,14 +7208,6 @@ ${chunkBlock}
      *  · 全量模式            → 什么都不做（每轮发送时由原生在空白会话里发，不依赖页面当前会话）；
      *  · 非本机会话          → 只同步控制面板模式显示，不动官网页面。
      *  真正「新开官网会话」只发生在发送时由 ApiService 按 ds_mode / ds_session_id 强制保证，切换会话本身不再新开。 */
-    let pendingLocalSessionSwitch = false;
-
-    function flushPendingLocalSessionSwitch() {
-        if (!pendingLocalSessionSwitch) return;
-        pendingLocalSessionSwitch = false;
-        try { notifyLocalSessionSwitch(currentConv()); } catch (e) { }
-    }
-
     function notifyLocalSessionSwitch(conv) {
         try {
             if (!IS_APP) return;
@@ -7173,7 +7245,15 @@ ${chunkBlock}
         } catch (e) { }
     }
 
+    /** 生成回复期间锁定当前对话：本轮请求、用量、会话绑定都挂在正在回复的那个对话上，
+     *  这一小段时间里不允许切走 / 新建 / 删除 / 清空，弹个轻提示即可（想换对话先等它说完或点停止）。 */
+    function convBusyNow() { return isGenerating || !!waifu.timer; }
+    function convLockedToast(msg) {
+        showToast(msg || 'AI 正在回复中，等这条回复结束或点停止后再切换对话', 'info', 2200);
+    }
+
     function switchConversation(id) {
+        if (convBusyNow() && id !== activeConvId) { convLockedToast(); return false; }
         // 进入对话页：先撤掉首帧的 boot-list 开关（不要只依赖 hideListPage 顺手清）
         try { document.documentElement.classList.remove('boot-list'); } catch (e) { }
         // 正在生成时从列表点回「正在生成的那个对话」不能打断：
@@ -7182,30 +7262,15 @@ ${chunkBlock}
             closeSidebar(); hideListPage(); clearUnread(id);
             try { renderChatList(); } catch (e) { }
             scrollToBottom();
-            return;
-        }
-        // 两个都用本机 webapi 的对话：前一个还在生成时切走，不打断生成，
-        // 排队等它生成完，再把页面恢复到新对话对应的官网会话（仅增量已落定时需要）
-        const _srcConv = turnConvId ? conversations[turnConvId] : null;
-        const _deferLocalSwitch = !!(isGenerating && _srcConv && !isWaifuMode()
-            && providerOf(_srcConv).id === 'local' && providerOf(conversations[id]).id === 'local');
-        if (isGenerating && !_deferLocalSwitch) {
-            clearTimeout(waifu.timer);
-            waifu.timer = null;
-            waifu.interrupted = true;   // 让正在逐条播放的回复停下来，别串到新对话
-            if (abortController) abortController.abort();
+            return true;
         }
         if (activeConvId === id) {
             closeSidebar(); hideListPage(); clearUnread(id);
             // 后台期间新增的消息不会渲染过，点回来要补上
             if (!isGenerating) { try { rebuildMessagesUI(); scrollToBottom(); } catch (e) { } }
-            return;                       // 同一个对话：不新建官网会话
+            return true;                  // 同一个对话：不新建官网会话
         }
-        if (_deferLocalSwitch) {
-            pendingLocalSessionSwitch = true;   // 等生成结束后由 finally 里补做切换
-        } else {
-            notifyLocalSessionSwitch(conversations[id]);   // 切到另一个本机增量会话且有 sid→恢复对应官网会话；其余不动（不再因切会话新开）
-        }
+        notifyLocalSessionSwitch(conversations[id]);   // 切到另一个本机增量会话且有 sid→恢复对应官网会话；其余不动（不再因切会话新开）
         // 待发图片属于上一条对话，切走就清掉，避免串到别的对话里
         if (pendingImages.length) { pendingImages.splice(0); renderAttachPreview(); }
         stopIdle();
@@ -7222,10 +7287,11 @@ ${chunkBlock}
         closeSidebar();
         hideListPage();
         clearUnread(id);
+        return true;
     }
 
     function deleteConversation(id) {
-        if (isGenerating) return;
+        if (isGenerating) { convLockedToast('AI 正在回复中，等这条回复结束或点停止后再删除对话'); return; }
         if (!confirm('确定删除这个对话吗？')) return;
         delete conversations[id];
         convDel(id).catch(e => console.error('删除对话失败', e));
@@ -7249,7 +7315,7 @@ ${chunkBlock}
     }
 
     async function clearCurrentConversation() {
-        if (isGenerating) return;
+        if (isGenerating) { convLockedToast('AI 正在回复中，等这条回复结束或点停止后再清空对话'); return; }
         const clearConv = currentConv();
         const clearBoundLocal = !!(clearConv && isLocalConv(clearConv) && dsBindOf(clearConv));
         if (!confirm(clearBoundLocal
@@ -7289,7 +7355,7 @@ ${chunkBlock}
     }
 
     async function clearAllData() {
-        if (isGenerating) return;
+        if (isGenerating) { convLockedToast('AI 正在回复中，等这条回复结束或点停止后再清空数据'); return; }
         if (!confirm('这将清空所有对话、图片和设置，确定吗？')) return;
         conversations = {};
         activeConvId = null;
@@ -7541,8 +7607,7 @@ ${chunkBlock}
                     </div>
                 </div>`;
             item.addEventListener('click', () => {
-                switchConversation(id);
-                hideListPage();
+                if (switchConversation(id) !== false) hideListPage();
             });
             item.querySelector('[data-action="rename"]').addEventListener('click', e => {
                 e.stopPropagation(); renameConversation(id);
@@ -9267,7 +9332,7 @@ ${chunkBlock}
         // APK：消息列表页
         if (IS_APP) {
             const lpNew = document.getElementById('lp-new-chat');
-            if (lpNew) lpNew.addEventListener('click', () => { createConversation(null, true); hideListPage(); });
+            if (lpNew) lpNew.addEventListener('click', () => { if (createConversation(null, true)) hideListPage(); });
             const lpSet = document.getElementById('lp-settings');
             if (lpSet) lpSet.addEventListener('click', openSettings);
             const lpSearch = document.getElementById('lp-search-input');
@@ -9397,7 +9462,7 @@ ${chunkBlock}
                 const attempt = (i) => {
                     if (token !== _openConvToken) return;      // 已被"返回列表"或另一次打开取消
                     try {
-                        if (conversations[id]) { switchConversation(id); hideListPage(); return; }
+                        if (conversations[id]) { if (switchConversation(id) !== false) hideListPage(); return; }
                     } catch (e) { }
                     if (i + 1 < tries.length) setTimeout(() => attempt(i + 1), tries[i + 1] - tries[i]);
                 };
@@ -9405,7 +9470,8 @@ ${chunkBlock}
             } catch (e) { }
         };
         window.__aichatNewChat = function () {
-            createConversation(null, true);
+            const nid = createConversation(null, true);
+            if (!nid) return;
             hideListPage();
             renderListPage();
         };

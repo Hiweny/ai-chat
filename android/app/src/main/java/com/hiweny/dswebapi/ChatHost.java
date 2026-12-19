@@ -109,11 +109,17 @@ public final class ChatHost {
                 s.setMediaPlaybackRequiresUserGesture(false);
                 s.setCacheMode(WebSettings.LOAD_DEFAULT);
                 try { s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW); } catch (Throwable ignored) {}
-                try { s.setAllowFileAccessFromFileURLs(true); s.setAllowUniversalAccessFromFileURLs(true); } catch (Throwable ignored) {}
+                // 只保留 file:// 回退页读自己 assets 的能力；跨源（Universal）不放开——主页面走 https://aichat.local，用不到它
+                try { s.setAllowFileAccessFromFileURLs(true); s.setAllowUniversalAccessFromFileURLs(false); } catch (Throwable ignored) {}
                 if (Build.VERSION.SDK_INT >= 29) {
                     try { s.setForceDark(WebSettings.FORCE_DARK_OFF); } catch (Throwable ignored) {}
                 }
-                WebView.setWebContentsDebuggingEnabled(true);
+                // 只在调试构建里开 WebView 调试（release 包不开，避免被 adb / 其它客户端连进来）
+                try {
+                    if ((appCtx.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                        WebView.setWebContentsDebuggingEnabled(true);
+                    }
+                } catch (Throwable ignored) {}
                 int bg = Theme.of(appCtx).dark ? 0xFF101216 : 0xFFF4F6FB;
                 wv.setBackgroundColor(bg);
                 wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
