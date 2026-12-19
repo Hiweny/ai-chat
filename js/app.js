@@ -25,18 +25,14 @@
     const STREAM_THROTTLE_MS = 32; // 流式渲染节流（~30fps）
 
     // ========== 增强广告过滤规则 ==========
+    // 只保留「上游公益接口广告横幅」的明确特征串；旧的 /公益.*?(?:站|平台|服务)/、
+    // /免费使用.*?(?:推广|推荐|注册|下载)/ 会把正常回答里「公益服务」「免费使用…下载」整段吃掉，已删除。
     const AD_FILTERS = [
-        // 原有规则
         /欢迎使用\s*公益站!\s*站长合作邮箱：wxgpt@qq\.com/gi,
-        /<br\s*\/?>/gi,
         /公益站.*?站长合作邮箱/gi,
         /https?:\/\/wxgpt\.qq\.com/gi,
         /请勿用于.*?违规用途/gi,
         /本站不承担.*?责任/gi,
-        // 新增规则
-        /免费使用.*?(?:推广|推荐|注册|下载)/gi,
-        /公益.*?(?:站|平台|服务)/gi,
-        /<(?:br|hr)\s*\/?>/gi,
         // 上游没有有效回答时的兜底文案
         /【系统提示：暂无有效回答】/g,
     ];
@@ -179,7 +175,9 @@
 
     // 增强广告过滤
     const filterAd = (text) => {
-        let cleaned = text;
+        let cleaned = String(text == null ? '' : text);
+        // <br>/<hr> 是换行而不是垃圾字符：换成换行符，避免把两行粘成一行
+        cleaned = cleaned.replace(/<br\s*\/?>/gi, '\n').replace(/<hr\s*\/?>/gi, '\n');
         for (const regex of AD_FILTERS) {
             cleaned = cleaned.replace(regex, '');
         }
@@ -274,6 +272,7 @@
             };
             req.onsuccess = () => { _convDb = req.result; resolve(_convDb); };
             req.onerror = () => reject(req.error);
+            req.onblocked = () => { try { showToast('本地数据库被另一个标签页占用，请关闭其它 AIChat 页面后刷新', 'error', 5000); } catch (e) { } };
         });
     }
 
@@ -447,27 +446,6 @@
                 (conversations[b].updatedAt || 0) - (conversations[a].updatedAt || 0));
             activeConvId = keys.length ? keys[0] : null;
         }
-    }
-
-    // 图片压缩：避免把几 MB 的 base64 塞进设置里
-    function compressImage(file, maxSide = 1400, quality = 0.82) {
-        return new Promise((resolve, reject) => {
-            const img = new Image();
-            const url = URL.createObjectURL(file);
-            img.onload = () => {
-                try {
-                    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-                    const cvs = document.createElement('canvas');
-                    cvs.width = Math.max(1, Math.round(img.width * scale));
-                    cvs.height = Math.max(1, Math.round(img.height * scale));
-                    cvs.getContext('2d').drawImage(img, 0, 0, cvs.width, cvs.height);
-                    URL.revokeObjectURL(url);
-                    resolve(cvs.toDataURL('image/jpeg', quality));
-                } catch (e) { URL.revokeObjectURL(url); reject(e); }
-            };
-            img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
-            img.src = url;
-        });
     }
 
     // ========== 当前对话 ==========
@@ -1643,7 +1621,11 @@ Example structure:
             const j = await resp.json();
             const item = j.data && j.data[0];
             if (!item) throw new Error('生图返回为空');
-            if (item.b64_json) return 'data:image/png;base64,' + item.b64_json;
+            if (item.b64_json) {
+                const b = String(item.b64_json || '');
+                const mime = b.startsWith('/9j/') ? 'image/jpeg' : (b.startsWith('UklGR') ? 'image/webp' : 'image/png');
+                return 'data:' + mime + ';base64,' + b;
+            }
             if (item.url) return item.url;
             throw new Error('生图返回格式不支持');
         } finally {
@@ -1957,14 +1939,19 @@ Example structure:
         let lastErr = null;
         for (const k of keys) {
             try {
-                const resp = await fetch('https://api.tavily.com/search', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        api_key: k, query: q, search_depth: 'basic',
-                        max_results: 5, include_answer: true, include_raw_content: false,
-                    }),
-                });
+                const ac = new AbortController();
+                const at = setTimeout(() => ac.abort(), 30000);
+                let resp;
+                try {
+                    resp = await fetch('https://api.tavily.com/search', {
+                        method: 'POST', signal: ac.signal,
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            api_key: k, query: q, search_depth: 'basic',
+                            max_results: 5, include_answer: true, include_raw_content: false,
+                        }),
+                    });
+                } finally { clearTimeout(at); }
                 if (!resp.ok) {
                     const t = await resp.text().catch(() => '');
                     lastErr = new Error('HTTP ' + resp.status + ' ' + t.slice(0, 90));
@@ -1974,6 +1961,7 @@ Example structure:
                 if (data && Array.isArray(data.results)) return { data, query: q };
                 lastErr = new Error('搜索结果格式异常');
             } catch (e) {
+                if (e && e.name === 'AbortError') { lastErr = new Error('搜索超时（30 秒）'); break; }
                 lastErr = e;
             }
         }
@@ -2020,11 +2008,16 @@ Example structure:
         let lastErr = null;
         for (const k of keys) {
             try {
-                const resp = await fetch('https://api.tavily.com/extract', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ api_key: k, urls: list, extract_depth: 'basic' }),
-                });
+                const ac = new AbortController();
+                const at = setTimeout(() => ac.abort(), 45000);
+                let resp;
+                try {
+                    resp = await fetch('https://api.tavily.com/extract', {
+                        method: 'POST', signal: ac.signal,
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ api_key: k, urls: list, extract_depth: 'basic' }),
+                    });
+                } finally { clearTimeout(at); }
                 if (!resp.ok) {
                     const t = await resp.text().catch(() => '');
                     lastErr = new Error('HTTP ' + resp.status + ' ' + t.slice(0, 90));
@@ -2033,7 +2026,10 @@ Example structure:
                 const data = await resp.json();
                 if (data && (Array.isArray(data.results) || Array.isArray(data.failed_results))) return { data, urls: list };
                 lastErr = new Error('抓取结果格式异常');
-            } catch (e) { lastErr = e; }
+            } catch (e) {
+                if (e && e.name === 'AbortError') { lastErr = new Error('抓取超时（45 秒）'); break; }
+                lastErr = e;
+            }
         }
         throw lastErr || new Error('抓取失败');
     }

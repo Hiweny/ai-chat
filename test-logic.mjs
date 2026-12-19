@@ -87,7 +87,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         capabilityProfile, capabilityBlock, isBlockedHttpHost, stripAllToolCalls, buildNativeTools, makeToolObj, httpToolBlockDetail,
         tavilyExtract, formatExtractResults, parseFetchCall, stripFetchCall, fetchPromptBlock, WEB_FETCH_TOOL, WEB_SEARCH_TOOL,
         countCodeLines, codeFoldMaxLines, isHtmlCodeLang, navRoundTarget, buildHtmlRunDoc, HTML_RUN_RUNTIME,
-        fenceRawHtmlDocs,
+        fenceRawHtmlDocs, filterAd,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -871,6 +871,13 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('runtime 内存存储有 3MB 上限', T.HTML_RUN_RUNTIME.includes('LIMIT = 3 * 1024 * 1024'));
     ok('runtime 隔离：禁 window.open / 禁跳转链接 / 禁提交表单 / 屏蔽原生桥', T.HTML_RUN_RUNTIME.includes('window.open = function') && T.HTML_RUN_RUNTIME.includes("addEventListener('click'") && T.HTML_RUN_RUNTIME.includes("addEventListener('submit'") && T.HTML_RUN_RUNTIME.includes("'AIChatNative'"));
     ok('runtime 仍可被 JS 解析', (() => { try { new Function(T.HTML_RUN_RUNTIME.replace(/__RUN_TOKEN__/g, 't').replace(/__FORCE_DARK__/g, 'true')); return true; } catch (e) { return false; } })());
+    // ---- v1.0.62 filterAd：<br>/<hr> 变换行、过宽广告规则已移除 ----
+    ok('filterAd: <br> 变换行而不是把两行粘一起', T.filterAd('第一行<br>第二行') === '第一行\n第二行', JSON.stringify(T.filterAd('第一行<br>第二行')));
+    ok('filterAd: <hr> 变换行', T.filterAd('甲<hr/>乙') === '甲\n乙', JSON.stringify(T.filterAd('甲<hr/>乙')));
+    ok('filterAd: 正常文本里的「公益服务」不被误删', T.filterAd('社区公益服务项目说明') === '社区公益服务项目说明', T.filterAd('社区公益服务项目说明'));
+    ok('filterAd: 正常文本里的「免费使用…下载」不被误删', T.filterAd('该软件可免费使用并支持离线下载') === '该软件可免费使用并支持离线下载', T.filterAd('该软件可免费使用并支持离线下载'));
+    ok('filterAd: 公益站广告横幅仍会被清掉', T.filterAd('欢迎使用公益站! 站长合作邮箱：wxgpt@qq.com\n正文内容') === '正文内容', JSON.stringify(T.filterAd('欢迎使用公益站! 站长合作邮箱：wxgpt@qq.com\n正文内容')));
+    ok('filterAd: 兜底文案仍会被清掉', T.filterAd('【系统提示：暂无有效回答】') === '', JSON.stringify(T.filterAd('【系统提示：暂无有效回答】')));
 }
 
 console.log('\n============ 结果 ============');
