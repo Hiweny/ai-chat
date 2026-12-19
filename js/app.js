@@ -100,7 +100,6 @@
         colorScheme: 'auto',
         showTimestamp: false,
         showThinking: true,       // 普通模式：显示 AI 回复的思考过程
-        htmlAutoRun: true,        // HTML 代码块默认在气泡内自动运行
         codeAutoFold: true,       // 超长代码块默认折叠
         codeFoldLines: 12,        // 代码块折叠前最多显示的行数（3~200）
         customSkills: [],         // 用户自定义 skill 定义（全局；启停状态跟随对话）
@@ -3135,7 +3134,7 @@ Example structure:
                 try { hljs.highlightElement(block); } catch (e) { }
             });
         }
-        decorateCodeBlocks(container, { autoRun: settings.htmlAutoRun !== false });
+        decorateCodeBlocks(container);
         decorateMarkdownImages(container);
         scheduleRichRender(container);
     }
@@ -3406,6 +3405,7 @@ Example structure:
     const HTML_RUN_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
     const HTML_RUN_RUNTIME = `(function () {
   var TOKEN = "__RUN_TOKEN__";
+  var FORCE_DARK = __FORCE_DARK__;
   var PENDING = {}, seq = 0;
   function send(o) { try { o.__aichatRun = TOKEN; parent.postMessage(o, '*'); } catch (e) { } }
   window.addEventListener('message', function (ev) {
@@ -3540,26 +3540,75 @@ Example structure:
     try { var v = window[name]; if (!v) need = true; } catch (e) { need = true; }
     if (need) { try { Object.defineProperty(window, name, { value: memStorage(), configurable: true }); } catch (e) { } }
   });
-  function measure() {
+  // ---- 强制深色：AIChat 当前是深色主题时，把浅色页面色相反转成深色（页面本身已经是深色的就尊重原页面） ----
+  function parseColorLum(s) {
     try {
-      var b = document.body, de = document.documentElement, h = 0;
-      if (b) h = Math.max(h, b.scrollHeight || 0, b.getBoundingClientRect ? Math.ceil(b.getBoundingClientRect().height || 0) : 0);
-      if (!b && de) h = Math.max(h, de.scrollHeight || 0);
-      return h;
-    } catch (e) { return 0; }
+      var m = String(s || '').trim().match(/^rgba?\(([^)]+)\)$/i);
+      if (!m) return null;
+      var p = m[1].split(/[,\s\/]+/).map(function (x) { return parseFloat(x); });
+      if (!p || p.length < 3) return null;
+      var a = p.length > 3 && !isNaN(p[3]) ? p[3] : 1;
+      if (a <= 0.05) return null;
+      return (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255;
+    } catch (e) { return null; }
   }
-  var lastH = -1;
-  function reportHeight() {
-    var h = measure();
-    if (h <= 0 || h === lastH) return;
-    lastH = h;
-    send({ type: 'height', height: h });
+  function pageLooksLight() {
+    try {
+      if (!document.body) return null;
+      var cands = [];
+      try {
+        if (document.elementsFromPoint && window.innerWidth && window.innerHeight) {
+          cands = (document.elementsFromPoint(Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 2)) || []).slice();
+        }
+      } catch (e) { }
+      cands.push(document.body);
+      cands.push(document.documentElement);
+      for (var i = 0; i < cands.length; i++) {
+        var el = cands[i];
+        if (!el || !el.tagName) continue;
+        var lum = parseColorLum(getComputedStyle(el).backgroundColor);
+        if (lum !== null) return lum > 0.5;
+      }
+      return true;
+    } catch (e) { return null; }
   }
-  window.addEventListener('load', function () { lastH = -1; reportHeight(); });
-  window.addEventListener('resize', reportHeight);
-  try { if (window.ResizeObserver) { var ro = new ResizeObserver(function () { reportHeight(); }); ro.observe(document.documentElement); if (document.body) ro.observe(document.body); } } catch (e) { }
-  try { new MutationObserver(function () { reportHeight(); }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true }); } catch (e) { }
-  setInterval(function () { lastH = -1; reportHeight(); }, 2000);
+  function applyForceDark() {
+    if (!FORCE_DARK) return;
+    try {
+      if (document.getElementById('__aichat_force_dark')) return;
+      if (pageLooksLight() !== true) return;
+      var st = document.createElement('style');
+      st.id = '__aichat_force_dark';
+      st.textContent = 'html{color-scheme:dark !important;background:#fff !important;filter:invert(1) hue-rotate(180deg) !important;}'
+        + 'img,video,canvas,iframe,picture,object,embed,[style*="background-image"]{filter:invert(1) hue-rotate(180deg) !important;}';
+      (document.head || document.documentElement).appendChild(st);
+    } catch (e) { }
+  }
+  function fakeMedia(m, matches) {
+    return {
+      matches: matches, media: (m && m.media) || '', onchange: null,
+      addListener: function () { }, removeListener: function () { },
+      addEventListener: function () { }, removeEventListener: function () { },
+      dispatchEvent: function () { return false; }
+    };
+  }
+  if (FORCE_DARK && typeof window.matchMedia === 'function') {
+    try {
+      var _mm = window.matchMedia.bind(window);
+      window.matchMedia = function (q) {
+        var m = _mm(q);
+        var qs = String(q || '');
+        if (/prefers-color-scheme\s*:\s*dark/i.test(qs)) return fakeMedia(m, true);
+        if (/prefers-color-scheme\s*:\s*light/i.test(qs)) return fakeMedia(m, false);
+        return m;
+      };
+    } catch (e) { }
+  }
+  applyForceDark();
+  window.addEventListener('DOMContentLoaded', applyForceDark);
+  window.addEventListener('load', applyForceDark);
+  setTimeout(applyForceDark, 350);
+  setTimeout(applyForceDark, 1200);
   window.addEventListener('error', function (e) { send({ type: 'log', level: 'error', text: String((e && e.message) || '脚本错误') }); });
   window.addEventListener('unhandledrejection', function (e) {
     var r = e && e.reason;
@@ -3568,8 +3617,10 @@ Example structure:
   send({ type: 'ready' });
 })();`;
 
-    /** HTML 运行产出物登记：token -> { wrap, frame, token } */
+    /** HTML 运行产出物登记：token -> { frame, token, errEl } */
     const _htmlRuns = new Map();
+    let _previewState = null;
+
     function onHtmlRunMessage(ev) {
         const d = ev && ev.data;
         if (!d || typeof d !== 'object' || typeof d.__aichatRun !== 'string') return;
@@ -3578,11 +3629,8 @@ Example structure:
         if (!run || !run.frame) return;
         try { if (ev.source && run.frame.contentWindow && ev.source !== run.frame.contentWindow) return; } catch (e) { }
         if (!run.frame.isConnected) { _htmlRuns.delete(token); return; }
-        if (d.type === 'height') {
-            const h = parseInt(d.height, 10);
-            if (h > 0) run.frame.style.height = Math.min(4000, Math.max(40, h + 2)) + 'px';
-        } else if (d.type === 'log') {
-            const errEl = run.wrap && run.wrap.querySelector ? run.wrap.querySelector('.html-run-err') : null;
+        if (d.type === 'log') {
+            const errEl = run.errEl;
             if (errEl) {
                 const msg = String(d.text || '').slice(0, 200);
                 if (msg && errEl.textContent !== msg) { errEl.textContent = msg; errEl.hidden = false; }
@@ -3633,15 +3681,12 @@ Example structure:
         });
     }
 
-    function codeTextOfWrap(wrap) {
-        const code = wrap && wrap.querySelector ? wrap.querySelector('pre code') : null;
-        const pre = wrap && wrap.querySelector ? wrap.querySelector('pre') : null;
-        return code ? code.textContent : (pre ? pre.textContent : '');
-    }
-    function buildHtmlRunDoc(code, token) {
+    function buildHtmlRunDoc(code, token, forceDark) {
         let doc = String(code == null ? '' : code);
         const tk = String(token || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '\\u003c');
-        const runtime = '<script>' + HTML_RUN_RUNTIME.split('__RUN_TOKEN__').join(tk) + '<' + '/script>';
+        const runtime = '<script>'
+            + HTML_RUN_RUNTIME.split('__RUN_TOKEN__').join(tk).split('__FORCE_DARK__').join(forceDark ? 'true' : 'false')
+            + '<' + '/script>';
         const headBits = '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">';
         if (/<head[^>]*>/i.test(doc)) {
             return doc.replace(/<head[^>]*>/i, (m) => m + headBits + runtime);
@@ -3653,120 +3698,148 @@ Example structure:
         if (m0) return m0[0] + '<head>' + headBits + runtime + '</head>' + doc.slice(m0[0].length);
         return '<!DOCTYPE html><html><head>' + headBits + runtime + '</head><body>' + doc + '</body></html>';
     }
-    function ensureHtmlRunPanel(wrap) {
-        if (wrap.__runPanel) return wrap.__runPanel;
-        const panel = document.createElement('div');
-        panel.className = 'html-run';
+
+    // ===== HTML 全屏预览（点代码块「运行」进入） =====
+    function ensureHtmlPreviewEl() {
+        if (_previewState) return _previewState;
+        const el = document.createElement('div');
+        el.id = 'html-preview';
+        el.className = 'html-preview';
+        const stage = document.createElement('div');
+        stage.className = 'hp-stage';
         const bar = document.createElement('div');
-        bar.className = 'html-run-bar';
-        const label = document.createElement('span');
-        label.className = 'html-run-label';
-        label.textContent = '运行结果';
-        const actions = document.createElement('span');
-        actions.className = 'html-run-actions';
-        const reload = document.createElement('button');
-        reload.type = 'button';
-        reload.className = 'code-copy html-run-reload';
-        reload.textContent = '刷新';
-        const close = document.createElement('button');
-        close.type = 'button';
-        close.className = 'code-copy html-run-close';
-        close.textContent = '收起';
-        actions.appendChild(reload);
-        actions.appendChild(close);
-        bar.appendChild(label);
+        bar.className = 'hp-bar';
+        const title = document.createElement('div');
+        title.className = 'hp-title';
+        title.textContent = 'HTML 预览';
+        const actions = document.createElement('div');
+        actions.className = 'hp-actions';
+        const mkBtn = (cls, text) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'hp-btn ' + cls;
+            b.textContent = text;
+            return b;
+        };
+        const reloadBtn = mkBtn('hp-reload', '刷新');
+        const rotateBtn = mkBtn('hp-rotate', '横屏');
+        const closeBtn = mkBtn('hp-close', '退出全屏');
+        actions.appendChild(reloadBtn);
+        actions.appendChild(rotateBtn);
+        actions.appendChild(closeBtn);
+        bar.appendChild(title);
         bar.appendChild(actions);
+        const main = document.createElement('div');
+        main.className = 'hp-main';
         const err = document.createElement('div');
-        err.className = 'html-run-err';
+        err.className = 'hp-err';
         err.hidden = true;
+        const frameWrap = document.createElement('div');
+        frameWrap.className = 'hp-frame-wrap';
         const frame = document.createElement('iframe');
-        frame.className = 'html-run-frame';
+        frame.className = 'hp-frame';
         frame.setAttribute('sandbox', HTML_RUN_SANDBOX);
         frame.setAttribute('referrerpolicy', 'no-referrer');
-        frame.setAttribute('title', 'HTML 运行预览');
-        panel.appendChild(bar);
-        panel.appendChild(err);
-        panel.appendChild(frame);
-        reload.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); loadHtmlRun(wrap); });
-        close.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); closeHtmlRun(wrap); });
-        wrap.appendChild(panel);
-        wrap.__runPanel = { el: panel, frame, reload, close, err };
-        return wrap.__runPanel;
+        frame.setAttribute('title', 'HTML 预览');
+        frameWrap.appendChild(frame);
+        main.appendChild(err);
+        main.appendChild(frameWrap);
+        stage.appendChild(bar);
+        stage.appendChild(main);
+        el.appendChild(stage);
+        document.body.appendChild(el);
+        closeBtn.addEventListener('click', (ev) => { ev.preventDefault(); closeHtmlPreview(); });
+        reloadBtn.addEventListener('click', (ev) => { ev.preventDefault(); if (_previewState) loadHtmlPreview(_previewState.code); });
+        rotateBtn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            const p = _previewState;
+            if (!p) return;
+            p.landscape = !p.landscape;
+            updatePreviewRotate();
+        });
+        _previewState = {
+            el, stage, frame, err, rotateBtn, reloadBtn, closeBtn,
+            code: '', token: '', landscape: false, gen: 0,
+            base: 'hp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        };
+        return _previewState;
     }
-    function closeHtmlRun(wrap) {
-        if (!wrap) return;
-        if (wrap.__runToken) { _htmlRuns.delete(wrap.__runToken); wrap.__runToken = ''; }
-        const p = wrap.__runPanel;
-        if (p) {
-            p.el.classList.remove('open');
-            try { p.frame.removeAttribute('srcdoc'); } catch (e) { }
-            p.err.hidden = true;
-            p.err.textContent = '';
+    /** 竖屏设备才显示「横屏」按钮：点一下把预览舞台旋转 90°（iframe 视口变成宽屏布局），再点切回 */
+    function updatePreviewRotate() {
+        const p = _previewState;
+        if (!p) return;
+        const canRotate = window.innerHeight > window.innerWidth + 40;
+        if (!canRotate) p.landscape = false;
+        p.rotateBtn.hidden = !canRotate;
+        p.rotateBtn.textContent = p.landscape ? '竖屏' : '横屏';
+        const rot = !!(canRotate && p.landscape);
+        p.stage.classList.toggle('rotated', rot);
+        if (rot) {
+            const W = window.innerWidth, H = window.innerHeight;
+            p.stage.style.width = H + 'px';
+            p.stage.style.height = W + 'px';
+            p.stage.style.transform = 'translateX(' + W + 'px) rotate(90deg)';
+        } else {
+            p.stage.style.width = '';
+            p.stage.style.height = '';
+            p.stage.style.transform = '';
         }
-        const rbtn = wrap.querySelector ? wrap.querySelector('.code-run-btn') : null;
-        if (rbtn) rbtn.textContent = '运行';
     }
-    function loadHtmlRun(wrap) {
-        if (!wrap || !wrap.isConnected) return;
-        const code = codeTextOfWrap(wrap);
-        if (!String(code || '').trim()) return;
-        const p = ensureHtmlRunPanel(wrap);
-        const base = wrap.__runBase || (wrap.__runBase = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
-        const gen = (wrap.__runGen = (wrap.__runGen || 0) + 1);
-        const token = base + ':' + gen;
-        if (wrap.__runToken) _htmlRuns.delete(wrap.__runToken);
-        wrap.__runToken = token;
-        _htmlRuns.set(token, { wrap, frame: p.frame, token });
-        p.el.classList.add('open');
+    function loadHtmlPreview(code) {
+        const p = _previewState;
+        if (!p) return;
+        if (code != null) p.code = String(code);
+        const gen = ++p.gen;
+        const token = p.base + ':p' + gen;
+        if (p.token) _htmlRuns.delete(p.token);
+        p.token = token;
+        _htmlRuns.set(token, { frame: p.frame, token: token, errEl: p.err });
         p.err.hidden = true;
         p.err.textContent = '';
-        p.frame.style.height = '60px';
-        const rbtn = wrap.querySelector('.code-run-btn');
-        if (rbtn) rbtn.textContent = '重新运行';
+        let forceDark = false;
+        try { forceDark = isDarkNow(); } catch (e) { }
         try {
-            p.frame.setAttribute('srcdoc', buildHtmlRunDoc(code, token));
+            p.frame.setAttribute('srcdoc', buildHtmlRunDoc(p.code, token, forceDark));
         } catch (e) {
             p.err.textContent = '运行失败：' + (e && e.message ? e.message : e);
             p.err.hidden = false;
         }
     }
-    // 自动运行排队（一次只起一个 iframe，避免长对话里多个 html 块同时跑把页面拖卡）
-    let _autoRunQueue = [];
-    let _autoRunTimer = null;
-    function pumpAutoRunHtml() {
-        if (_autoRunTimer) return;
-        _autoRunTimer = setTimeout(() => {
-            _autoRunTimer = null;
-            const n = _autoRunQueue.length;
-            for (let k = 0; k < n; k++) {
-                const wrap = _autoRunQueue.shift();
-                if (!wrap) continue;
-                if (!wrap.isConnected) {
-                    wrap.__autoWait = (wrap.__autoWait || 0) + 1;
-                    if (wrap.__autoWait <= 60) _autoRunQueue.push(wrap);
-                    continue;
-                }
-                if (!wrap.__runToken) { try { loadHtmlRun(wrap); } catch (e) { } }
-                break;   // 一次只跑一个，剩下的下一拍继续
+    function openHtmlPreview(code) {
+        const p = ensureHtmlPreviewEl();
+        p.code = String(code == null ? '' : code);
+        p.landscape = false;
+        p.el.classList.add('open');
+        try { document.body.classList.add('html-preview-open'); } catch (e) { }
+        updatePreviewRotate();
+        loadHtmlPreview(p.code);
+    }
+    function closeHtmlPreview() {
+        const p = _previewState;
+        if (!p) return;
+        if (p.token) { _htmlRuns.delete(p.token); p.token = ''; }
+        p.el.classList.remove('open');
+        p.stage.classList.remove('rotated');
+        p.landscape = false;
+        try { document.body.classList.remove('html-preview-open'); } catch (e) { }
+        try { p.frame.removeAttribute('srcdoc'); } catch (e) { }
+        try { p.stage.style.width = ''; p.stage.style.height = ''; p.stage.style.transform = ''; } catch (e) { }
+    }
+    try {
+        window.addEventListener('keydown', (ev) => {
+            if (ev && ev.key === 'Escape' && _previewState && _previewState.el.classList.contains('open')) {
+                try { ev.preventDefault(); } catch (e) { }
+                closeHtmlPreview();
             }
-            if (_autoRunQueue.length) pumpAutoRunHtml();
-        }, 60);
-    }
-    function scheduleAutoRunHtml(root) {
-        if (settings.htmlAutoRun === false) return;
-        if (!root || !root.querySelectorAll) return;
-        root.querySelectorAll('.code-wrap.is-html').forEach(wrap => {
-            if (wrap.__autoQueued) return;
-            wrap.__autoQueued = true;
-            _autoRunQueue.push(wrap);
         });
-        if (_autoRunQueue.length) pumpAutoRunHtml();
-    }
+        window.addEventListener('resize', () => {
+            if (_previewState && _previewState.el.classList.contains('open')) updatePreviewRotate();
+        });
+    } catch (e) { }
 
     // 代码块：独立的头部（语言 + 运行 + 复制），超长折叠条在底部
-    function decorateCodeBlocks(root, opts) {
+    function decorateCodeBlocks(root) {
         if (!root || !root.querySelectorAll) return;
-        const _opts = opts || {};
         root.querySelectorAll('pre').forEach((pre) => {
             if (pre.dataset.deco === '1') return;
             pre.dataset.deco = '1';
@@ -3794,7 +3867,7 @@ Example structure:
                 runBtn.addEventListener('click', (ev) => {
                     ev.preventDefault();
                     ev.stopPropagation();
-                    loadHtmlRun(wrap);
+                    openHtmlPreview(codeText);
                 });
                 actions.appendChild(runBtn);
             }
@@ -3860,7 +3933,6 @@ Example structure:
             wrap.appendChild(pre);
             if (foldBar) wrap.appendChild(foldBar);
         });
-        if (_opts.autoRun) scheduleAutoRunHtml(root);
     }
 
     function hideWelcome() { if (welcomeScreen) welcomeScreen.style.display = 'none'; }
@@ -8220,7 +8292,6 @@ ${chunkBlock}
         $('#set-bubble').value = settings.bubbleStyle;
         $('#set-timestamp').checked = settings.showTimestamp;
         if ($('#set-thinking')) $('#set-thinking').checked = settings.showThinking !== false;
-        if ($('#set-html-autorun')) $('#set-html-autorun').checked = settings.htmlAutoRun !== false;
         if ($('#set-code-autofold')) $('#set-code-autofold').checked = settings.codeAutoFold !== false;
         if ($('#set-code-foldlines')) $('#set-code-foldlines').value = codeFoldMaxLines();
         $('#set-useravatar').value = userProfile.avatar;
@@ -8330,7 +8401,6 @@ ${chunkBlock}
             : Math.round(cp.maxChars * cp.warnPercent / 100);
         settings.recentRounds = Math.min(50, Math.max(1, parseInt($('#set-rounds').value, 10) || 10));
         settings.autoCompact = $('#set-autocompact').checked;
-        if ($('#set-html-autorun')) settings.htmlAutoRun = $('#set-html-autorun').checked;
         if ($('#set-code-autofold')) settings.codeAutoFold = $('#set-code-autofold').checked;
         if ($('#set-code-foldlines')) {
             const _cl = parseInt($('#set-code-foldlines').value, 10);

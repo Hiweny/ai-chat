@@ -821,8 +821,11 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     const d3 = T.buildHtmlRunDoc('<!DOCTYPE html><div>片段</div>', 'tok:3');
     ok('html run 只有 doctype 时补 head 并保留原结构', /^<!DOCTYPE html><head>/.test(d3) && d3.includes('<div>片段</div>'));
     ok('html run 裸片段包成完整文档', /^<!DOCTYPE html><html><head>/.test(T.buildHtmlRunDoc('<div>x</div>', 't3')));
-    ok('html run runtime 含 fetch/XHR/存储/高度垫片', T.HTML_RUN_RUNTIME.includes('window.fetch =') && T.HTML_RUN_RUNTIME.includes('XMLHttpRequest = RunXHR') && T.HTML_RUN_RUNTIME.includes('localStorage') && T.HTML_RUN_RUNTIME.includes("type: 'height'"));
-    ok('html run runtime 可以被 JS 解析', (() => { try { new Function(T.HTML_RUN_RUNTIME.replace(/__RUN_TOKEN__/g, 't')); return true; } catch (e) { return false; } })());
+    ok('html run runtime 含 fetch/XHR/存储/强制深色垫片', T.HTML_RUN_RUNTIME.includes('window.fetch =') && T.HTML_RUN_RUNTIME.includes('XMLHttpRequest = RunXHR') && T.HTML_RUN_RUNTIME.includes('localStorage') && T.HTML_RUN_RUNTIME.includes('__aichat_force_dark') && T.HTML_RUN_RUNTIME.includes('prefers-color-scheme'));
+    ok('html run runtime 可以被 JS 解析（深色关/开两种）', (() => { try { new Function(T.HTML_RUN_RUNTIME.replace(/__RUN_TOKEN__/g, 't').replace(/__FORCE_DARK__/g, 'false')); new Function(T.HTML_RUN_RUNTIME.replace(/__RUN_TOKEN__/g, 't').replace(/__FORCE_DARK__/g, 'true')); return true; } catch (e) { return false; } })());
+    const dDark = T.buildHtmlRunDoc('<p>x</p>', 'tok:d', true);
+    const dLight = T.buildHtmlRunDoc('<p>x</p>', 'tok:l', false);
+    ok('buildHtmlRunDoc 注入强制深色开关', dDark.includes('var FORCE_DARK = true;') && dLight.includes('var FORCE_DARK = false;') && !/__FORCE_DARK__/.test(dDark + dLight));
 
     const ys = [100, 500, 900];
     ok('nav 向上：在底部应先回到本轮用户消息（不再多跳一轮）', JSON.stringify(T.navRoundTarget(ys, 1200, -1)) === JSON.stringify({ kind: 'anchor', index: 2 }));
@@ -831,7 +834,7 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('nav 向下：往后跳一轮', JSON.stringify(T.navRoundTarget(ys, 488, 1)) === JSON.stringify({ kind: 'anchor', index: 2 }));
     ok('nav 向下：到底部', JSON.stringify(T.navRoundTarget(ys, 1200, 1)) === JSON.stringify({ kind: 'bottom' }));
     ok('nav 无用户消息方向正确', T.navRoundTarget([], 0, -1).kind === 'top' && T.navRoundTarget([], 0, 1).kind === 'bottom');
-    ok('设置默认值：htmlAutoRun/codeAutoFold/codeFoldLines', T.settings.htmlAutoRun === true && T.settings.codeAutoFold === true && T.settings.codeFoldLines === 12);
+    ok('设置默认值：codeAutoFold/codeFoldLines（不再有 htmlAutoRun）', T.settings.codeAutoFold === true && T.settings.codeFoldLines === 12 && T.settings.htmlAutoRun === undefined);
 }
 
 console.log('\n============ 结果 ============');
