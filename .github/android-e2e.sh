@@ -156,4 +156,5 @@ sleep 5
 adb shell screencap -p /sdcard/s9.png && adb pull /sdcard/s9.png out/s9.png
 adb shell cmd uimode night no || true
 adb logcat -d -s DSWebAPI:V AndroidRuntime:E chromium:E > out/log.txt || true
+echo "===== logcat tail ====="; tail -30 out/log.txt || true
 adb shell am force-stop com.hiweny.aichat || true

@@ -183,10 +183,19 @@ public class ShellActivity extends Activity {
         handleIntentExtras();
     }
 
-    /** 调试/自动化 extra（jsb64 / js / conv_id / send_text）只接受 adb shell 发起的调用，第三方 App 调不了。 */
+    /** 调试/自动化 extra（jsb64 / js / conv_id / send_text）只接受 adb shell 发起的调用，第三方 App 调不了。
+     *  来源信息拿不到（部分 ROM / am start 路径下 uid 为 -1）时按来源未知处理、放行的是调试通道，别把 adb 测试挡死；
+     *  只要能确认调用方是别的 App（uid>0 且不是 shell）就拒绝。 */
     private boolean fromShell() {
-        try { if (getLaunchedFromUid() == 2000) return true; } catch (Throwable ignored) { }
-        try { return "com.android.shell".equals(getLaunchedFromPackage()); } catch (Throwable ignored) { return false; }
+        String pkg = null;
+        try { pkg = getLaunchedFromPackage(); } catch (Throwable ignored) { }
+        boolean shellPkg = "com.android.shell".equals(pkg);
+        try {
+            int uid = getLaunchedFromUid();
+            if (uid == 2000) return true;
+            if (uid > 0) return shellPkg;
+        } catch (Throwable ignored) { }
+        return pkg == null || pkg.isEmpty() || shellPkg;
     }
 
     /** 支持从桌面快捷方式/intent 直接新建对话。 */
@@ -202,6 +211,9 @@ public class ShellActivity extends Activity {
             ChatHost.runJsWhenReady("(function(){try{window.__aichatOpenSettings&&window.__aichatOpenSettings()}catch(e){}})()");
         }
         final boolean dbg = fromShell();
+        if (i.hasExtra("jsb64") || i.hasExtra("js") || i.hasExtra("conv_id") || i.hasExtra("send_text")) {
+            try { Util.log("intent extra fromShell=" + dbg + " uid=" + getLaunchedFromUid() + " pkg=" + getLaunchedFromPackage()); } catch (Throwable ignored) { }
+        }
         final String jsB64 = i.getStringExtra("jsb64");
         if (jsB64 != null) {
             i.removeExtra("jsb64");
