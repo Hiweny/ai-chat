@@ -87,6 +87,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         capabilityProfile, capabilityBlock, isBlockedHttpHost, stripAllToolCalls, buildNativeTools, makeToolObj, httpToolBlockDetail,
         tavilyExtract, formatExtractResults, parseFetchCall, stripFetchCall, fetchPromptBlock, WEB_FETCH_TOOL, WEB_SEARCH_TOOL,
         countCodeLines, codeFoldMaxLines, isHtmlCodeLang, navRoundTarget, buildHtmlRunDoc, HTML_RUN_RUNTIME,
+        fenceRawHtmlDocs,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -835,6 +836,26 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('nav 向下：到底部', JSON.stringify(T.navRoundTarget(ys, 1200, 1)) === JSON.stringify({ kind: 'bottom' }));
     ok('nav 无用户消息方向正确', T.navRoundTarget([], 0, -1).kind === 'top' && T.navRoundTarget([], 0, 1).kind === 'bottom');
     ok('设置默认值：codeAutoFold/codeFoldLines（不再有 htmlAutoRun）', T.settings.codeAutoFold === true && T.settings.codeFoldLines === 12 && T.settings.htmlAutoRun === undefined);
+}
+
+// ===== 未围栏 HTML 兜底 / waifu 不拆 HTML =====
+{
+    const doc = '<!DOCTYPE html><html><body><h1>hi</h1></body></html>';
+    const f1 = T.fenceRawHtmlDocs(doc);
+    ok('fenceRawHtmlDocs: 整段 HTML 被包进 ```html 代码块', f1.startsWith('```html\n') && f1.trim().endsWith('```') && f1.includes('<h1>hi</h1>'), f1.slice(0, 60));
+    const f2 = T.fenceRawHtmlDocs('好的，下面是代码：\n\n' + doc + '\n\n希望你喜欢');
+    ok('fenceRawHtmlDocs: 保留前面的说明文字 + HTML 围栏化 + 保留后面的话', f2.startsWith('好的，下面是代码：') && f2.includes('```html\n' + doc + '\n```') && f2.trim().endsWith('希望你喜欢'), f2);
+    const fenced = '前面的字\n\n```html\n<!DOCTYPE html><html><body>x</body></html>\n```\n后面';
+    ok('fenceRawHtmlDocs: 已有围栏不动', T.fenceRawHtmlDocs(fenced) === fenced);
+    const f4 = T.fenceRawHtmlDocs('<style>body{color:red}</style>' + '\n' + 'x'.repeat(200));
+    ok('fenceRawHtmlDocs: 无 html 标签但大片 style/script 也围栏', /^```html\n/.test(f4.trim()));
+    const f5 = T.fenceRawHtmlDocs('普通 markdown **加粗** 和 `code`');
+    ok('fenceRawHtmlDocs: 普通 markdown 原样', f5 === '普通 markdown **加粗** 和 `code`');
+    const w1 = T.splitWaifuMessages('<!DOCTYPE html><html><body>\n\n<p>a</p>\n\n<p>b</p>\n\n</body></html>');
+    ok('splitWaifuMessages: 整段 HTML 不按空行拆成多个气泡', Array.isArray(w1) && w1.length === 1 && w1[0].includes('<p>a</p>'));
+    ok('runtime 拦截 alert/confirm/prompt（不弹宿主原生对话框）', T.HTML_RUN_RUNTIME.includes('window.alert = function') && T.HTML_RUN_RUNTIME.includes('window.confirm = function') && T.HTML_RUN_RUNTIME.includes('window.prompt = function'));
+    ok('runtime 内存存储有 3MB 上限', T.HTML_RUN_RUNTIME.includes('LIMIT = 3 * 1024 * 1024'));
+    ok('runtime 仍可被 JS 解析', (() => { try { new Function(T.HTML_RUN_RUNTIME.replace(/__RUN_TOKEN__/g, 't').replace(/__FORCE_DARK__/g, 'true')); return true; } catch (e) { return false; } })());
 }
 
 console.log('\n============ 结果 ============');

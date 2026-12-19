@@ -411,6 +411,13 @@ public final class ChatHost {
         @android.webkit.JavascriptInterface
         public void setImmersive(boolean on) { setNavVisible(!on); }
 
+        /** 全屏预览：隐藏/恢复系统状态栏与导航栏（原生沉浸式）。 */
+        @android.webkit.JavascriptInterface
+        public void setFullscreen(boolean on) {
+            Activity a = sActivity;
+            if (a instanceof ShellActivity) ((ShellActivity) a).setFullscreenMode(on);
+        }
+
         @android.webkit.JavascriptInterface
         public void toast(String s) {
             Activity a = sActivity;

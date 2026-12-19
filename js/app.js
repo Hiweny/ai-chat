@@ -289,13 +289,29 @@
     const convPut = (c) => convTx('readwrite', st => st.put(c));
     const convDel = (id) => convTx('readwrite', st => st.delete(id));
 
+    let _saveErrToastAt = 0;
     function saveMeta() {
         const meta = { settings, userProfile, aiProfile, activeConvId, savedAt: Date.now() };
         try {
             localStorage.setItem(META_KEY, JSON.stringify(meta));
         } catch (e) {
             console.error('保存设置失败', e);
-            showToast('设置保存失败：浏览器存储空间不足', 'error', 4000);
+            let ok = false;
+            try {
+                // 兜底：清掉 localStorage 里残留的其它 key（旧版本遗留等）再试一次
+                const drop = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && k !== META_KEY && k !== STORAGE_KEY) drop.push(k);
+                }
+                drop.forEach(k => { try { localStorage.removeItem(k); } catch (x) { } });
+                localStorage.setItem(META_KEY, JSON.stringify(meta));
+                ok = true;
+            } catch (e2) { }
+            if (!ok && document.visibilityState !== 'hidden' && Date.now() - _saveErrToastAt > 10000) {
+                _saveErrToastAt = Date.now();
+                showToast('设置保存失败：浏览器存储空间不足', 'error', 4000);
+            }
         }
     }
 
@@ -314,7 +330,10 @@
             });
         } catch (e) {
             console.error('保存对话失败', e);
-            showToast('对话保存失败，请及时导出备份', 'error', 4000);
+            if (document.visibilityState !== 'hidden' && Date.now() - _saveErrToastAt > 10000) {
+                _saveErrToastAt = Date.now();
+                showToast('对话保存失败，请及时导出备份', 'error', 4000);
+            }
         }
     }
 
@@ -1655,8 +1674,70 @@ Example structure:
         return String(t).replace(/\s*\[(?:citation|reference):\d+\]/g, '');
     }
 
+    /** 模型有时直接把整段 HTML 文档吐出来（没加 ``` 围栏）：自动包成 html 代码块渲染，避免 raw HTML 注入宿主页面 */
+    function fenceRawHtmlDocs(text) {
+        let s = String(text == null ? '' : text);
+        if (!/<!doctype\s+html|<html[\s>]|<body[\s>]/i.test(s) && !/<(?:style|script)[\s>][\s\S]*?<\/(?:style|script)>/i.test(s)) return s;
+        try {
+            // 已有 ``` 围栏的段不动，只处理围栏外的文本
+            const segs = s.split(/(```[\s\S]*?```)/g);
+            for (let i = 0; i < segs.length; i++) {
+                if (i % 2 === 1) continue;
+                const seg = segs[i];
+                if (!seg || !seg.trim()) continue;
+                const m = seg.match(/<!doctype\s+html|<html[\s>]|<body[\s>]/i);
+                if (m) {
+                    const start = m.index;
+                    const rest = seg.slice(start);
+                    let end = rest.length;
+                    const close = rest.toLowerCase().lastIndexOf('</html>');
+                    if (close >= 0) end = close + 7;
+                    const htmlPart = rest.slice(0, end).trim();
+                    const tail = rest.slice(end).trim();
+                    const head = seg.slice(0, start).replace(/\s+$/, '');
+                    segs[i] = (head ? head + '\n\n' : '') + '```html\n' + htmlPart + '\n```\n\n' + tail;
+                } else if (/<(?:style|script)[\s>][\s\S]*?<\/(?:style|script)>/i.test(seg) && seg.trim().length > 120) {
+                    const t = seg.trim();
+                    const head = seg.slice(0, seg.indexOf(t));
+                    segs[i] = head + '```html\n' + t + '\n```';
+                }
+            }
+            return segs.join('');
+        } catch (e) { return s; }
+    }
+
+    /** 渲染结果清洗：AI 正文里混入的原始 HTML（<style>/<script>/<link>/<iframe> 等）不能影响宿主页面 */
+    function sanitizeRenderedHtml(root) {
+        if (!root || !root.querySelectorAll) return;
+        try {
+            // <form> 只拆壳（保留里面的内容），避免提交后把宿主页面刷走
+            root.querySelectorAll('form').forEach(f => {
+                try {
+                    const pn = f.parentNode;
+                    if (pn) { while (f.firstChild) pn.insertBefore(f.firstChild, f); }
+                    f.remove();
+                } catch (e) { }
+            });
+            root.querySelectorAll('script,style,link,meta,base,iframe,frame,frameset,object,embed,applet,body,html,head,title').forEach(el => {
+                try { el.remove(); } catch (e) { }
+            });
+            root.querySelectorAll('*').forEach(el => {
+                try {
+                    const attrs = Array.prototype.slice.call(el.attributes || []);
+                    attrs.forEach(a => {
+                        const n = String(a.name || '').toLowerCase();
+                        const v = String(a.value || '');
+                        if (n.indexOf('on') === 0 || n === 'srcdoc' || n === 'formaction') { el.removeAttribute(a.name); return; }
+                        if ((n === 'href' || n === 'src' || n === 'xlink:href') && /^\s*(?:javascript|vbscript|data:text\/html)/i.test(v)) { el.removeAttribute(a.name); return; }
+                        if (n === 'style' && /(?:position\s*:\s*fixed|expression\s*\(|@import)/i.test(v)) { el.removeAttribute('style'); return; }
+                    });
+                } catch (e) { }
+            });
+        } catch (e) { }
+    }
+
     function renderMarkdown(text) {
-        text = stripCiteMarkers(text);
+        text = fenceRawHtmlDocs(stripCiteMarkers(text));
         if (!converter) return escapeHTML(text);
         // 先把公式挖出来做占位：否则 showdown 会把 \[ \] \( \) 里的反斜杠当转义吃掉，
         // 导致公式到 KaTeX 那里已经残缺、渲染不出来
@@ -3129,6 +3210,7 @@ Example structure:
     }
 
     function highlightCode(container) {
+        sanitizeRenderedHtml(container);
         if (typeof hljs !== 'undefined') {
             container.querySelectorAll('pre code').forEach((block) => {
                 try { hljs.highlightElement(block); } catch (e) { }
@@ -3525,12 +3607,18 @@ Example structure:
   };
   try { window.XMLHttpRequest = RunXHR; } catch (e) { }
   function memStorage() {
-    var m = {};
+    var m = {}, total = 0, LIMIT = 3 * 1024 * 1024;      // 最多 3MB，防止页面把内存写爆
     return {
       getItem: function (k) { k = String(k); return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; },
-      setItem: function (k, v) { m[String(k)] = String(v); },
-      removeItem: function (k) { delete m[String(k)]; },
-      clear: function () { m = {}; },
+      setItem: function (k, v) {
+        k = String(k); v = String(v);
+        var old = Object.prototype.hasOwnProperty.call(m, k) ? m[k].length : 0;
+        if (total - old + v.length > LIMIT) return;      // 超限直接忽略
+        total = total - old + v.length;
+        m[k] = v;
+      },
+      removeItem: function (k) { k = String(k); if (Object.prototype.hasOwnProperty.call(m, k)) { total -= m[k].length; delete m[k]; } },
+      clear: function () { m = {}; total = 0; },
       key: function (i) { var ks = Object.keys(m); return (i >= 0 && i < ks.length) ? ks[i] : null; },
       get length() { return Object.keys(m).length; }
     };
@@ -3540,6 +3628,29 @@ Example structure:
     try { var v = window[name]; if (!v) need = true; } catch (e) { need = true; }
     if (need) { try { Object.defineProperty(window, name, { value: memStorage(), configurable: true }); } catch (e) { } }
   });
+  // 拦截 alert/confirm/prompt：不弹宿主原生对话框（WebView 共用同一个对话框通道，点了可能影响宿主）
+  function pageToast(msg) {
+    try {
+      var el = document.getElementById('__aichat_page_toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = '__aichat_page_toast';
+        el.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);max-width:82%;padding:8px 14px;border-radius:10px;background:rgba(20,20,24,.9);color:#fff;font-size:13px;line-height:1.45;z-index:2147483647;pointer-events:none;word-break:break-word;transition:opacity .2s;box-shadow:0 4px 18px rgba(0,0,0,.35);';
+        var put = function () { try { (document.body || document.documentElement).appendChild(el); } catch (e) { } };
+        put();
+        window.addEventListener('DOMContentLoaded', put);
+      }
+      el.textContent = String(msg == null ? '' : msg);
+      el.style.opacity = '1';
+      clearTimeout(window.__aichatToastTimer);
+      window.__aichatToastTimer = setTimeout(function () { try { el.style.opacity = '0'; } catch (e) { } }, 2200);
+    } catch (e) { }
+  }
+  try {
+    window.alert = function (m) { pageToast(m); };
+    window.confirm = function (m) { pageToast(String(m == null ? '' : m) + '（已自动确认）'); return true; };
+    window.prompt = function (m, d) { pageToast(String(m == null ? '' : m) + '（已自动填写）'); return (d == null ? '' : String(d)); };
+  } catch (e) { }
   // ---- 强制深色：AIChat 当前是深色主题时，把浅色页面色相反转成深色（页面本身已经是深色的就尊重原页面） ----
   function parseColorLum(s) {
     try {
@@ -3707,6 +3818,8 @@ Example structure:
         el.className = 'html-preview';
         const stage = document.createElement('div');
         stage.className = 'hp-stage';
+        const shell = document.createElement('div');
+        shell.className = 'hp-shell';
         const bar = document.createElement('div');
         bar.className = 'hp-bar';
         const title = document.createElement('div');
@@ -3721,9 +3834,11 @@ Example structure:
             b.textContent = text;
             return b;
         };
+        const clearBtn = mkBtn('hp-clear', '清空缓存');
         const reloadBtn = mkBtn('hp-reload', '刷新');
         const rotateBtn = mkBtn('hp-rotate', '横屏');
         const closeBtn = mkBtn('hp-close', '退出全屏');
+        actions.appendChild(clearBtn);
         actions.appendChild(reloadBtn);
         actions.appendChild(rotateBtn);
         actions.appendChild(closeBtn);
@@ -3744,12 +3859,14 @@ Example structure:
         frameWrap.appendChild(frame);
         main.appendChild(err);
         main.appendChild(frameWrap);
-        stage.appendChild(bar);
-        stage.appendChild(main);
+        shell.appendChild(bar);
+        shell.appendChild(main);
+        stage.appendChild(shell);
         el.appendChild(stage);
         document.body.appendChild(el);
         closeBtn.addEventListener('click', (ev) => { ev.preventDefault(); closeHtmlPreview(); });
         reloadBtn.addEventListener('click', (ev) => { ev.preventDefault(); if (_previewState) loadHtmlPreview(_previewState.code); });
+        clearBtn.addEventListener('click', (ev) => { ev.preventDefault(); clearHtmlPreviewCache(); });
         rotateBtn.addEventListener('click', (ev) => {
             ev.preventDefault();
             const p = _previewState;
@@ -3758,11 +3875,22 @@ Example structure:
             updatePreviewRotate();
         });
         _previewState = {
-            el, stage, frame, err, rotateBtn, reloadBtn, closeBtn,
+            el, stage, shell, bar, main, frame, err, clearBtn, rotateBtn, reloadBtn, closeBtn,
             code: '', token: '', landscape: false, gen: 0,
             base: 'hp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         };
         return _previewState;
+    }
+    /** 清空预览缓存：重建 iframe 文档（内存存储/脚本状态从零开始），不碰 AIChat 自己的存储 */
+    function clearHtmlPreviewCache() {
+        const p = _previewState;
+        if (!p) return;
+        try { if (p.token) _htmlRuns.delete(p.token); p.token = ''; } catch (e) { }
+        loadHtmlPreview(p.code);
+        try {
+            p.clearBtn.textContent = '已清空';
+            setTimeout(() => { try { if (_previewState) _previewState.clearBtn.textContent = '清空缓存'; } catch (e) { } }, 1400);
+        } catch (e) { }
     }
     /** 读系统安全区：--app-safe-*（APK 原生推送）与 env(safe-area-inset-*) 取较大值，给全屏预览顶部/底部留白 */
     function cssVarPx(name) {
@@ -3847,6 +3975,16 @@ Example structure:
         applyPreviewInsets();
         updatePreviewRotate();
         loadHtmlPreview(p.code);
+        // APK：隐藏原生底部导航 + 隐藏系统状态栏/导航栏（原生沉浸式全屏，不走 WebView 的 onShowCustomView）
+        try { nativeSetNav(false); } catch (e) { }
+        try { if (IS_APP && window.AIChatNative && window.AIChatNative.setFullscreen) window.AIChatNative.setFullscreen(true); } catch (e) { }
+        // 网页版：走浏览器全屏接口
+        try {
+            if (!IS_APP && p.el.requestFullscreen && !document.fullscreenElement) {
+                const r = p.el.requestFullscreen();
+                if (r && r.catch) r.catch(() => { });
+            }
+        } catch (e) { }
     }
     function closeHtmlPreview() {
         const p = _previewState;
@@ -3858,6 +3996,15 @@ Example structure:
         try { document.body.classList.remove('html-preview-open'); } catch (e) { }
         try { p.frame.removeAttribute('srcdoc'); } catch (e) { }
         try { p.stage.style.width = ''; p.stage.style.height = ''; p.stage.style.transform = ''; } catch (e) { }
+        try { if (IS_APP && window.AIChatNative && window.AIChatNative.setFullscreen) window.AIChatNative.setFullscreen(false); } catch (e) { }
+        try {
+            if (!IS_APP && document.fullscreenElement && document.exitFullscreen) {
+                const r = document.exitFullscreen();
+                if (r && r.catch) r.catch(() => { });
+            }
+        } catch (e) { }
+        // 回到聊天页保持隐藏 / 列表页恢复
+        try { if (typeof window.__aichatSyncNav === 'function') window.__aichatSyncNav(); } catch (e) { }
     }
     try {
         window.addEventListener('keydown', (ev) => {
@@ -4003,6 +4150,7 @@ Example structure:
             rafId = 0;
             const cleaned = filterAd(text);
             aiContent.innerHTML = renderMarkdown(cleaned);
+            try { sanitizeRenderedHtml(aiContent); } catch (e) { }
             // 边输出边装饰：代码块头部、多图横排要立刻跟上，不能等生成结束
             try { decorateCodeBlocks(aiContent); decorateMarkdownImages(aiContent); } catch (e) { }
             // 普通模式长回复：正文继续往下长，窗口滚动完全交给用户手势，不再自动拉到底
@@ -4966,6 +5114,8 @@ Example structure:
 
     function splitWaifuMessages(text) {
         const t = String(text || '').replace(/<br\s*\/?>/gi, '\n').trim();
+        // 整段 HTML 文档不要按空行拆成好几个气泡（会拆坏 HTML，还会被当成多段 raw HTML 渲染）
+        if (/<!doctype\s+html|<html[\s>]|<body[\s>]/i.test(t)) return [t];
         let parts = t.split(/\s*\|{2,}\s*/).map(x => x.trim()).filter(Boolean);
         if (parts.length <= 1) {
             const seg = t.split(/\n{2,}/).map(x => x.trim()).filter(Boolean);
@@ -9124,7 +9274,7 @@ ${chunkBlock}
             const b = document.getElementById('list-items');
             if (b) b.scrollTop = 0;
         };
-        window.__aichatMetrics = function () { if (IS_APP) renderListPage(); };
+        window.__aichatMetrics = function () { if (IS_APP) renderListPage(); try { if (_previewState && _previewState.el.classList.contains('open')) applyPreviewInsets(); } catch (e) { } };
 
     // 原生注入系统深浅色（WebView 的 prefers-color-scheme 不一定跟随系统）
     window.__aichatTheme = function (dark) {
@@ -9676,6 +9826,9 @@ ${chunkBlock}
         });
 
         // 原生 onResume 时也会调一次（WebView 的 visibility 事件不一定触发）
+        window.__aichatSyncNav = function () {
+            try { nativeSetNav(!document.body.classList.contains('list-mode')); } catch (e) { }
+        };
         window.__aichatResume = function () {
             try { syncMessagesIfStale(); } catch (e) { }
             try { resumePendingGenImages(); } catch (e) { }

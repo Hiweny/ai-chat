@@ -171,6 +171,7 @@ public class ShellActivity extends Activity {
             buildUi();
             handler.post(attachWebRunnable);
             applyDeepSeekInsets();
+            handler.postDelayed(this::syncNavFromWeb, 180);
         }
     }
 
@@ -244,6 +245,7 @@ public class ShellActivity extends Activity {
         ChatHost.evalJs("(function(){try{window.__aichatResume&&window.__aichatResume()}catch(e){}})()");
         // 从网页/面板回来时导航可能被残留的隐藏状态盖住，这里兜底恢复
         if (currentTab != TAB_MSG) setNavHidden(false);
+        else syncNavFromWeb();
     }
 
     @Override
@@ -359,6 +361,8 @@ public class ShellActivity extends Activity {
 
         bottomNav = buildBottomNav();
         rootView.addView(bottomNav, new LinearLayout.LayoutParams(-1, -2));
+        // 重建 UI（主题切换等）时保持原来的隐藏状态，否则对话页里底部导航会「漏」出来
+        if (navHidden) bottomNav.setVisibility(View.GONE);
 
         setContentView(rootView);
         applyWindowInsets();
@@ -497,8 +501,9 @@ public class ShellActivity extends Activity {
         if (tab == TAB_CTRL) refreshStats();
         applyDeepSeekInsets();
         updateNavStyle();
-        // 离开消息页时把导航恢复显示，避免回来看到"没有导航"
+        // 离开消息页时把导航恢复显示，避免回来看到"没有导航"；回到消息页按网页当前状态同步
         if (tab != TAB_MSG) setNavHidden(false);
+        else syncNavFromWeb();
         pushMetricsToWeb();
     }
 
@@ -656,45 +661,93 @@ public class ShellActivity extends Activity {
             handler.post(attachWebRunnable);
             if (currentTab == TAB_WEB) WebHost.setDark(theme.dark);
             ChatHost.setDark(Theme.systemDark(this));   // 网页只吃「系统深浅」，自己再按 跟随系统/浅/深 解析
+            handler.postDelayed(this::syncNavFromWeb, 180);
         });
     }
+
+    private static final android.view.animation.Interpolator NAV_EASE =
+            new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f);
 
     /** 网页请求进入/退出全屏对话：隐藏/显示底部导航（只做位移动画，不改 WebView 高度，避免重排闪烁）。 */
     public void setNavHidden(final boolean hide) {
         runOnUiThread(() -> {
+            final View nav = bottomNav;
             if (navHidden == hide) {
-                // 状态一致但视图可能因为动画被打断而残留 GONE，这里做一次自愈
-                if (!hide && bottomNav != null && bottomNav.getVisibility() != View.VISIBLE) {
-                    bottomNav.setVisibility(View.VISIBLE);
-                    bottomNav.setAlpha(1f);
-                    bottomNav.setTranslationY(0f);
+                // 状态一致但视图可能因为重建/动画被打断而残留，这里做一次自愈
+                if (!hide && nav != null && nav.getVisibility() != View.VISIBLE) {
+                    nav.setVisibility(View.VISIBLE);
+                    nav.setAlpha(1f);
+                    nav.setTranslationY(0f);
                 }
                 ChatHost.pushMetrics();
                 return;
             }
             navHidden = hide;
-            if (bottomNav != null) {
-                bottomNav.animate().cancel();
-                final View nav = bottomNav;
+            if (nav != null) {
+                nav.animate().cancel();
                 final int hgt = Math.max(nav.getHeight(), dp(56));
+                nav.setAlpha(1f);
                 if (hide) {
-                    nav.animate().alpha(0f).translationY(hgt)
-                        .setDuration(200)
-                        .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f))
-                        .withEndAction(() -> { nav.setVisibility(View.GONE); nav.setAlpha(1f); nav.setTranslationY(0f); })
-                        .start();
+                    if (nav.getVisibility() != View.VISIBLE) {
+                        nav.setVisibility(View.GONE);
+                        nav.setTranslationY(0f);
+                    } else {
+                        // 只做位移（不做透明度渐隐）：从当前位置平滑滑出屏幕下沿
+                        nav.animate()
+                                .translationY(hgt)
+                                .setDuration(240)
+                                .setInterpolator(NAV_EASE)
+                                .withLayer()
+                                .withEndAction(() -> {
+                                    if (!navHidden) return;      // 期间又要求显示了
+                                    nav.setVisibility(View.GONE);
+                                    nav.setTranslationY(0f);
+                                })
+                                .start();
+                    }
                 } else {
-                    // 与收起对称：从下往上滑入 + 淡入，进场不会"啪"地跳出来
-                    nav.setVisibility(View.VISIBLE);
-                    nav.setAlpha(0f);
-                    nav.setTranslationY(hgt);
-                    nav.animate().alpha(1f).translationY(0f)
-                        .setDuration(220)
-                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
-                        .start();
+                    if (nav.getVisibility() != View.VISIBLE) {
+                        nav.setTranslationY(hgt);        // 从屏幕外开始滑入
+                        nav.setVisibility(View.VISIBLE);
+                    }
+                    if (nav.getTranslationY() != 0f) {
+                        nav.animate()
+                                .translationY(0f)
+                                .setDuration(260)
+                                .setInterpolator(NAV_EASE)
+                                .withLayer()
+                                .start();
+                    }
                 }
             }
             if (webPanel != null) webPanel.setPadding(0, safeTop, 0, 0);
+            ChatHost.pushMetrics();
+        });
+    }
+
+    /** 让网页按当前页面状态（列表页/对话页）同步一次底部导航可见性。 */
+    private void syncNavFromWeb() {
+        try { ChatHost.evalJs("(function(){try{window.__aichatSyncNav&&window.__aichatSyncNav()}catch(e){}})()"); } catch (Throwable ignored) {}
+    }
+
+    private boolean fullscreenMode = false;
+
+    /** 网页全屏预览：隐藏系统状态栏与导航栏（原生沉浸式全屏），退出时恢复。 */
+    public void setFullscreenMode(final boolean on) {
+        runOnUiThread(() -> {
+            fullscreenMode = on;
+            try {
+                View decor = getWindow().getDecorView();
+                if (on) {
+                    int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                    decor.setSystemUiVisibility(flags);
+                } else {
+                    applyBarIcons();
+                }
+            } catch (Throwable ignored) {}
             ChatHost.pushMetrics();
         });
     }
