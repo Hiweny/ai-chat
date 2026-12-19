@@ -3,7 +3,7 @@
 一个 AI 对话应用，分两层，**重心在 Android 版**：
 
 - **网页端**（`index.html` + `css/style.css` + `js/app.js`）：纯前端、零后端，直接部署在 GitHub Pages。它更像是 Android 版的**预览 / 通用版**——没有本机接口相关的全部能力，其它功能（对话、Waifu、生图/识图、Tavily 搜索、技能之外的设置、导入导出等）都能用。
-- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.58`（versionCode 58）。
+- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.59`（versionCode 59）。
 
 ---
 
@@ -150,6 +150,7 @@ Android APK（ShellActivity，底部三页）
 - 超长代码块折叠：默认超过 12 行在**代码块底部**出现折叠条（「展开全部 · 共 N 行」/「收起」），点开/收起切换；开关与行数在 设置 → 对话 → 「超长代码块自动折叠」/「代码块最大显示行数」（3~200，默认 12）。
 - HTML 代码块全屏预览：`html` / `htm` / `xhtml` / `svg` 代码块头部有「运行」按钮，点击进入全屏预览层（`#html-preview`，`iframe` 占满屏幕，不再是气泡内的小预览；不自动运行）。
   - 工具栏（刷新 / 横屏 / 退出全屏）：手机竖屏时点「横屏」把预览舞台旋转 90°（iframe 视口变成宽屏布局，宽高按视口互换），再点切回竖屏；平板 / 宽屏（≥768px）工具栏自动收成左侧竖条；退出全屏 / ESC 键可随时关闭。
+  - 安全区留白：全屏预览的舞台顶部/底部先取 `--app-safe-top` / `--app-safe-bottom`（APK 原生推送）与 `env(safe-area-inset-top/bottom)` 的较大值，再各加 6px 小间距；旋转横屏时系统并没有真横屏，物理状态栏在旋转后的左侧、手势条在右侧，所以旋转模式下四边都留白（左 = 状态栏 + 10px、右 = 手势条 + 10px、上下各 10px）。
   - 预览外壳用主题变量（`--t-panel-bg` / `--t-surf-bg` / `--t-surf-bd` / `--t-bub-u-bg`）跟随当前气泡风格（modern / wechat / telegram / imessage / ios / water / none 及各自深色版）。
   - 强制深色：设置面板选的深色、或跟随系统且系统为深色时，打开预览会带 `FORCE_DARK=true` 注入 runtime——先探测页面实际背景亮度，页面自己已经是深色（含跟随系统的深色主题）就尊重原页面；页面是浅色则注入 `filter: invert(1) hue-rotate(180deg)` 反色样式（同时 `color-scheme: dark`，并把 `img/video/canvas/iframe/picture/object/embed/[style*="background-image"]` 反色回来），并劫持 `matchMedia('(prefers-color-scheme: ...)')` 让按系统主题判断的页面 JS 也拿到深色。
   - 运行沙箱：`sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"`（不给 `allow-same-origin`，与宿主页面/本地存储隔离），并注入 runtime 垫片：`fetch` / `XMLHttpRequest` 全部转发给宿主页面（APK 里走本机 `/api/http`：免跨域 + SSRF 拦截，内网地址会被拒；网页版走浏览器 fetch，受 CORS 限制）；`localStorage` / `sessionStorage` 用内存版垫片（opaque origin 下本来会抛错）；脚本错误显示在预览顶部错误条。

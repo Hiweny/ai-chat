@@ -1090,14 +1090,19 @@ body.html-preview-open { overflow: hidden; }
     flex-direction: column;
     width: 100%;
     height: 100%;
+    box-sizing: border-box;
+    /* 顶部/底部留出系统状态栏、手势条 + 一点点间距（--hp-safe-* 由 JS 取 --app-safe-* 与 env(safe-area-inset-*) 的较大值） */
+    padding: calc(var(--hp-safe-top, 0px) + 6px) 0 calc(var(--hp-safe-bottom, 0px) + 6px) 0;
     background: var(--bg-primary);
 }
-/* 强制横屏：舞台旋转 90°（宽高在 JS 里按视口互换后内联设置） */
+/* 强制横屏：舞台旋转 90°（宽高在 JS 里按视口互换后内联设置）
+   系统并没有真的横屏：物理状态栏在旋转后的「左侧」，手势条在「右侧」，上下再各留一点 */
 .hp-stage.rotated {
     position: absolute;
     top: 0;
     left: 0;
     transform-origin: 0 0;
+    padding: 10px calc(var(--hp-safe-bottom, 0px) + 10px) 10px calc(var(--hp-safe-top, 0px) + 10px);
 }
 .hp-bar {
     display: flex;
@@ -1105,7 +1110,6 @@ body.html-preview-open { overflow: hidden; }
     justify-content: space-between;
     gap: 8px;
     padding: 8px 10px;
-    padding-top: calc(8px + env(safe-area-inset-top, 0px));
     background: var(--t-panel-bg, var(--bg-secondary));
     border-bottom: 1px solid var(--t-surf-bd, var(--border-color));
     flex-shrink: 0;
@@ -1162,7 +1166,6 @@ body.html-preview-open { overflow: hidden; }
 }
 html[data-theme="dark"] .hp-frame-wrap,
 html[data-theme="dark"] .hp-frame { background: #121317; }
-.hp-stage.rotated .hp-bar { padding-top: 8px; }
 /* 平板 / 宽屏：工具栏收成左侧竖条 */
 @media (min-width: 768px) {
     .hp-stage { flex-direction: row; }
@@ -1172,7 +1175,6 @@ html[data-theme="dark"] .hp-frame { background: #121317; }
         justify-content: flex-start;
         width: 58px;
         padding: 12px 6px;
-        padding-top: calc(12px + env(safe-area-inset-top, 0px));
         border-bottom: none;
         border-right: 1px solid var(--t-surf-bd, var(--border-color));
     }

@@ -3764,6 +3764,39 @@ Example structure:
         };
         return _previewState;
     }
+    /** 读系统安全区：--app-safe-*（APK 原生推送）与 env(safe-area-inset-*) 取较大值，给全屏预览顶部/底部留白 */
+    function cssVarPx(name) {
+        try {
+            const inline = document.documentElement.style.getPropertyValue(name);
+            const computed = getComputedStyle(document.documentElement).getPropertyValue(name);
+            const v = (inline && String(inline).trim()) ? inline : computed;
+            const n = parseFloat(v);
+            return isFinite(n) ? n : 0;
+        } catch (e) { return 0; }
+    }
+    function envInsetPx(prop) {
+        try {
+            const probe = document.createElement('div');
+            probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;width:0;height:0;'
+                + 'padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);'
+                + 'padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px);';
+            document.body.appendChild(probe);
+            const cs = getComputedStyle(probe);
+            const v = parseFloat(cs['padding' + prop.charAt(0).toUpperCase() + prop.slice(1)]) || 0;
+            probe.remove();
+            return v;
+        } catch (e) { return 0; }
+    }
+    function applyPreviewInsets() {
+        const p = _previewState;
+        if (!p) return;
+        const top = Math.max(cssVarPx('--app-safe-top'), envInsetPx('top'));
+        const bottom = Math.max(cssVarPx('--app-safe-bottom'), envInsetPx('bottom'));
+        try {
+            p.el.style.setProperty('--hp-safe-top', Math.round(top) + 'px');
+            p.el.style.setProperty('--hp-safe-bottom', Math.round(bottom) + 'px');
+        } catch (e) { }
+    }
     /** 竖屏设备才显示「横屏」按钮：点一下把预览舞台旋转 90°（iframe 视口变成宽屏布局），再点切回 */
     function updatePreviewRotate() {
         const p = _previewState;
@@ -3811,6 +3844,7 @@ Example structure:
         p.landscape = false;
         p.el.classList.add('open');
         try { document.body.classList.add('html-preview-open'); } catch (e) { }
+        applyPreviewInsets();
         updatePreviewRotate();
         loadHtmlPreview(p.code);
     }
@@ -3833,7 +3867,7 @@ Example structure:
             }
         });
         window.addEventListener('resize', () => {
-            if (_previewState && _previewState.el.classList.contains('open')) updatePreviewRotate();
+            if (_previewState && _previewState.el.classList.contains('open')) { applyPreviewInsets(); updatePreviewRotate(); }
         });
     } catch (e) { }
 
