@@ -3,7 +3,7 @@
 一个 AI 对话应用，分两层，**重心在 Android 版**：
 
 - **网页端**（`index.html` + `css/style.css` + `js/app.js`）：纯前端、零后端，直接部署在 GitHub Pages。它更像是 Android 版的**预览 / 通用版**——没有本机接口相关的全部能力，其它功能（对话、Waifu、生图/识图、Tavily 搜索、技能之外的设置、导入导出等）都能用。
-- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.56`（versionCode 56）。
+- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.57`（versionCode 57）。
 
 ---
 
@@ -145,6 +145,14 @@ Android APK（ShellActivity，底部三页）
 - 工具调用中的中间消息：模型在调用工具的同时输出的正文不再被吞掉——普通模式渲染成助手气泡插在工具窄条/最终气泡之间（存进 `sequence`，刷新后也在），Waifu 模式按正常气泡节奏播放；这些中间消息不会重复进入后续轮次的上下文。
 - 本机 WebAPI 增量模式的防撤回：工具循环一轮里每一步都带 `ds_meta`，只要有任一步被官网防撤回拦截，整轮都按「被撤回」结算（`dsRecalled`），下一轮的智能回填【补回历史】会完整带上这轮的用户消息与最终回复。
 - ⚠️ 网页版（GitHub Pages）没有原生 HTTP 能力：浏览器受 CORS 限制、不能绕过跨域与请求头限制，也无法访问本机/内网；完整 HTTP 工具请在 APK 中使用。
+
+## 代码块折叠与 HTML 运行
+- 超长代码块折叠：默认超过 12 行在**代码块底部**出现折叠条（「展开全部 · 共 N 行」/「收起」），点开/收起切换；开关与行数在 设置 → 对话 → 「超长代码块自动折叠」/「代码块最大显示行数」（3~200，默认 12）。
+- HTML 代码块在气泡内运行：`html` / `htm` / `xhtml` / `svg` 代码块头部有「运行」按钮，点开在气泡内嵌 `iframe` 预览（宽度占满气泡，高度随内容自动伸缩）；面板栏有「刷新」「收起」，脚本报错会显示在面板里。
+- 默认自动运行：设置 → 对话 → 「HTML 代码块自动运行」开启时，最终渲染完成后自动在气泡内运行（流式输出期间不跑，避免半截代码反复执行；自动运行排队、一次只起一个）。
+- 运行沙箱：`sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"`（不给 `allow-same-origin`，与宿主页面/本地存储隔离），并注入 runtime 垫片：`fetch` / `XMLHttpRequest` 全部转发给宿主页面（APK 里走本机 `/api/http`：免跨域 + SSRF 拦截，内网地址会被拒；网页版走浏览器 fetch，受 CORS 限制）；`localStorage` / `sessionStorage` 用内存版垫片（opaque origin 下本来会抛错）。
+- 与消息流不冲突：流式期间只做代码块装饰（不运行），`finalRender` / 历史消息渲染完成后才触发运行；折叠与运行只在 `decorateCodeBlocks` 里做幂等增强，不改 markdown 源文本。
+- 消息导航修复：普通模式「上一个 / 下一个」以用户消息为锚点——从页面底部点「上一个」现在先跳回**本轮我发出的那条**用户消息（以前会多跳一轮），已在它附近再点才继续往上；「下一个」对称。
 
 ## 其它功能速览
 

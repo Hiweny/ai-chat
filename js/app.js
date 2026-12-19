@@ -100,6 +100,9 @@
         colorScheme: 'auto',
         showTimestamp: false,
         showThinking: true,       // 普通模式：显示 AI 回复的思考过程
+        htmlAutoRun: true,        // HTML 代码块默认在气泡内自动运行
+        codeAutoFold: true,       // 超长代码块默认折叠
+        codeFoldLines: 12,        // 代码块折叠前最多显示的行数（3~200）
         customSkills: [],         // 用户自定义 skill 定义（全局；启停状态跟随对话）
         localModeDefault: 'incremental', // 新本机会话默认模式：incremental=增量模式（默认） / full=全量模式（控制面板「无状态模式」开）
     };
@@ -1818,25 +1821,32 @@ Example structure:
 
     function navJumpTop() { navScrollTo(0); }
 
-    // 按「用户消息」作为每一轮的锚点，定位上一轮 / 下一轮
+    // 按「用户消息」作为每一轮的锚点，定位上一轮 / 下一轮（纯函数，方便单测）
+    // 向上：先跳回「当前视口顶部之上最近的一条用户消息」（在底部时=本轮我发的那条），已在它附近才再往上一条
+    // 向下：跳到视口下方更远处最近的一条用户消息；没有就去底部
+    function navRoundTarget(ys, base, dir) {
+        if (!ys || !ys.length) return dir > 0 ? { kind: 'bottom' } : { kind: 'top' };
+        if (dir < 0) {
+            for (let i = ys.length - 1; i >= 0; i--) {
+                if (ys[i] <= base - 12) return { kind: 'anchor', index: i };
+            }
+            return { kind: 'top' };
+        }
+        for (let i = 0; i < ys.length; i++) {
+            if (ys[i] > base + 36) return { kind: 'anchor', index: i };
+        }
+        return { kind: 'bottom' };
+    }
     function navJumpRound(dir) {
         const rows = Array.from(messagesContainer.querySelectorAll('.msg-row.user'));
         if (!rows.length) { if (dir > 0) navScrollTo(messagesContainer.scrollHeight); return; }
         const contTop = messagesContainer.getBoundingClientRect().top;
         const base = messagesContainer.scrollTop;
-        let idx = -1;
-        for (let i = 0; i < rows.length; i++) {
-            const y = base + rows[i].getBoundingClientRect().top - contTop;
-            if (y <= base + 80) idx = i; else break;
-        }
-        if (dir < 0) {
-            if (idx <= 0) { navJumpTop(); return; }
-            navScrollTo(base + rows[idx - 1].getBoundingClientRect().top - contTop - 12);
-        } else {
-            if (idx < 0) { navScrollTo(base + rows[0].getBoundingClientRect().top - contTop - 12); return; }
-            if (idx + 1 >= rows.length) { scrollToBottom(true); return; }
-            navScrollTo(base + rows[idx + 1].getBoundingClientRect().top - contTop - 12);
-        }
+        const ys = rows.map(r => base + r.getBoundingClientRect().top - contTop);
+        const t = navRoundTarget(ys, base, dir);
+        if (t.kind === 'top') { navJumpTop(); return; }
+        if (t.kind === 'bottom') { scrollToBottom(true); return; }
+        navScrollTo(ys[t.index] - 12);
     }
 
     // ========== 联网搜索（Tavily） ==========
@@ -3125,7 +3135,7 @@ Example structure:
                 try { hljs.highlightElement(block); } catch (e) { }
             });
         }
-        decorateCodeBlocks(container);
+        decorateCodeBlocks(container, { autoRun: settings.htmlAutoRun !== false });
         decorateMarkdownImages(container);
         scheduleRichRender(container);
     }
@@ -3372,28 +3382,428 @@ Example structure:
         } catch (e) { }
     }
 
-    // 代码块：独立的头部（语言 + 复制），代码从头部下方开始，不重叠
-    function decorateCodeBlocks(root) {
+    // ========== 代码块折叠 + HTML 气泡内运行 ==========
+    /** 代码行数（忽略结尾空行） */
+    function countCodeLines(text) {
+        const raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+        return raw ? raw.split('\n').length : 0;
+    }
+    /** 代码块折叠时最多显示的行数（设置项，3~200，默认 12） */
+    function codeFoldMaxLines() {
+        const n = parseInt(settings.codeFoldLines, 10);
+        return Math.min(200, Math.max(3, n > 0 ? n : 12));
+    }
+    /** 判断是不是 HTML 代码块（显式语言标记，或没有标记但明显是 HTML 文档） */
+    function isHtmlCodeLang(lang, codeText) {
+        const l = String(lang || '').trim().toLowerCase();
+        if (l === 'html' || l === 'htm' || l === 'xhtml' || l === 'svg') return true;
+        if (l) return false;
+        return /^\s*(<!doctype\s+html|<html[\s>]|<body[\s>])/i.test(String(codeText || ''));
+    }
+
+    // HTML 运行沙箱：不加 allow-same-origin（与宿主页面、本地存储隔离），脚本/表单/弹窗/下载放开。
+    // 跨域请求交给宿主页面转发：APK 走本机 /api/http（无 CORS 限制 + SSRF 拦截），网页版走浏览器 fetch。
+    const HTML_RUN_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
+    const HTML_RUN_RUNTIME = `(function () {
+  var TOKEN = "__RUN_TOKEN__";
+  var PENDING = {}, seq = 0;
+  function send(o) { try { o.__aichatRun = TOKEN; parent.postMessage(o, '*'); } catch (e) { } }
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || typeof d !== 'object' || d.__aichatRun !== TOKEN || d.type !== 'res') return;
+    var cb = PENDING[d.id]; if (!cb) return; delete PENDING[d.id]; cb(d);
+  });
+  function proxyFetch(opt) {
+    return new Promise(function (resolve, reject) {
+      var id = 'q' + (++seq);
+      PENDING[id] = function (d) { if (d.error) reject(new Error(d.error)); else resolve(d); };
+      send({ type: 'fetch', id: id, url: opt.url, method: opt.method, headers: opt.headers, body: opt.body });
+      setTimeout(function () { if (PENDING[id]) { delete PENDING[id]; reject(new Error('请求超时（60s）')); } }, 60000);
+    });
+  }
+  function toHeaders(h) {
+    var out = {};
+    try {
+      if (h && typeof h.forEach === 'function') h.forEach(function (v, k) { out[String(k)] = String(v); });
+      else if (Array.isArray(h)) h.forEach(function (p) { if (p && p.length === 2) out[String(p[0])] = String(p[1]); });
+      else if (h && typeof h === 'object') Object.keys(h).forEach(function (k) { out[String(k)] = String(h[k]); });
+    } catch (e) { }
+    return out;
+  }
+  function hasHeader(h, name) { var n = String(name).toLowerCase(); for (var k in h) if (k.toLowerCase() === n) return true; return false; }
+  function makeResponse(d, url) {
+    var st = d.status || 200, body = (d.body == null ? '' : String(d.body)), hdrs = d.headers || {};
+    try {
+      var r = new Response(body, { status: st, statusText: d.statusText || '', headers: hdrs });
+      try { Object.defineProperty(r, 'url', { value: d.url || url }); } catch (e) { }
+      return r;
+    } catch (e) {
+      return {
+        ok: st >= 200 && st < 300, status: st, statusText: d.statusText || '', url: d.url || url,
+        headers: { get: function (k) { var kk = String(k).toLowerCase(); for (var x in hdrs) if (x.toLowerCase() === kk) return hdrs[x]; return null; } },
+        text: function () { return Promise.resolve(body); },
+        json: function () { return Promise.resolve(JSON.parse(body)); }
+      };
+    }
+  }
+  function readBody(body, headers) {
+    if (body == null) return Promise.resolve('');
+    if (typeof body === 'string') return Promise.resolve(body);
+    try {
+      if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+        if (!hasHeader(headers, 'content-type')) headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=utf-8';
+        return Promise.resolve(body.toString());
+      }
+      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        var sp = new URLSearchParams();
+        body.forEach(function (v, k) { sp.append(k, (v && typeof v === 'object' && v.name) ? v.name : v); });
+        if (!hasHeader(headers, 'content-type')) headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=utf-8';
+        return Promise.resolve(sp.toString());
+      }
+      if (typeof Blob !== 'undefined' && body instanceof Blob) return body.text();
+      if (typeof body === 'object') {
+        if (!hasHeader(headers, 'content-type')) headers['Content-Type'] = 'application/json; charset=utf-8';
+        return Promise.resolve(JSON.stringify(body));
+      }
+    } catch (e) { }
+    return Promise.resolve(String(body));
+  }
+  window.fetch = function (input, init) {
+    try {
+      init = init || {};
+      var url = '', reqMethod = '', reqHeaders = null;
+      if (typeof input === 'string') url = input;
+      else if (input && typeof input === 'object') { url = input.url || ''; reqMethod = input.method || ''; reqHeaders = input.headers || null; }
+      if (!url) return Promise.reject(new Error('无效的请求地址'));
+      var method = String(init.method || reqMethod || 'GET').toUpperCase();
+      var headers = toHeaders(init.headers || reqHeaders || {});
+      return readBody(init.body, headers).then(function (bt) {
+        return proxyFetch({ url: url, method: method, headers: headers, body: bt });
+      }).then(function (d) { return makeResponse(d, url); });
+    } catch (e) { return Promise.reject(e); }
+  };
+  function RunXHR() {
+    this.readyState = 0; this.status = 0; this.statusText = '';
+    this.responseType = ''; this.responseText = ''; this.response = ''; this.responseURL = '';
+    this.onreadystatechange = null; this.onload = null; this.onerror = null; this.onloadend = null;
+    this._h = {}; this._rh = {}; this._m = 'GET'; this._u = '';
+  }
+  RunXHR.prototype.open = function (m, u) { this._m = String(m || 'GET').toUpperCase(); this._u = String(u || ''); this.readyState = 1; };
+  RunXHR.prototype.setRequestHeader = function (k, v) { this._h[String(k)] = String(v); };
+  RunXHR.prototype.getRequestHeader = function (k) { var kk = String(k).toLowerCase(); for (var x in this._h) if (x.toLowerCase() === kk) return this._h[x]; return null; };
+  RunXHR.prototype.getAllResponseHeaders = function () { var s = ''; for (var k in this._rh) s += k + ': ' + this._rh[k] + '\\r\\n'; return s; };
+  RunXHR.prototype.getResponseHeader = function (k) { var kk = String(k).toLowerCase(); for (var x in this._rh) if (x.toLowerCase() === kk) return this._rh[x]; return null; };
+  RunXHR.prototype.abort = function () { this._aborted = true; };
+  RunXHR.prototype.addEventListener = function (t, fn) {
+    if (t === 'load') this.onload = fn; else if (t === 'error') this.onerror = fn;
+    else if (t === 'readystatechange') this.onreadystatechange = fn; else if (t === 'loadend') this.onloadend = fn;
+  };
+  RunXHR.prototype.removeEventListener = function () { };
+  RunXHR.prototype.send = function (body) {
+    var self = this;
+    readBody(body, this._h).then(function (bt) {
+      return proxyFetch({ url: self._u, method: self._m, headers: self._h, body: bt });
+    }).then(function (d) {
+      if (self._aborted) return;
+      self.status = d.status || 200; self.statusText = d.statusText || ''; self._rh = d.headers || {}; self.responseURL = d.url || self._u;
+      self.readyState = 2; try { if (self.onreadystatechange) self.onreadystatechange(); } catch (e) { }
+      self.responseText = d.body == null ? '' : String(d.body);
+      if (self.responseType === 'json') { try { self.response = JSON.parse(self.responseText); } catch (e) { self.response = null; } }
+      else if (self.responseType === 'blob') { try { self.response = new Blob([self.responseText]); } catch (e) { self.response = self.responseText; } }
+      else { self.response = self.responseText; }
+      self.readyState = 3; try { if (self.onreadystatechange) self.onreadystatechange(); } catch (e) { }
+      self.readyState = 4; try { if (self.onreadystatechange) self.onreadystatechange(); } catch (e) { }
+      try { if (self.onload) self.onload({ target: self }); } catch (e) { }
+      try { if (self.onloadend) self.onloadend({ target: self }); } catch (e) { }
+    }).catch(function (err) {
+      if (self._aborted) return;
+      self.readyState = 4; self.status = 0;
+      try { if (self.onreadystatechange) self.onreadystatechange(); } catch (e) { }
+      try { if (self.onerror) self.onerror({ target: self, message: String((err && err.message) || err) }); } catch (e) { }
+      try { if (self.onloadend) self.onloadend({ target: self }); } catch (e) { }
+    });
+  };
+  try { window.XMLHttpRequest = RunXHR; } catch (e) { }
+  function memStorage() {
+    var m = {};
+    return {
+      getItem: function (k) { k = String(k); return Object.prototype.hasOwnProperty.call(m, k) ? m[k] : null; },
+      setItem: function (k, v) { m[String(k)] = String(v); },
+      removeItem: function (k) { delete m[String(k)]; },
+      clear: function () { m = {}; },
+      key: function (i) { var ks = Object.keys(m); return (i >= 0 && i < ks.length) ? ks[i] : null; },
+      get length() { return Object.keys(m).length; }
+    };
+  }
+  ['localStorage', 'sessionStorage'].forEach(function (name) {
+    var need = false;
+    try { var v = window[name]; if (!v) need = true; } catch (e) { need = true; }
+    if (need) { try { Object.defineProperty(window, name, { value: memStorage(), configurable: true }); } catch (e) { } }
+  });
+  function measure() {
+    try {
+      var b = document.body, de = document.documentElement, h = 0;
+      if (b) h = Math.max(h, b.scrollHeight || 0, b.getBoundingClientRect ? Math.ceil(b.getBoundingClientRect().height || 0) : 0);
+      if (!b && de) h = Math.max(h, de.scrollHeight || 0);
+      return h;
+    } catch (e) { return 0; }
+  }
+  var lastH = -1;
+  function reportHeight() {
+    var h = measure();
+    if (h <= 0 || h === lastH) return;
+    lastH = h;
+    send({ type: 'height', height: h });
+  }
+  window.addEventListener('load', function () { lastH = -1; reportHeight(); });
+  window.addEventListener('resize', reportHeight);
+  try { if (window.ResizeObserver) { var ro = new ResizeObserver(function () { reportHeight(); }); ro.observe(document.documentElement); if (document.body) ro.observe(document.body); } } catch (e) { }
+  try { new MutationObserver(function () { reportHeight(); }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true }); } catch (e) { }
+  setInterval(function () { lastH = -1; reportHeight(); }, 2000);
+  window.addEventListener('error', function (e) { send({ type: 'log', level: 'error', text: String((e && e.message) || '脚本错误') }); });
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    send({ type: 'log', level: 'error', text: 'Promise 错误：' + String((r && (r.message || r)) || 'unknown') });
+  });
+  send({ type: 'ready' });
+})();`;
+
+    /** HTML 运行产出物登记：token -> { wrap, frame, token } */
+    const _htmlRuns = new Map();
+    function onHtmlRunMessage(ev) {
+        const d = ev && ev.data;
+        if (!d || typeof d !== 'object' || typeof d.__aichatRun !== 'string') return;
+        const token = d.__aichatRun;
+        const run = _htmlRuns.get(token);
+        if (!run || !run.frame) return;
+        try { if (ev.source && run.frame.contentWindow && ev.source !== run.frame.contentWindow) return; } catch (e) { }
+        if (!run.frame.isConnected) { _htmlRuns.delete(token); return; }
+        if (d.type === 'height') {
+            const h = parseInt(d.height, 10);
+            if (h > 0) run.frame.style.height = Math.min(4000, Math.max(40, h + 2)) + 'px';
+        } else if (d.type === 'log') {
+            const errEl = run.wrap && run.wrap.querySelector ? run.wrap.querySelector('.html-run-err') : null;
+            if (errEl) {
+                const msg = String(d.text || '').slice(0, 200);
+                if (msg && errEl.textContent !== msg) { errEl.textContent = msg; errEl.hidden = false; }
+            }
+        } else if (d.type === 'fetch') {
+            handleRunFetch(run, d);
+        }
+    }
+    try { window.addEventListener('message', onHtmlRunMessage); } catch (e) { }
+
+    async function handleRunFetch(run, d) {
+        const id = d && d.id;
+        const reply = (obj) => {
+            try {
+                if (!run || !run.frame || !run.frame.contentWindow) return;
+                obj.__aichatRun = run.token; obj.type = 'res'; obj.id = id;
+                run.frame.contentWindow.postMessage(obj, '*');
+            } catch (e) { }
+        };
+        const url = String((d && d.url) || '').trim();
+        let u;
+        try { u = new URL(url); } catch (e) { reply({ error: 'URL 格式不正确' }); return; }
+        if (!/^https?:$/.test(u.protocol)) { reply({ error: '只允许 http/https 请求' }); return; }
+        if (isBlockedHttpHost(u.hostname)) { reply({ error: '禁止访问本机 / 内网地址：' + u.hostname }); return; }
+        const headers = (d.headers && typeof d.headers === 'object') ? d.headers : {};
+        let bodyType = 'json';
+        try {
+            const ctKey = Object.keys(headers).find(k => k.toLowerCase() === 'content-type');
+            const ctVal = ctKey ? String(headers[ctKey]).toLowerCase() : '';
+            if (/x-www-form-urlencoded/.test(ctVal)) bodyType = 'form';
+            else if (/^(text\/|application\/xml)/.test(ctVal)) bodyType = 'text';
+        } catch (e) { }
+        let r = null;
+        try {
+            r = await executeHttpTool({
+                url, method: String((d && d.method) || 'GET').toUpperCase(),
+                headers, body: (d && d.body != null) ? String(d.body) : '',
+                body_type: bodyType, max_chars: 20000, timeout_ms: 30000, format: 'raw',
+            });
+        } catch (e) { r = { ok: false, error: e && e.message ? e.message : '请求失败' }; }
+        if (!r || r.error) { reply({ error: (r && r.error) || '请求失败' }); return; }
+        reply({
+            status: r.status || 200, statusText: r.status_text || '',
+            url: r.url || url,
+            headers: { 'content-type': r.content_type || 'text/plain; charset=utf-8' },
+            body: r.body == null ? '' : String(r.body),
+            truncated: !!r.truncated,
+        });
+    }
+
+    function codeTextOfWrap(wrap) {
+        const code = wrap && wrap.querySelector ? wrap.querySelector('pre code') : null;
+        const pre = wrap && wrap.querySelector ? wrap.querySelector('pre') : null;
+        return code ? code.textContent : (pre ? pre.textContent : '');
+    }
+    function buildHtmlRunDoc(code, token) {
+        let doc = String(code == null ? '' : code);
+        const tk = String(token || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '\\u003c');
+        const runtime = '<script>' + HTML_RUN_RUNTIME.split('__RUN_TOKEN__').join(tk) + '<' + '/script>';
+        const headBits = '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">';
+        if (/<head[^>]*>/i.test(doc)) {
+            return doc.replace(/<head[^>]*>/i, (m) => m + headBits + runtime);
+        }
+        if (/<html[^>]*>/i.test(doc)) {
+            return doc.replace(/<html[^>]*>/i, (m) => m + '<head>' + headBits + runtime + '</head>');
+        }
+        const m0 = doc.match(/^\s*<!doctype[^>]*>/i);
+        if (m0) return m0[0] + '<head>' + headBits + runtime + '</head>' + doc.slice(m0[0].length);
+        return '<!DOCTYPE html><html><head>' + headBits + runtime + '</head><body>' + doc + '</body></html>';
+    }
+    function ensureHtmlRunPanel(wrap) {
+        if (wrap.__runPanel) return wrap.__runPanel;
+        const panel = document.createElement('div');
+        panel.className = 'html-run';
+        const bar = document.createElement('div');
+        bar.className = 'html-run-bar';
+        const label = document.createElement('span');
+        label.className = 'html-run-label';
+        label.textContent = '运行结果';
+        const actions = document.createElement('span');
+        actions.className = 'html-run-actions';
+        const reload = document.createElement('button');
+        reload.type = 'button';
+        reload.className = 'code-copy html-run-reload';
+        reload.textContent = '刷新';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'code-copy html-run-close';
+        close.textContent = '收起';
+        actions.appendChild(reload);
+        actions.appendChild(close);
+        bar.appendChild(label);
+        bar.appendChild(actions);
+        const err = document.createElement('div');
+        err.className = 'html-run-err';
+        err.hidden = true;
+        const frame = document.createElement('iframe');
+        frame.className = 'html-run-frame';
+        frame.setAttribute('sandbox', HTML_RUN_SANDBOX);
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('title', 'HTML 运行预览');
+        panel.appendChild(bar);
+        panel.appendChild(err);
+        panel.appendChild(frame);
+        reload.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); loadHtmlRun(wrap); });
+        close.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); closeHtmlRun(wrap); });
+        wrap.appendChild(panel);
+        wrap.__runPanel = { el: panel, frame, reload, close, err };
+        return wrap.__runPanel;
+    }
+    function closeHtmlRun(wrap) {
+        if (!wrap) return;
+        if (wrap.__runToken) { _htmlRuns.delete(wrap.__runToken); wrap.__runToken = ''; }
+        const p = wrap.__runPanel;
+        if (p) {
+            p.el.classList.remove('open');
+            try { p.frame.removeAttribute('srcdoc'); } catch (e) { }
+            p.err.hidden = true;
+            p.err.textContent = '';
+        }
+        const rbtn = wrap.querySelector ? wrap.querySelector('.code-run-btn') : null;
+        if (rbtn) rbtn.textContent = '运行';
+    }
+    function loadHtmlRun(wrap) {
+        if (!wrap || !wrap.isConnected) return;
+        const code = codeTextOfWrap(wrap);
+        if (!String(code || '').trim()) return;
+        const p = ensureHtmlRunPanel(wrap);
+        const base = wrap.__runBase || (wrap.__runBase = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+        const gen = (wrap.__runGen = (wrap.__runGen || 0) + 1);
+        const token = base + ':' + gen;
+        if (wrap.__runToken) _htmlRuns.delete(wrap.__runToken);
+        wrap.__runToken = token;
+        _htmlRuns.set(token, { wrap, frame: p.frame, token });
+        p.el.classList.add('open');
+        p.err.hidden = true;
+        p.err.textContent = '';
+        p.frame.style.height = '60px';
+        const rbtn = wrap.querySelector('.code-run-btn');
+        if (rbtn) rbtn.textContent = '重新运行';
+        try {
+            p.frame.setAttribute('srcdoc', buildHtmlRunDoc(code, token));
+        } catch (e) {
+            p.err.textContent = '运行失败：' + (e && e.message ? e.message : e);
+            p.err.hidden = false;
+        }
+    }
+    // 自动运行排队（一次只起一个 iframe，避免长对话里多个 html 块同时跑把页面拖卡）
+    let _autoRunQueue = [];
+    let _autoRunTimer = null;
+    function pumpAutoRunHtml() {
+        if (_autoRunTimer) return;
+        _autoRunTimer = setTimeout(() => {
+            _autoRunTimer = null;
+            const n = _autoRunQueue.length;
+            for (let k = 0; k < n; k++) {
+                const wrap = _autoRunQueue.shift();
+                if (!wrap) continue;
+                if (!wrap.isConnected) {
+                    wrap.__autoWait = (wrap.__autoWait || 0) + 1;
+                    if (wrap.__autoWait <= 60) _autoRunQueue.push(wrap);
+                    continue;
+                }
+                if (!wrap.__runToken) { try { loadHtmlRun(wrap); } catch (e) { } }
+                break;   // 一次只跑一个，剩下的下一拍继续
+            }
+            if (_autoRunQueue.length) pumpAutoRunHtml();
+        }, 60);
+    }
+    function scheduleAutoRunHtml(root) {
+        if (settings.htmlAutoRun === false) return;
         if (!root || !root.querySelectorAll) return;
+        root.querySelectorAll('.code-wrap.is-html').forEach(wrap => {
+            if (wrap.__autoQueued) return;
+            wrap.__autoQueued = true;
+            _autoRunQueue.push(wrap);
+        });
+        if (_autoRunQueue.length) pumpAutoRunHtml();
+    }
+
+    // 代码块：独立的头部（语言 + 运行 + 复制），超长折叠条在底部
+    function decorateCodeBlocks(root, opts) {
+        if (!root || !root.querySelectorAll) return;
+        const _opts = opts || {};
         root.querySelectorAll('pre').forEach((pre) => {
             if (pre.dataset.deco === '1') return;
             pre.dataset.deco = '1';
             const code = pre.querySelector('code');
             const m = ((code && code.className) || '').match(/language-([\w+#.-]+)/);
+            const lang = m ? String(m[1]).toLowerCase() : '';
+            const codeText = code ? code.textContent : pre.textContent;
+            const html = isHtmlCodeLang(lang, codeText);
 
             const wrap = document.createElement('div');
-            wrap.className = 'code-wrap';
+            wrap.className = 'code-wrap' + (html ? ' is-html' : '');
             const head = document.createElement('div');
             head.className = 'code-head';
             const tag = document.createElement('span');
             tag.className = 'code-lang';
             tag.textContent = m ? m[1] : '代码';
             head.appendChild(tag);
+            const actions = document.createElement('span');
+            actions.className = 'code-actions';
+            if (html) {
+                const runBtn = document.createElement('button');
+                runBtn.type = 'button';
+                runBtn.className = 'code-copy code-run-btn';
+                runBtn.textContent = '运行';
+                runBtn.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    loadHtmlRun(wrap);
+                });
+                actions.appendChild(runBtn);
+            }
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'code-copy';
             btn.textContent = '复制';
-            head.appendChild(btn);
+            actions.appendChild(btn);
+            head.appendChild(actions);
             btn.addEventListener('click', async (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -3418,13 +3828,39 @@ Example structure:
                 setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('done'); }, 1500);
             });
 
-            // 把 <pre> 套进 wrap：header 在上、代码在下
+            // 超长代码块：底部折叠条（超过设置的行数时默认折叠）
+            const totalLines = countCodeLines(codeText);
+            const maxLines = codeFoldMaxLines();
+            const doFold = settings.codeAutoFold !== false && totalLines > maxLines;
+            let foldBar = null;
+            if (doFold) {
+                // 代码行高 = 13px * 1.5，上下 padding 各 12px（见 .bubble-content pre code）
+                try { pre.style.setProperty('--fold-max-h', (Math.round(maxLines * 19.5 + 24)) + 'px'); } catch (e) { }
+                pre.classList.add('code-folded');
+                foldBar = document.createElement('div');
+                foldBar.className = 'code-fold-bar';
+                const foldBtn = document.createElement('button');
+                foldBtn.type = 'button';
+                foldBtn.className = 'code-copy code-fold-btn';
+                foldBtn.textContent = '展开全部 · 共 ' + totalLines + ' 行';
+                foldBtn.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const collapsed = pre.classList.toggle('code-folded');
+                    foldBtn.textContent = collapsed ? ('展开全部 · 共 ' + totalLines + ' 行') : '收起';
+                });
+                foldBar.appendChild(foldBtn);
+            }
+
+            // 把 <pre> 套进 wrap：header 在上、代码在中间、折叠条在底部
             const parent = pre.parentNode;
             if (!parent) return;
             parent.insertBefore(wrap, pre);
             wrap.appendChild(head);
             wrap.appendChild(pre);
+            if (foldBar) wrap.appendChild(foldBar);
         });
+        if (_opts.autoRun) scheduleAutoRunHtml(root);
     }
 
     function hideWelcome() { if (welcomeScreen) welcomeScreen.style.display = 'none'; }
@@ -7784,6 +8220,9 @@ ${chunkBlock}
         $('#set-bubble').value = settings.bubbleStyle;
         $('#set-timestamp').checked = settings.showTimestamp;
         if ($('#set-thinking')) $('#set-thinking').checked = settings.showThinking !== false;
+        if ($('#set-html-autorun')) $('#set-html-autorun').checked = settings.htmlAutoRun !== false;
+        if ($('#set-code-autofold')) $('#set-code-autofold').checked = settings.codeAutoFold !== false;
+        if ($('#set-code-foldlines')) $('#set-code-foldlines').value = codeFoldMaxLines();
         $('#set-useravatar').value = userProfile.avatar;
         $('#set-aiavatar').value = aiProfile.avatar;
         $('#set-bgurl').value = settings.backgroundImage || '';
@@ -7891,6 +8330,12 @@ ${chunkBlock}
             : Math.round(cp.maxChars * cp.warnPercent / 100);
         settings.recentRounds = Math.min(50, Math.max(1, parseInt($('#set-rounds').value, 10) || 10));
         settings.autoCompact = $('#set-autocompact').checked;
+        if ($('#set-html-autorun')) settings.htmlAutoRun = $('#set-html-autorun').checked;
+        if ($('#set-code-autofold')) settings.codeAutoFold = $('#set-code-autofold').checked;
+        if ($('#set-code-foldlines')) {
+            const _cl = parseInt($('#set-code-foldlines').value, 10);
+            settings.codeFoldLines = _cl > 0 ? Math.min(200, Math.max(3, _cl)) : 12;
+        }
         const idleWas = !!settings.idleEnabled;
         settings.idleEnabled = $('#set-idle') ? $('#set-idle').checked : settings.idleEnabled;
         if ($('#set-longidle')) {

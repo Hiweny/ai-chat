@@ -38,7 +38,7 @@
         } catch (e) { }
     })();
     </script>
-    <link rel="stylesheet" href="css/style.css?v=20261218f">
+    <link rel="stylesheet" href="css/style.css?v=20261219a">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
 </head>
 <body>
@@ -548,6 +548,22 @@
                         <span>达到上限时自动压缩旧消息</span>
                     </label>
                 </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-html-autorun" checked>
+                        <span>HTML 代码块自动运行 <span class="hint-text">(在气泡内运行；APK 里跨域请求走本机代理)</span></span>
+                    </label>
+                </div>
+                <div class="setting-item">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="set-code-autofold" checked>
+                        <span>超长代码块自动折叠 <span class="hint-text">(超过下方行数时在代码块底部折叠，可手动展开)</span></span>
+                    </label>
+                </div>
+                <div class="setting-item">
+                    <label>代码块最大显示行数 <span class="hint-text">(3~200，默认 12)</span></label>
+                    <input type="number" id="set-code-foldlines" min="3" max="200" value="12">
+                </div>
             </div>
 
             <!-- 外观 -->
@@ -684,6 +700,6 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261218f"></script>
+    <script src="js/app.js?v=20261219a"></script>
 </body>
 </html>

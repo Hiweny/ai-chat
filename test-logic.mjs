@@ -86,6 +86,7 @@ src = src.replace(/\}\)\(\);\s*$/, `
         parseHttpArgs, parseHttpCall, stripHttpCall, stripTextToolStreaming, httpToolPromptBlock, httpToolOn, parseTavilyUsage, fmtTavilyQuota, renderTavilyQuotaHTML,
         capabilityProfile, capabilityBlock, isBlockedHttpHost, stripAllToolCalls, buildNativeTools, makeToolObj, httpToolBlockDetail,
         tavilyExtract, formatExtractResults, parseFetchCall, stripFetchCall, fetchPromptBlock, WEB_FETCH_TOOL, WEB_SEARCH_TOOL,
+        countCodeLines, codeFoldMaxLines, isHtmlCodeLang, navRoundTarget, buildHtmlRunDoc, HTML_RUN_RUNTIME,
         _setTurnMetaForTest: (m) => { _turnMeta = m; _turnMetaConsumed = false; } };
 })();
 `);
@@ -788,6 +789,49 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
         T.setActive(cid);
         xp.contextTokens = 128000;
     }
+}
+
+// ===== 代码块折叠 / HTML 运行 / 消息导航目标 =====
+{
+    ok('countCodeLines 普通多行', T.countCodeLines('a\nb\nc') === 3);
+    ok('countCodeLines 忽略结尾空行', T.countCodeLines('a\nb\n') === 2);
+    ok('countCodeLines CRLF', T.countCodeLines('a\r\nb\r\nc\r\n') === 3);
+    ok('countCodeLines 空内容为 0', T.countCodeLines('') === 0 && T.countCodeLines(null) === 0);
+
+    T.settings.codeFoldLines = 12;
+    ok('codeFoldMaxLines 默认 12', T.codeFoldMaxLines() === 12);
+    T.settings.codeFoldLines = 1;
+    ok('codeFoldMaxLines 下限 3', T.codeFoldMaxLines() === 3);
+    T.settings.codeFoldLines = 999;
+    ok('codeFoldMaxLines 上限 200', T.codeFoldMaxLines() === 200);
+    T.settings.codeFoldLines = 'abc';
+    ok('codeFoldMaxLines 非法值回落 12', T.codeFoldMaxLines() === 12);
+    T.settings.codeFoldLines = 12;
+
+    ok('isHtmlCodeLang html/htm/svg', T.isHtmlCodeLang('html', 'x') && T.isHtmlCodeLang('HTM', 'x') && T.isHtmlCodeLang('xhtml', 'x') && T.isHtmlCodeLang('svg', 'x'));
+    ok('isHtmlCodeLang js/css 不是 html', !T.isHtmlCodeLang('js', '<!DOCTYPE html>') && !T.isHtmlCodeLang('markdown', '<html>'));
+    ok('isHtmlCodeLang 无标记 + doctype 识别为 html', T.isHtmlCodeLang('', '  <!DOCTYPE html><html></html>'));
+    ok('isHtmlCodeLang 无标记 + 普通片段不强行当 html', !T.isHtmlCodeLang('', '<div>hi</div>') && !T.isHtmlCodeLang('', 'const a = 1;'));
+
+    const d1 = T.buildHtmlRunDoc('<!DOCTYPE html><html><head><title>t</title></head><body><h1>你好</h1></body></html>', 'tok:1');
+    ok('html run 注入到 <head> 开头且包含 token', /<head><meta charset="utf-8"><meta name="viewport"[^>]*><script>/.test(d1) && d1.includes('tok:1') && d1.includes('<h1>你好</h1>'));
+    ok('html run 只包一层 runtime script', (d1.match(/<\/script>/g) || []).length === 1);
+    const d2 = T.buildHtmlRunDoc('<html><body><p>x</p></body></html>', 'tok:2');
+    ok('html run 有 <html> 无 <head> 时自动补 head', /<html><head><meta charset[\s\S]*<script>[\s\S]*<\/head><body><p>x<\/p><\/body><\/html>/.test(d2));
+    const d3 = T.buildHtmlRunDoc('<!DOCTYPE html><div>片段</div>', 'tok:3');
+    ok('html run 只有 doctype 时补 head 并保留原结构', /^<!DOCTYPE html><head>/.test(d3) && d3.includes('<div>片段</div>'));
+    ok('html run 裸片段包成完整文档', /^<!DOCTYPE html><html><head>/.test(T.buildHtmlRunDoc('<div>x</div>', 't3')));
+    ok('html run runtime 含 fetch/XHR/存储/高度垫片', T.HTML_RUN_RUNTIME.includes('window.fetch =') && T.HTML_RUN_RUNTIME.includes('XMLHttpRequest = RunXHR') && T.HTML_RUN_RUNTIME.includes('localStorage') && T.HTML_RUN_RUNTIME.includes("type: 'height'"));
+    ok('html run runtime 可以被 JS 解析', (() => { try { new Function(T.HTML_RUN_RUNTIME.replace(/__RUN_TOKEN__/g, 't')); return true; } catch (e) { return false; } })());
+
+    const ys = [100, 500, 900];
+    ok('nav 向上：在底部应先回到本轮用户消息（不再多跳一轮）', JSON.stringify(T.navRoundTarget(ys, 1200, -1)) === JSON.stringify({ kind: 'anchor', index: 2 }));
+    ok('nav 向上：已在本轮用户消息处再点才跳上一条', JSON.stringify(T.navRoundTarget(ys, 888, -1)) === JSON.stringify({ kind: 'anchor', index: 1 }));
+    ok('nav 向上：在最前面回顶部', JSON.stringify(T.navRoundTarget(ys, 0, -1)) === JSON.stringify({ kind: 'top' }));
+    ok('nav 向下：往后跳一轮', JSON.stringify(T.navRoundTarget(ys, 488, 1)) === JSON.stringify({ kind: 'anchor', index: 2 }));
+    ok('nav 向下：到底部', JSON.stringify(T.navRoundTarget(ys, 1200, 1)) === JSON.stringify({ kind: 'bottom' }));
+    ok('nav 无用户消息方向正确', T.navRoundTarget([], 0, -1).kind === 'top' && T.navRoundTarget([], 0, 1).kind === 'bottom');
+    ok('设置默认值：htmlAutoRun/codeAutoFold/codeFoldLines', T.settings.htmlAutoRun === true && T.settings.codeAutoFold === true && T.settings.codeFoldLines === 12);
 }
 
 console.log('\n============ 结果 ============');
