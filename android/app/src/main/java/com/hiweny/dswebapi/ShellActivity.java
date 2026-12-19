@@ -668,36 +668,35 @@ public class ShellActivity extends Activity {
     private static final android.view.animation.Interpolator NAV_EASE =
             new android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f);
 
-    /** 网页请求进入/退出全屏对话：隐藏/显示底部导航（只做位移动画，不改 WebView 高度，避免重排闪烁）。 */
+    /**
+     * 网页请求显示/隐藏底部导航（列表页=显示，对话页/HTML 预览/设置面板=隐藏）。
+     * 只做 translationY 位移，不改 WebView 尺寸；状态一致时直接返回，不重复动画、不反复推 metrics（防止卡顿）。
+     */
     public void setNavHidden(final boolean hide) {
         runOnUiThread(() -> {
             final View nav = bottomNav;
             if (navHidden == hide) {
-                // 状态一致但视图可能因为重建/动画被打断而残留，这里做一次自愈
+                // 状态一致但视图可能因为重建/动画被打断而残留，这里做一次自愈（不播放动画）
                 if (!hide && nav != null && nav.getVisibility() != View.VISIBLE) {
                     nav.setVisibility(View.VISIBLE);
                     nav.setAlpha(1f);
                     nav.setTranslationY(0f);
                 }
-                ChatHost.pushMetrics();
                 return;
             }
             navHidden = hide;
             if (nav != null) {
                 nav.animate().cancel();
                 final int hgt = Math.max(nav.getHeight(), dp(56));
-                nav.setAlpha(1f);
                 if (hide) {
                     if (nav.getVisibility() != View.VISIBLE) {
-                        nav.setVisibility(View.GONE);
                         nav.setTranslationY(0f);
+                        nav.setVisibility(View.GONE);
                     } else {
-                        // 只做位移（不做透明度渐隐）：从当前位置平滑滑出屏幕下沿
                         nav.animate()
                                 .translationY(hgt)
-                                .setDuration(240)
+                                .setDuration(220)
                                 .setInterpolator(NAV_EASE)
-                                .withLayer()
                                 .withEndAction(() -> {
                                     if (!navHidden) return;      // 期间又要求显示了
                                     nav.setVisibility(View.GONE);
@@ -706,16 +705,16 @@ public class ShellActivity extends Activity {
                                 .start();
                     }
                 } else {
-                    if (nav.getVisibility() != View.VISIBLE) {
+                    final boolean wasGone = nav.getVisibility() != View.VISIBLE;
+                    if (wasGone) {
                         nav.setTranslationY(hgt);        // 从屏幕外开始滑入
                         nav.setVisibility(View.VISIBLE);
                     }
-                    if (nav.getTranslationY() != 0f) {
+                    if (wasGone || nav.getTranslationY() != 0f) {
                         nav.animate()
                                 .translationY(0f)
-                                .setDuration(260)
+                                .setDuration(240)
                                 .setInterpolator(NAV_EASE)
-                                .withLayer()
                                 .start();
                     }
                 }
@@ -725,31 +724,9 @@ public class ShellActivity extends Activity {
         });
     }
 
-    /** 让网页按当前页面状态（列表页/对话页）同步一次底部导航可见性。 */
+    /** 让网页按当前页面状态（列表页/对话页/预览/设置面板）同步一次底部导航可见性。 */
     private void syncNavFromWeb() {
         try { ChatHost.evalJs("(function(){try{window.__aichatSyncNav&&window.__aichatSyncNav()}catch(e){}})()"); } catch (Throwable ignored) {}
-    }
-
-    private boolean fullscreenMode = false;
-
-    /** 网页全屏预览：隐藏系统状态栏与导航栏（原生沉浸式全屏），退出时恢复。 */
-    public void setFullscreenMode(final boolean on) {
-        runOnUiThread(() -> {
-            fullscreenMode = on;
-            try {
-                View decor = getWindow().getDecorView();
-                if (on) {
-                    int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-                    decor.setSystemUiVisibility(flags);
-                } else {
-                    applyBarIcons();
-                }
-            } catch (Throwable ignored) {}
-            ChatHost.pushMetrics();
-        });
     }
 
     /** 给网页用的安全区数值：必须换算成 CSS px（dp），否则在 2x/3x 屏上会被放大好几倍。 */

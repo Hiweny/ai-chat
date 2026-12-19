@@ -1077,7 +1077,7 @@ html, body {
 .html-preview {
     position: fixed;
     top: 0; right: 0; bottom: 0; left: 0;
-    z-index: 100000;                 /* 盖住 toast(99999) / 设置面板等一切网页层 */
+    z-index: 100000;   /* 盖住 toast(99999) / 设置面板等网页层 */
     display: none;
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -1092,7 +1092,7 @@ body.html-preview-open { overflow: hidden; }
     height: 100%;
     box-sizing: border-box;
     /* 顶部/底部留出系统状态栏、手势条 + 一点点间距（--hp-safe-* 由 JS 取 --app-safe-* 与 env(safe-area-inset-*) 的较大值） */
-    padding: calc(var(--hp-safe-top, 0px) + 6px) 6px calc(var(--hp-safe-bottom, 0px) + 6px) 6px;
+    padding: calc(var(--hp-safe-top, 0px) + 6px) 0 calc(var(--hp-safe-bottom, 0px) + 6px) 0;
     background: var(--bg-primary);
 }
 /* 强制横屏：舞台旋转 90°（宽高在 JS 里按视口互换后内联设置）
@@ -1104,26 +1104,14 @@ body.html-preview-open { overflow: hidden; }
     transform-origin: 0 0;
     padding: 10px calc(var(--hp-safe-bottom, 0px) + 10px) 10px calc(var(--hp-safe-top, 0px) + 10px);
 }
-/* 圆角外壳：工具条和预览内容连成一张圆角卡片，不要硬横线分割 */
-.hp-shell {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-    min-width: 0;
-    border-radius: 18px;
-    overflow: hidden;
-    background: var(--t-panel-bg, var(--bg-secondary));
-    box-shadow: 0 10px 34px -20px rgba(0, 0, 0, .38);
-}
 .hp-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 9px 10px 11px 14px;
-    background: transparent;
-    border: none;
+    padding: 8px 10px;
+    background: var(--t-panel-bg, var(--bg-secondary));
+    border-bottom: 1px solid var(--t-surf-bd, var(--border-color));
     flex-shrink: 0;
 }
 .hp-title {
@@ -1136,11 +1124,11 @@ body.html-preview-open { overflow: hidden; }
     overflow: hidden;
     text-overflow: ellipsis;
 }
-.hp-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto; }
+.hp-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .hp-btn {
-    font-size: 11.5px;
+    font-size: 12px;
     line-height: 1;
-    padding: 7px 10px;
+    padding: 8px 12px;
     border-radius: 999px;
     border: 1px solid var(--t-surf-bd, var(--border-color));
     background: var(--t-surf-bg, var(--bg-secondary));
@@ -1154,17 +1142,7 @@ body.html-preview-open { overflow: hidden; }
 }
 .hp-btn:active { opacity: .72; }
 .hp-btn.hp-close { color: #fff; background: var(--t-bub-u-bg, var(--accent)); border-color: transparent; }
-.hp-main {
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    border-radius: 16px 16px 0 0;    /* 上圆角盖在工具条上，做出圆角过渡衔接 */
-    overflow: hidden;
-    background: #fff;
-}
-html[data-theme="dark"] .hp-main { background: #121317; }
+.hp-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .hp-err {
     padding: 6px 12px;
     background: rgba(220, 38, 38, .12);
@@ -1175,7 +1153,7 @@ html[data-theme="dark"] .hp-main { background: #121317; }
     word-break: break-word;
     flex-shrink: 0;
 }
-.hp-frame-wrap { position: relative; flex: 1; min-height: 0; background: transparent; }
+.hp-frame-wrap { position: relative; flex: 1; min-height: 0; background: #fff; }
 .hp-frame {
     position: absolute;
     top: 0;
@@ -1184,28 +1162,31 @@ html[data-theme="dark"] .hp-main { background: #121317; }
     height: 100%;
     border: 0;
     display: block;
-    background: transparent;
+    background: #fff;
 }
-/* 窄屏手机：隐藏标题，给四个按钮腾地方 */
+html[data-theme="dark"] .hp-frame-wrap,
+html[data-theme="dark"] .hp-frame { background: #121317; }
+/* 窄屏（手机竖屏）：标题收起，4 个按钮一行排得下（回到 v1.0.59 的线性布局，不加圆角外壳） */
 @media (max-width: 460px) {
     .hp-title { display: none; }
-    .hp-bar { padding: 9px 10px 11px 10px; }
+    .hp-actions { margin-left: auto; }
+    .hp-btn { padding: 8px 10px; font-size: 11.5px; }
 }
-/* 平板 / 宽屏：工具栏收成左侧竖条，预览区右侧圆角衔接 */
+/* 平板 / 宽屏：工具栏收成左侧竖条 */
 @media (min-width: 768px) {
-    .hp-shell { flex-direction: row; }
+    .hp-stage { flex-direction: row; }
     .hp-bar {
         flex-direction: column;
         align-items: stretch;
         justify-content: flex-start;
-        width: 60px;
+        width: 58px;
         padding: 12px 6px;
         border-bottom: none;
+        border-right: 1px solid var(--t-surf-bd, var(--border-color));
     }
     .hp-title { display: none; }
-    .hp-actions { flex-direction: column; align-items: stretch; gap: 8px; margin-left: 0; }
+    .hp-actions { flex-direction: column; align-items: stretch; gap: 8px; }
     .hp-btn { padding: 7px 4px; font-size: 11px; border-radius: 10px; text-align: center; }
-    .hp-main { border-radius: 16px; }
 }
 
 /* markdown 细节优化：图片不撑破气泡、表格可横向滑、长链接自动换行 */

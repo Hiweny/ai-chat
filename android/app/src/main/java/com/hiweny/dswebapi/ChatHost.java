@@ -127,7 +127,15 @@ public final class ChatHost {
                     @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                         try {
                             if (req != null && req.getUrl() != null && APP_HOST.equals(req.getUrl().getHost())) {
-                                WebResourceResponse r = serveAsset(req.getUrl().getPath());
+                                String path = req.getUrl().getPath();
+                                // 子框架（HTML 预览 iframe）禁止加载 AIChat 自己的页面：防止预览页跳回宿主地址后「套娃」渲染出整个 App
+                                boolean isDoc = path == null || path.isEmpty() || "/".equals(path) || path.toLowerCase().endsWith(".html");
+                                if (!req.isForMainFrame() && isDoc) {
+                                    return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden",
+                                            java.util.Collections.<String, String>emptyMap(),
+                                            new java.io.ByteArrayInputStream(new byte[0]));
+                                }
+                                WebResourceResponse r = serveAsset(path);
                                 if (r != null) return r;
                             }
                         } catch (Throwable ignored) {}
@@ -410,13 +418,6 @@ public final class ChatHost {
 
         @android.webkit.JavascriptInterface
         public void setImmersive(boolean on) { setNavVisible(!on); }
-
-        /** 全屏预览：隐藏/恢复系统状态栏与导航栏（原生沉浸式）。 */
-        @android.webkit.JavascriptInterface
-        public void setFullscreen(boolean on) {
-            Activity a = sActivity;
-            if (a instanceof ShellActivity) ((ShellActivity) a).setFullscreenMode(on);
-        }
 
         @android.webkit.JavascriptInterface
         public void toast(String s) {

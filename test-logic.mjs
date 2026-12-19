@@ -852,9 +852,14 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     const f5 = T.fenceRawHtmlDocs('普通 markdown **加粗** 和 `code`');
     ok('fenceRawHtmlDocs: 普通 markdown 原样', f5 === '普通 markdown **加粗** 和 `code`');
     const w1 = T.splitWaifuMessages('<!DOCTYPE html><html><body>\n\n<p>a</p>\n\n<p>b</p>\n\n</body></html>');
-    ok('splitWaifuMessages: 整段 HTML 不按空行拆成多个气泡', Array.isArray(w1) && w1.length === 1 && w1[0].includes('<p>a</p>'));
+    ok('splitWaifuMessages: 含 HTML 的消息仍按空行拆成多条气泡（保持 v1.0.59 行为）', Array.isArray(w1) && w1.length > 1);
+    const w2 = T.splitWaifuMessages('第一句\n\n```html\n<div>\n\n<p>x</p>\n</div>\n```\n\n第二句');
+    ok('splitWaifuMessages: ``` 围栏代码块里的空行不把代码块拆碎，且前后仍分成多条气泡', w2.length === 3 && w2[1].includes('```html') && w2[1].includes('<p>x</p>') && w2[2] === '第二句', JSON.stringify(w2));
+    const w3 = T.splitWaifuMessages('第一条 ||| ```js\nconst a = 1;\n\nconst b = 2;\n``` ||| 第三条');
+    ok('splitWaifuMessages: || 分隔的多条消息含代码块也能拆（3 条）', w3.length === 3 && w3[1].includes('const b = 2;'), JSON.stringify(w3));
     ok('runtime 拦截 alert/confirm/prompt（不弹宿主原生对话框）', T.HTML_RUN_RUNTIME.includes('window.alert = function') && T.HTML_RUN_RUNTIME.includes('window.confirm = function') && T.HTML_RUN_RUNTIME.includes('window.prompt = function'));
     ok('runtime 内存存储有 3MB 上限', T.HTML_RUN_RUNTIME.includes('LIMIT = 3 * 1024 * 1024'));
+    ok('runtime 隔离：禁 window.open / 禁跳转链接 / 禁提交表单 / 屏蔽原生桥', T.HTML_RUN_RUNTIME.includes('window.open = function') && T.HTML_RUN_RUNTIME.includes("addEventListener('click'") && T.HTML_RUN_RUNTIME.includes("addEventListener('submit'") && T.HTML_RUN_RUNTIME.includes("'AIChatNative'"));
     ok('runtime 仍可被 JS 解析', (() => { try { new Function(T.HTML_RUN_RUNTIME.replace(/__RUN_TOKEN__/g, 't').replace(/__FORCE_DARK__/g, 'true')); return true; } catch (e) { return false; } })());
 }
 

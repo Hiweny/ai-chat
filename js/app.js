@@ -3482,9 +3482,10 @@ Example structure:
         return /^\s*(<!doctype\s+html|<html[\s>]|<body[\s>])/i.test(String(codeText || ''));
     }
 
-    // HTML 运行沙箱：不加 allow-same-origin（与宿主页面、本地存储隔离），脚本/表单/弹窗/下载放开。
+    // HTML 运行沙箱（缩权隔离）：只允许脚本。
+    // 不加 allow-same-origin → 摸不到宿主存储/Cookie；去掉 forms/modals/popups/downloads → 不能提交表单/弹原生框/开新窗/下载。
     // 跨域请求交给宿主页面转发：APK 走本机 /api/http（无 CORS 限制 + SSRF 拦截），网页版走浏览器 fetch。
-    const HTML_RUN_SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups allow-downloads';
+    const HTML_RUN_SANDBOX = 'allow-scripts';
     const HTML_RUN_RUNTIME = `(function () {
   var TOKEN = "__RUN_TOKEN__";
   var FORCE_DARK = __FORCE_DARK__;
@@ -3651,6 +3652,21 @@ Example structure:
     window.confirm = function (m) { pageToast(String(m == null ? '' : m) + '（已自动确认）'); return true; };
     window.prompt = function (m, d) { pageToast(String(m == null ? '' : m) + '（已自动填写）'); return (d == null ? '' : String(d)); };
   } catch (e) { }
+  // 完全隔离：预览页不许跳转链接 / 提交表单 / 打开新窗口 / 调原生桥
+  try { window.open = function () { pageToast('预览页不允许打开新窗口'); return null; }; } catch (e) { }
+  try { window.AIChatNative = null; } catch (e) { }
+  try { Object.defineProperty(window, 'AIChatNative', { value: undefined, configurable: false, writable: false }); } catch (e) { }
+  try {
+    document.addEventListener('click', function (e) {
+      var el = e.target;
+      while (el && el.nodeType === 1 && el.tagName !== 'A' && el.tagName !== 'AREA') el = el.parentNode;
+      if (el && el.nodeType === 1 && (el.tagName === 'A' || el.tagName === 'AREA')) {
+        var href = el.getAttribute('href');
+        if (href && !/^\\s*#/.test(href)) { e.preventDefault(); pageToast('预览页不允许跳转链接'); }
+      }
+    }, true);
+    document.addEventListener('submit', function (e) { e.preventDefault(); pageToast('预览页不允许提交表单'); }, true);
+  } catch (e) { }
   // ---- 强制深色：AIChat 当前是深色主题时，把浅色页面色相反转成深色（页面本身已经是深色的就尊重原页面） ----
   function parseColorLum(s) {
     try {
@@ -3740,6 +3756,7 @@ Example structure:
         if (!run || !run.frame) return;
         try { if (ev.source && run.frame.contentWindow && ev.source !== run.frame.contentWindow) return; } catch (e) { }
         if (!run.frame.isConnected) { _htmlRuns.delete(token); return; }
+        if (d.type === 'ready') { run.ready = true; return; }
         if (d.type === 'log') {
             const errEl = run.errEl;
             if (errEl) {
@@ -3794,6 +3811,10 @@ Example structure:
 
     function buildHtmlRunDoc(code, token, forceDark) {
         let doc = String(code == null ? '' : code);
+        // 预览页禁止自动跳转 / 改写相对地址：剥掉 <meta http-equiv="refresh"> 与 <base>
+        try {
+            doc = doc.replace(/<meta[^>]+http-equiv\s*=\s*["']?\s*refresh[^>]*>/gi, '').replace(/<base[\s>][^>]*>/gi, '');
+        } catch (e) { }
         const tk = String(token || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/</g, '\\u003c');
         const runtime = '<script>'
             + HTML_RUN_RUNTIME.split('__RUN_TOKEN__').join(tk).split('__FORCE_DARK__').join(forceDark ? 'true' : 'false')
@@ -3818,8 +3839,6 @@ Example structure:
         el.className = 'html-preview';
         const stage = document.createElement('div');
         stage.className = 'hp-stage';
-        const shell = document.createElement('div');
-        shell.className = 'hp-shell';
         const bar = document.createElement('div');
         bar.className = 'hp-bar';
         const title = document.createElement('div');
@@ -3859,11 +3878,27 @@ Example structure:
         frameWrap.appendChild(frame);
         main.appendChild(err);
         main.appendChild(frameWrap);
-        shell.appendChild(bar);
-        shell.appendChild(main);
-        stage.appendChild(shell);
+        stage.appendChild(bar);
+        stage.appendChild(main);
         el.appendChild(stage);
         document.body.appendChild(el);
+        // 兜底：预览文档被页面脚本导航到别的地址（location.href 等）时，runtime 的 ready 不会到，自动还原预览内容
+        frame.addEventListener('load', () => {
+            const p = _previewState;
+            if (!p || !p.el.classList.contains('open')) return;
+            const tok = p.token;
+            setTimeout(() => {
+                try {
+                    const cur = _previewState;
+                    if (!cur || cur.token !== tok || !cur.el.classList.contains('open')) return;
+                    const run = _htmlRuns.get(tok);
+                    if (!run || run.ready) return;
+                    loadHtmlPreview(cur.code);
+                    cur.err.textContent = '预览页禁止跳转，已自动还原';
+                    cur.err.hidden = false;
+                } catch (e) { }
+            }, 600);
+        });
         closeBtn.addEventListener('click', (ev) => { ev.preventDefault(); closeHtmlPreview(); });
         reloadBtn.addEventListener('click', (ev) => { ev.preventDefault(); if (_previewState) loadHtmlPreview(_previewState.code); });
         clearBtn.addEventListener('click', (ev) => { ev.preventDefault(); clearHtmlPreviewCache(); });
@@ -3875,7 +3910,7 @@ Example structure:
             updatePreviewRotate();
         });
         _previewState = {
-            el, stage, shell, bar, main, frame, err, clearBtn, rotateBtn, reloadBtn, closeBtn,
+            el, stage, bar, main, frame, err, clearBtn, rotateBtn, reloadBtn, closeBtn,
             code: '', token: '', landscape: false, gen: 0,
             base: 'hp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         };
@@ -3954,7 +3989,7 @@ Example structure:
         const token = p.base + ':p' + gen;
         if (p.token) _htmlRuns.delete(p.token);
         p.token = token;
-        _htmlRuns.set(token, { frame: p.frame, token: token, errEl: p.err });
+        _htmlRuns.set(token, { frame: p.frame, token: token, errEl: p.err, ready: false });
         p.err.hidden = true;
         p.err.textContent = '';
         let forceDark = false;
@@ -3975,16 +4010,8 @@ Example structure:
         applyPreviewInsets();
         updatePreviewRotate();
         loadHtmlPreview(p.code);
-        // APK：隐藏原生底部导航 + 隐藏系统状态栏/导航栏（原生沉浸式全屏，不走 WebView 的 onShowCustomView）
+        // 回到 v1.0.59 的样式：不调系统全屏、不改系统栏；底部导航在对话页本来就隐藏，这里兜底再隐藏一次
         try { nativeSetNav(false); } catch (e) { }
-        try { if (IS_APP && window.AIChatNative && window.AIChatNative.setFullscreen) window.AIChatNative.setFullscreen(true); } catch (e) { }
-        // 网页版：走浏览器全屏接口
-        try {
-            if (!IS_APP && p.el.requestFullscreen && !document.fullscreenElement) {
-                const r = p.el.requestFullscreen();
-                if (r && r.catch) r.catch(() => { });
-            }
-        } catch (e) { }
     }
     function closeHtmlPreview() {
         const p = _previewState;
@@ -3996,14 +4023,7 @@ Example structure:
         try { document.body.classList.remove('html-preview-open'); } catch (e) { }
         try { p.frame.removeAttribute('srcdoc'); } catch (e) { }
         try { p.stage.style.width = ''; p.stage.style.height = ''; p.stage.style.transform = ''; } catch (e) { }
-        try { if (IS_APP && window.AIChatNative && window.AIChatNative.setFullscreen) window.AIChatNative.setFullscreen(false); } catch (e) { }
-        try {
-            if (!IS_APP && document.fullscreenElement && document.exitFullscreen) {
-                const r = document.exitFullscreen();
-                if (r && r.catch) r.catch(() => { });
-            }
-        } catch (e) { }
-        // 回到聊天页保持隐藏 / 列表页恢复
+        // 关闭后按当前页面状态同步底部导航（对话页=隐藏 / 列表页=显示）
         try { if (typeof window.__aichatSyncNav === 'function') window.__aichatSyncNav(); } catch (e) { }
     }
     try {
@@ -5114,14 +5134,17 @@ Example structure:
 
     function splitWaifuMessages(text) {
         const t = String(text || '').replace(/<br\s*\/?>/gi, '\n').trim();
-        // 整段 HTML 文档不要按空行拆成好几个气泡（会拆坏 HTML，还会被当成多段 raw HTML 渲染）
-        if (/<!doctype\s+html|<html[\s>]|<body[\s>]/i.test(t)) return [t];
-        let parts = t.split(/\s*\|{2,}\s*/).map(x => x.trim()).filter(Boolean);
+        // 拆条规则与以前完全一致（|| 或空行分条）；只把 ``` 围栏代码块临时挖出来占位，
+        // 避免代码块里的空行 / 竖线把一条气泡拆碎（多条气泡仍然照常拆）
+        const blocks = [];
+        const masked = t.replace(/```[\s\S]*?```/g, (m) => '\u0003B' + (blocks.push(m) - 1) + '\u0003');
+        let parts = masked.split(/\s*\|{2,}\s*/).map(x => x.trim()).filter(Boolean);
         if (parts.length <= 1) {
-            const seg = t.split(/\n{2,}/).map(x => x.trim()).filter(Boolean);
+            const seg = masked.split(/\n{2,}/).map(x => x.trim()).filter(Boolean);
             if (seg.length > 1 && seg.length <= 5) parts = seg;
         }
         if (parts.length > 6) parts = [...parts.slice(0, 5), parts.slice(5).join(' ')];
+        parts = parts.map(x => x.replace(/\u0003B(\d+)\u0003/g, (m, i) => blocks[Number(i)] || ''));
         return parts.length ? parts : [t];
     }
 
@@ -9274,7 +9297,10 @@ ${chunkBlock}
             const b = document.getElementById('list-items');
             if (b) b.scrollTop = 0;
         };
-        window.__aichatMetrics = function () { if (IS_APP) renderListPage(); try { if (_previewState && _previewState.el.classList.contains('open')) applyPreviewInsets(); } catch (e) { } };
+        window.__aichatMetrics = function () {
+            try { if (IS_APP && document.body.classList.contains('list-mode')) renderListPage(); } catch (e) { }
+            try { if (_previewState && _previewState.el.classList.contains('open')) applyPreviewInsets(); } catch (e) { }
+        };
 
     // 原生注入系统深浅色（WebView 的 prefers-color-scheme 不一定跟随系统）
     window.__aichatTheme = function (dark) {
@@ -9825,9 +9851,18 @@ ${chunkBlock}
             try { idleCatchUp(); } catch (e) { }
         });
 
-        // 原生 onResume 时也会调一次（WebView 的 visibility 事件不一定触发）
+        // 原生 onResume / 切页 / 切主题后会调：由网页给出「底部导航该不该显示」的唯一答案。
+        // 只有消息列表页显示；对话页 / HTML 预览 / 设置面板一律隐藏。
+        window.__aichatNavWanted = function () {
+            try {
+                if (document.body.classList.contains('html-preview-open')) return false;
+                const sp = document.getElementById('settings-panel');
+                if (sp && sp.classList.contains('active')) return false;
+                return document.body.classList.contains('list-mode');
+            } catch (e) { return false; }
+        };
         window.__aichatSyncNav = function () {
-            try { nativeSetNav(!document.body.classList.contains('list-mode')); } catch (e) { }
+            try { nativeSetNav(!!window.__aichatNavWanted()); } catch (e) { }
         };
         window.__aichatResume = function () {
             try { syncMessagesIfStale(); } catch (e) { }

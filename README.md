@@ -153,14 +153,14 @@ Android APK（ShellActivity，底部三页）
   - 安全区留白：全屏预览的舞台顶部/底部先取 `--app-safe-top` / `--app-safe-bottom`（APK 原生推送）与 `env(safe-area-inset-top/bottom)` 的较大值，再各加 6px 小间距；旋转横屏时系统并没有真横屏，物理状态栏在旋转后的左侧、手势条在右侧，所以旋转模式下四边都留白（左 = 状态栏 + 10px、右 = 手势条 + 10px、上下各 10px）。
   - 预览外壳用主题变量（`--t-panel-bg` / `--t-surf-bg` / `--t-surf-bd` / `--t-bub-u-bg`）跟随当前气泡风格（modern / wechat / telegram / imessage / ios / water / none 及各自深色版）。
   - 强制深色：设置面板选的深色、或跟随系统且系统为深色时，打开预览会带 `FORCE_DARK=true` 注入 runtime——先探测页面实际背景亮度，页面自己已经是深色（含跟随系统的深色主题）就尊重原页面；页面是浅色则注入 `filter: invert(1) hue-rotate(180deg)` 反色样式（同时 `color-scheme: dark`，并把 `img/video/canvas/iframe/picture/object/embed/[style*="background-image"]` 反色回来），并劫持 `matchMedia('(prefers-color-scheme: ...)')` 让按系统主题判断的页面 JS 也拿到深色。
-  - 运行沙箱：`sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"`（不给 `allow-same-origin`，与宿主页面/本地存储隔离），并注入 runtime 垫片：`fetch` / `XMLHttpRequest` 全部转发给宿主页面（APK 里走本机 `/api/http`：免跨域 + SSRF 拦截，内网地址会被拒；网页版走浏览器 fetch，受 CORS 限制）；`localStorage` / `sessionStorage` 用内存版垫片（opaque origin 下本来会抛错）；脚本错误显示在预览顶部错误条。
+  - 运行沙箱（缩权隔离）：`sandbox="allow-scripts"`——只允许脚本。不给 `allow-same-origin`（摸不到宿主页面 / localStorage / Cookie / IndexedDB），也去掉了 `allow-forms / allow-modals / allow-popups / allow-downloads`（不能提交表单、不弹宿主原生对话框、不能开新窗口、不能下载）。并注入 runtime 垫片：`fetch` / `XMLHttpRequest` 全部转发给宿主页面（APK 里走本机 `/api/http`：免跨域 + SSRF 拦截，内网地址会被拒；网页版走浏览器 fetch，受 CORS 限制）；`localStorage` / `sessionStorage` 用内存版垫片（opaque origin 下本来会抛错，3MB 上限）；脚本错误显示在预览顶部错误条。
   - 与消息流不冲突：流式期间只做代码块折叠装饰、不运行；运行只在点击按钮时发生；折叠只在 `decorateCodeBlocks` 里做幂等增强，不改 markdown 源文本。
   - 「清空缓存」：销毁当前预览 token、重建 iframe 从头加载（预览内容只在内存里、不落盘）；按钮短暂回显「已清空」。runtime 的内存版 `localStorage` 垫片有 3MB 上限，超限写入直接忽略。
   - 预览层级：`#html-preview` z-index 100000（高于 toast 的 99999），应用自己的 toast 不会盖进预览里。
-  - 预览页弹窗隔离：runtime 覆盖 `window.alert / confirm / prompt`，不再走宿主（APK 的 WebChromeClient 会把 iframe 的 alert 弹成系统对话框并打断页面）；改为预览页内 toast，`confirm` 自动返回 `true`、`prompt` 返回默认值并提示。
-  - 原生全屏（APK）：打开预览调用 `AIChatNative.setFullscreen(true)`（ShellActivity 走 `IMMERSIVE_STICKY` 沉浸式，隐藏状态栏与导航栏），并 `nativeSetNav(false)` 隐藏原生底部导航；关闭预览/退出时恢复。网页版则调用元素 `requestFullscreen()` / `exitFullscreen()`（不支持就忽略）。
-  - 外形衔接：`.hp-shell` 圆角卡片（18px + 阴影）包住工具栏与预览区，`.hp-main` 顶边 16px 圆角，与工具栏圆角自然过渡，不再有一条硬横线分割。
-  - 裸 HTML 消息保护：AI 没写代码围栏、直接吐整段 HTML（`<!doctype html` / `<html` / `<body`，或成片的 `<style>` / `<script>`）时自动包成 ```html 代码块；渲染后的消息还会过一遍 `sanitizeRenderedHtml`（去掉 script/style/iframe/form 等、所有 `on*` 属性、`javascript:` 链接、`position:fixed` 之类内联样式），不会污染宿主页面。waifu 模式整段 HTML 也不再按空行拆成多个气泡。
+  - 预览页弹窗与跳转隔离：runtime 覆盖 `window.alert / confirm / prompt`（改为预览页内 toast，`confirm` 自动返回 `true`、`prompt` 返回默认值），覆盖 `window.open`，拦截链接点击与表单提交，并把 `window.AIChatNative` 置为不可用——预览页调不了原生桥，也跳不到宿主地址。`<meta http-equiv="refresh">` 与 `<base>` 在生成预览文档时就被剥掉；APK 的 `shouldInterceptRequest` 还会拒绝子框架加载 `aichat.local` 的 html 页面。万一预览文档还是被脚本导航走了（runtime 的 `ready` 没到），iframe `load` 后会自动还原成预览内容并提示「预览页禁止跳转，已自动还原」。
+  - 预览层样式：回到 v1.0.59 的线性布局（`.hp-stage` 里 `.hp-bar` + `.hp-main`，工具栏带底部分隔线，不加圆角外壳）；不调系统全屏、不改系统状态栏/导航栏（APK 打开预览时只兜底 `nativeSetNav(false)` 隐藏原生底部导航，关闭后按当前页面状态同步）。窄屏（≤460px）自动隐藏「HTML 预览」标题，让 4 个按钮一行排下。
+  - 裸 HTML 消息保护：AI 没写代码围栏、直接吐整段 HTML（`<!doctype html` / `<html` / `<body`，或成片的 `<style>` / `<script>`）时自动包成 ```html 代码块；渲染后的消息还会过一遍 `sanitizeRenderedHtml`（去掉 script/style/iframe/form 等、所有 `on*` 属性、`javascript:` 链接、`position:fixed` 之类内联样式），不会污染宿主页面。waifu 模式的拆条规则保持原样（`||` 或空行分条；拆条时先把 ``` 围栏代码块整体占位，代码块里的空行不会把一条气泡拆碎）。
+  - 底部导航可见性：原生 `onResume / 切页 / 切主题重建 UI` 之后统一由网页的 `__aichatNavWanted()` 决定（只有消息列表页显示；对话页 / HTML 预览 / 设置面板一律隐藏），状态一致时不做动画也不重复推送 metrics（修复列表页导航消失、对话页导航漏出和动画卡顿）。
   - 保存失败提示节流：页面在后台（`visibilitychange` → hidden）时保存失败不弹 toast，前台 10 秒内最多提示一次；失败时先清理 localStorage 里非本应用的键再重试一次。
 - 消息导航修复：普通模式「上一个 / 下一个」以用户消息为锚点——从页面底部点「上一个」现在先跳回**本轮我发出的那条**用户消息（以前会多跳一轮），已在它附近再点才继续往上；「下一个」对称。
 
