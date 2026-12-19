@@ -43,6 +43,7 @@
 
     // ========== 状态 ==========
     let conversations = {};
+    let _convLoadedOnce = false;     // 只有成功从 IndexedDB 读出过历史，才允许整表回写（避免读失败后一把清库）
     let activeConvId = null;
     let isGenerating = false;
     let abortController = null;
@@ -302,7 +303,7 @@
                 const drop = [];
                 for (let i = 0; i < localStorage.length; i++) {
                     const k = localStorage.key(i);
-                    if (k && k !== META_KEY && k !== STORAGE_KEY) drop.push(k);
+                    if (k && k !== META_KEY && k !== STORAGE_KEY && /^aichat/i.test(k)) drop.push(k);
                 }
                 drop.forEach(k => { try { localStorage.removeItem(k); } catch (x) { } });
                 localStorage.setItem(META_KEY, JSON.stringify(meta));
@@ -317,6 +318,7 @@
 
     async function flushConversations() {
         if (!_convDirty) return;
+        if (!_convLoadedOnce) return;   // 还没成功读出过历史：宁可不写，也不能把库清空
         _convDirty = false;
         try {
             const db = await convDb();
@@ -433,6 +435,7 @@
                 }
                 conversations[c.id] = c;
             });
+            _convLoadedOnce = true;
         } catch (e) {
             console.error('读取对话失败', e);
             showToast('对话数据读取失败，可能是浏览器禁用了本地存储', 'error', 4000);
@@ -1824,7 +1827,10 @@ Example structure:
         try {
             const cm = document.getElementById('chat-main');
             const ia = document.getElementById('input-area');
-            if (cm && ia) cm.style.setProperty('--input-area-h', Math.round(ia.offsetHeight || 0) + 'px');
+            if (cm && ia) {
+                const h = Math.round(ia.offsetHeight || 0);
+                if (h > 0) cm.style.setProperty('--input-area-h', h + 'px');   // 隐藏时量到 0 不要覆盖旧值
+            }
         } catch (e) { }
     }
 
@@ -1975,7 +1981,9 @@ Example structure:
     }
 
     function parseSearchCall(text) {
-        const m = String(text || '').match(/@@search@@([\s\S]*?)@@end@@/);
+        const raw0 = String(text || '');
+        let m = raw0.match(/@@search@@([\s\S]*?)@@end@@/);
+        if (!m) { const m2 = raw0.match(/@@search@@\s*([^\n]{1,300})/); if (m2) m = [m2[0], m2[1]]; }
         if (!m) return '';
         const raw = m[1].trim();
         try {
@@ -1986,7 +1994,8 @@ Example structure:
     }
 
     function stripSearchCall(text) {
-        return String(text || '').replace(/@@search@@[\s\S]*?@@end@@/g, '').trim();
+        return String(text || '').replace(/@@search@@[\s\S]*?@@end@@/g, '')
+            .replace(/@@search@@[\s\S]*$/g, '').trim();   // 模型忘写 @@end@@ 的半截形态也剥掉
     }
 
     function formatSearchResults(payload) {
@@ -3363,7 +3372,7 @@ Example structure:
                 try {
                     window.mermaid.initialize({
                     startOnLoad: false,
-                    securityLevel: 'loose',
+                    securityLevel: 'strict',
                         theme: (document.body && document.body.classList.contains('dark')) ? 'dark' : 'default',
                     });
                 } catch (e0) {
@@ -3493,6 +3502,7 @@ Example structure:
   function send(o) { try { o.__aichatRun = TOKEN; parent.postMessage(o, '*'); } catch (e) { } }
   window.addEventListener('message', function (ev) {
     var d = ev.data;
+    if (d && typeof d === 'object' && d.__aichatPing === TOKEN) { send({ type: 'ready' }); return; }
     if (!d || typeof d !== 'object' || d.__aichatRun !== TOKEN || d.type !== 'res') return;
     var cb = PENDING[d.id]; if (!cb) return; delete PENDING[d.id]; cb(d);
   });
@@ -3882,22 +3892,27 @@ Example structure:
         stage.appendChild(main);
         el.appendChild(stage);
         document.body.appendChild(el);
-        // 兜底：预览文档被页面脚本导航到别的地址（location.href 等）时，runtime 的 ready 不会到，自动还原预览内容
+        // 看门狗：iframe 每次 load 后向预览 runtime 发 ping；700ms 内没收到 ready 回执，
+        // 说明 iframe 被页面脚本导航到别的地址了（location.href / 链接 / 表单等）→ 自动还原成预览内容
         frame.addEventListener('load', () => {
             const p = _previewState;
             if (!p || !p.el.classList.contains('open')) return;
             const tok = p.token;
-            setTimeout(() => {
+            const run = _htmlRuns.get(tok);
+            if (run) run.ready = false;
+            try { if (frame.contentWindow) frame.contentWindow.postMessage({ __aichatPing: tok }, '*'); } catch (e) { }
+            clearTimeout(p._loadTimer);
+            p._loadTimer = setTimeout(() => {
                 try {
                     const cur = _previewState;
                     if (!cur || cur.token !== tok || !cur.el.classList.contains('open')) return;
-                    const run = _htmlRuns.get(tok);
-                    if (!run || run.ready) return;
+                    const rr = _htmlRuns.get(tok);
+                    if (rr && rr.ready) return;      // 还是我们的预览文档，正常
                     loadHtmlPreview(cur.code);
                     cur.err.textContent = '预览页禁止跳转，已自动还原';
                     cur.err.hidden = false;
                 } catch (e) { }
-            }, 600);
+            }, 700);
         });
         closeBtn.addEventListener('click', (ev) => { ev.preventDefault(); closeHtmlPreview(); });
         reloadBtn.addEventListener('click', (ev) => { ev.preventDefault(); if (_previewState) loadHtmlPreview(_previewState.code); });
@@ -3911,7 +3926,7 @@ Example structure:
         });
         _previewState = {
             el, stage, bar, main, frame, err, clearBtn, rotateBtn, reloadBtn, closeBtn,
-            code: '', token: '', landscape: false, gen: 0,
+            code: '', token: '', landscape: false, gen: 0, _loadTimer: 0,
             base: 'hp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         };
         return _previewState;
@@ -3984,6 +3999,7 @@ Example structure:
     function loadHtmlPreview(code) {
         const p = _previewState;
         if (!p) return;
+        clearTimeout(p._loadTimer);
         if (code != null) p.code = String(code);
         const gen = ++p.gen;
         const token = p.base + ':p' + gen;
@@ -4518,9 +4534,9 @@ Example structure:
             const addInterim = (txt) => {
                 const t = String(txt == null ? '' : txt).trim();
                 if (!t) return '';
+                if (t === lastInterimTxt) return '';     // 先去重再做下面的清理，避免把气泡清空后又不重绘
                 // 立刻清掉流式气泡（并取消排队旧帧），否则同一个气泡里会同时挂着同一段文字
                 resetStreamBubble(aiContent);
-                if (t === lastInterimTxt) return '';
                 lastInterimTxt = t;
                 curRunEls = null;
                 turnSeq.push({ type: 'text', text: t });
@@ -4802,11 +4818,11 @@ Example structure:
                 think.finish();
                 const _snapLast = (think && think.__closed) ? { text: '', ms: 0 } : thinkSnapshot(think);
                 const _amsg = think.attach({ role: 'assistant', content: final, timestamp: Date.now(), id: uid() });
-                if (turnTools.length) {
+                if (turnTools.length || turnSeq.some(x => x.type === 'text')) {
                     const seq = turnSeq.slice();
                     if (_snapLast.text) seq.push({ type: 'think', text: _snapLast.text, ms: _snapLast.ms });
-                    _amsg.tools = turnTools.slice();
-                    if (seq.some(x => x.type === 'tool')) {
+                    if (turnTools.length) _amsg.tools = turnTools.slice();
+                    if (seq.some(x => x.type === 'tool' || x.type === 'text')) {
                         _amsg.sequence = seq;
                         _amsg.reasoning = seq.filter(x => x.type === 'think').map(x => x.text).join('\n\n');
                         _amsg.reasoningMs = seq.filter(x => x.type === 'think').reduce((a, x) => a + (x.ms || 0), 0);
@@ -5134,10 +5150,15 @@ Example structure:
 
     function splitWaifuMessages(text) {
         const t = String(text || '').replace(/<br\s*\/?>/gi, '\n').trim();
-        // 拆条规则与以前完全一致（|| 或空行分条）；只把 ``` 围栏代码块临时挖出来占位，
-        // 避免代码块里的空行 / 竖线把一条气泡拆碎（多条气泡仍然照常拆）
+        // 拆条规则（与 waifu 提示词一致）：先按 ||| 拆（代码里兼容 2 个及以上竖线），
+        // 没拆出多条再按空行拆（最多 5 段）。
+        // 拆之前先把「不可拆的多行块」用占位符替换掉，避免块里的空行 / 竖线把一条气泡拆碎：
+        //   1) ``` / ~~~ 围栏代码块（含未闭合的）；2) 整段裸 HTML 文档；3) <style>/<script> 块
         const blocks = [];
-        const masked = t.replace(/```[\s\S]*?```/g, (m) => '\u0003B' + (blocks.push(m) - 1) + '\u0003');
+        const mask = (m) => '\u0003B' + (blocks.push(m) - 1) + '\u0003';
+        let masked = t.replace(/(?:```|~~~)[\s\S]*?(?:(?:```|~~~)|$)/g, mask);
+        masked = masked.replace(/<!doctype\s+html[\s\S]*?<\/html\s*>|<html\b[\s\S]*?<\/html\s*>|<body\b[\s\S]*?<\/body\s*>/gi, mask);
+        masked = masked.replace(/<(style|script)\b[\s\S]*?<\/\1\s*>/gi, mask);
         let parts = masked.split(/\s*\|{2,}\s*/).map(x => x.trim()).filter(Boolean);
         if (parts.length <= 1) {
             const seg = masked.split(/\n{2,}/).map(x => x.trim()).filter(Boolean);
@@ -5150,11 +5171,23 @@ Example structure:
 
     async function playWaifuBubbles(fullText, allowImage) {
         const parts = splitWaifuMessages(filterAd(fullText));
+        const playConv = turnConvId || activeConvId;
         waifu.playing = true;
         let emitted = 0;
 
         for (let i = 0; i < parts.length; i++) {
             if (waifu.interrupted) { waifu.remainder = parts.slice(i).join(' '); break; }
+            // 用户切到别的对话了：气泡不能画到另一个对话的界面上，剩下的直接落库（不播放）
+            if (playConv && activeConvId !== playConv) {
+                const tsRest = Date.now();
+                for (let k = i; k < parts.length; k++) {
+                    try {
+                        const g = extractGenimg(parts[k]);
+                        if (g.text && String(g.text).trim()) pushToTurnConv({ role: 'assistant', content: filterAd(g.text), timestamp: tsRest, id: uid() });
+                    } catch (e) { }
+                }
+                break;
+            }
 
             const raw = parts[i];
             const { text, prompt } = extractGenimg(raw);
@@ -5208,8 +5241,8 @@ Example structure:
 
         waifu.playing = false;
         // 被用户新消息打断时保留还没播完的部分（下一轮 prompt 的【刚才被打断】要用）；
-        // 只有正常播完才清空
-        if (!waifu.interrupted && emitted > 0) waifu.remainder = '';
+        // 只要不是被打断（正常播完，哪怕这轮只有图没有文字）就清空
+        if (!waifu.interrupted) waifu.remainder = '';
     }
 
     // ========== 主动消息（仅 Waifu 模式 + 当前有内容的对话） ==========
@@ -6052,6 +6085,7 @@ Example structure:
     function stopGeneration() {
         clearTimeout(waifu.timer);
         waifu.timer = null;
+        if (isWaifuMode()) waifu.interrupted = true;   // 让正在逐条播放的 waifu 气泡立刻停下
         waifu.remainder = '';
         if (abortController) abortController.abort();
     }
@@ -6164,9 +6198,11 @@ Example structure:
         const rows = messagesContainer.querySelectorAll('.msg-row');
 
         rows.forEach(row => {
-            const bubble = row.querySelector('.bubble-content');
-            if (!bubble) return;
-            const text = bubble.textContent.toLowerCase();
+            const bubbles = row.querySelectorAll('.bubble-content');
+            if (!bubbles || !bubbles.length) return;
+            let text = '';
+            bubbles.forEach(b => { text += ' ' + (b.textContent || ''); });
+            text = text.toLowerCase();
             if (text.includes(q)) {
                 msgSearchMatches.push(row);
             }
@@ -6286,31 +6322,46 @@ Example structure:
     }
 
     // ========== 移动端视口适配 ==========
-    // 用 visualViewport 的真实高度驱动 #app 高度：键盘弹起时布局跟着缩，
-    // 输入框不会被键盘或浏览器底部导航栏挡在屏幕外
+    // 用 visualViewport 的真实高度驱动 #app 高度：键盘弹起时布局跟着缩，输入框不会被键盘挡住。
+    // 背景层（#bg-layer 等）的高度锁死在「键盘没弹起时」的最大高度，键盘弹起/收起时背景不再缩放。
     function setupViewportFit() {
         const root = document.documentElement;
+        let lastH = -1, bgH = -1;
         const applyHeight = () => {
-            const vv = window.visualViewport;
-            // 用户手动缩放（pinch zoom）时 vv.height 会变小，此时不要干预布局
-            if (vv && vv.scale > 1.05) return;
-            const h = vv ? vv.height : window.innerHeight;
-            if (h > 0) root.style.setProperty('--app-height', Math.round(h) + 'px');
-            try { updateInputAreaVar(); } catch (e) { }
+            try {
+                const vv = window.visualViewport;
+                // 用户手动缩放（pinch zoom）时不要干预布局，但输入区高度仍要更新
+                if (vv && vv.scale > 1.05) { updateInputAreaVar(); return; }
+                const h = Math.round(vv ? vv.height : window.innerHeight);
+                if (h > 0 && h !== lastH) {
+                    lastH = h;
+                    root.style.setProperty('--app-height', h + 'px');
+                }
+                // 背景高度只增不减：键盘弹起使视口变矮时保持原高度（旋转屏幕时重置）
+                if (h > 0 && h > bgH) {
+                    bgH = h;
+                    root.style.setProperty('--bg-height', h + 'px');
+                }
+                updateInputAreaVar();
+            } catch (e) { }
         };
         applyHeight();
+        window.__aichatApplyHeight = applyHeight;
 
-        if (window.visualViewport) {
-            window.visualViewport.addEventListener('resize', applyHeight);
-            window.visualViewport.addEventListener('scroll', applyHeight);
-        }
+        if (window.visualViewport) window.visualViewport.addEventListener('resize', applyHeight);
         window.addEventListener('resize', applyHeight);
-        window.addEventListener('orientationchange', () => setTimeout(applyHeight, 150));
+        window.addEventListener('orientationchange', () => {
+            bgH = -1; lastH = -1;            // 旋转后按新方向重新确定背景高度
+            setTimeout(applyHeight, 150);
+            setTimeout(applyHeight, 450);
+        });
 
-
-
-        // 键盘收起/弹起后，把视图拉回底部，避免停在半空
-        const relayout = () => setTimeout(() => { applyHeight(); updateInputAreaVar(); if (isNearBottom) scrollToBottom(true); }, 60);
+        // 键盘收起/弹起后，把视图拉回底部，避免停在半空（只滚动，不重复写高度）
+        let relayoutTimer = 0;
+        const relayout = () => {
+            clearTimeout(relayoutTimer);
+            relayoutTimer = setTimeout(() => { try { if (isNearBottom) scrollToBottom(true); } catch (e) { } }, 80);
+        };
         if (window.visualViewport) window.visualViewport.addEventListener('resize', relayout);
         window.addEventListener('resize', relayout);
         try {
@@ -6874,7 +6925,7 @@ ${chunkBlock}
     /** 请求体里的增量标记：'pending' 待落定种子 / '<sid>' 已落定；全量或非本机返回 '' */
     function dsBindFieldForRequest(conv) {
         const c = conv || currentConv();
-        if (!dsBindAvailable() || !c) return '';
+        if (!dsBindAvailableFor(c) || !c) return '';
         if (localModeOf(c) !== DS_INC) return '';
         const b = dsBindOf(c);
         if (!b) return 'pending';
@@ -7127,6 +7178,8 @@ ${chunkBlock}
     }
 
     function switchConversation(id) {
+        // 进入对话页：先撤掉首帧的 boot-list 开关（不要只依赖 hideListPage 顺手清）
+        try { document.documentElement.classList.remove('boot-list'); } catch (e) { }
         // 正在生成时从列表点回「正在生成的那个对话」不能打断：
         // 否则生成被拦腰截断，而且旧代码还会把渲染后的纯文本存进库，markdown 全丢
         if (isGenerating && id === turnConvId && activeConvId === id) {
@@ -7411,6 +7464,18 @@ ${chunkBlock}
     function nativeSetNav(visible) {
         try { if (IS_APP) window.AIChatNative.setNavVisible(!!visible); } catch (e) {}
     }
+    // 「底部导航该不该显示」的唯一答案：只有消息列表页显示；对话页 / HTML 预览 / 设置面板一律隐藏。
+    window.__aichatNavWanted = function () {
+        try {
+            if (document.body.classList.contains('html-preview-open')) return false;
+            const sp = document.getElementById('settings-panel');
+            if (sp && sp.classList.contains('active')) return false;
+            return document.body.classList.contains('list-mode');
+        } catch (e) { return false; }
+    };
+    window.__aichatSyncNav = function () {
+        try { nativeSetNav(!!window.__aichatNavWanted()); } catch (e) { }
+    };
 
     function listTime(ts) {
         if (!ts) return '';
@@ -7499,13 +7564,15 @@ ${chunkBlock}
         _openConvToken++;                     // 用户主动回列表：取消还没跑完的"打开对话"重试
         document.body.classList.add('list-mode');
         renderListPage();
-        nativeSetNav(true);
+        try { window.__aichatSyncNav && window.__aichatSyncNav(); } catch (e) { }
     }
 
     function hideListPage() {
         try { document.documentElement.classList.remove('boot-list'); } catch (e) { }
         document.body.classList.remove('list-mode');
-        nativeSetNav(false);
+        try { window.__aichatSyncNav && window.__aichatSyncNav(); } catch (e) { }
+        // 切进对话页后补量一次视口与输入区高度（display:none → flex 不保证触发 resize）
+        try { requestAnimationFrame(() => { window.__aichatApplyHeight && window.__aichatApplyHeight(); updateInputAreaVar(); }); } catch (e) { }
     }
 
     function updateContextUsage() {
@@ -8926,9 +8993,10 @@ ${chunkBlock}
         const link = $('#hljs-theme');
         if (!link) return;
         const isDark = isDarkNow();
-        link.href = isDark
+        const href = isDark
             ? 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css'
             : 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css';
+        if (link.getAttribute('href') !== href) link.setAttribute('href', href);   // 同值不重设，避免反复重建样式表
     }
 
     function applyBackground() {
@@ -9277,8 +9345,9 @@ ${chunkBlock}
             setTimeout(renderListPage, 80);
         }
         window.__aichatBack = function () {
-            // 返回键依次处理：设置面板 → 编辑面板 → 侧边栏 → 对话页
+            // 返回键依次处理：HTML 预览 → 设置面板 → 编辑面板 → 侧边栏 → 对话页
             try {
+                if (_previewState && _previewState.el.classList.contains('open')) { closeHtmlPreview(); return true; }
                 if (settingsPanel && settingsPanel.classList.contains('active')) { closeSettings(); return true; }
                 const ep = document.getElementById('edit-panel');
                 if (ep && ep.classList.contains('active')) {
@@ -9305,7 +9374,10 @@ ${chunkBlock}
     // 原生注入系统深浅色（WebView 的 prefers-color-scheme 不一定跟随系统）
     window.__aichatTheme = function (dark) {
         try {
-            _sysDark = !!dark;
+            const nd = !!dark;
+            if (window.__aichatTheme.last === nd) return;   // 5 秒守护轮询：值没变就什么都不做
+            window.__aichatTheme.last = nd;
+            _sysDark = nd;
             applyTheme();
             applyHighlightTheme();
         } catch (e) { }
@@ -9851,19 +9923,7 @@ ${chunkBlock}
             try { idleCatchUp(); } catch (e) { }
         });
 
-        // 原生 onResume / 切页 / 切主题后会调：由网页给出「底部导航该不该显示」的唯一答案。
-        // 只有消息列表页显示；对话页 / HTML 预览 / 设置面板一律隐藏。
-        window.__aichatNavWanted = function () {
-            try {
-                if (document.body.classList.contains('html-preview-open')) return false;
-                const sp = document.getElementById('settings-panel');
-                if (sp && sp.classList.contains('active')) return false;
-                return document.body.classList.contains('list-mode');
-            } catch (e) { return false; }
-        };
-        window.__aichatSyncNav = function () {
-            try { nativeSetNav(!!window.__aichatNavWanted()); } catch (e) { }
-        };
+        // __aichatNavWanted / __aichatSyncNav 已在 nativeSetNav 处定义（全局唯一入口）
         window.__aichatResume = function () {
             try { syncMessagesIfStale(); } catch (e) { }
             try { resumePendingGenImages(); } catch (e) { }

@@ -77,12 +77,7 @@ public final class ChatHost {
             r.setResponseHeaders(h);
             return r;
         } catch (Throwable t) {
-            try {
-                java.io.InputStream in = sAppCtx.getAssets().open("web/index.html");
-                return new WebResourceResponse("text/html", "utf-8", in);
-            } catch (Throwable t2) {
-                return null;
-            }
+            return null;      // 找不到资源就交给 WebView 报错/按需回退，别用 index.html 冒充（会掩盖缺失、还会让 iframe 套娃出整个 App）
         }
     }
 
@@ -129,8 +124,12 @@ public final class ChatHost {
                             if (req != null && req.getUrl() != null && APP_HOST.equals(req.getUrl().getHost())) {
                                 String path = req.getUrl().getPath();
                                 // 子框架（HTML 预览 iframe）禁止加载 AIChat 自己的页面：防止预览页跳回宿主地址后「套娃」渲染出整个 App
-                                boolean isDoc = path == null || path.isEmpty() || "/".equals(path) || path.toLowerCase().endsWith(".html");
-                                if (!req.isForMainFrame() && isDoc) {
+                                // 只有静态资源（js/css/vendor/图片字体）放行；页面本身（.html、/、无扩展名路径）一律 403
+                                String lp = path == null ? "" : path.toLowerCase();
+                                boolean staticAsset = lp.startsWith("/js/") || lp.startsWith("/css/") || lp.startsWith("/vendor/")
+                                        || lp.endsWith(".js") || lp.endsWith(".css") || lp.endsWith(".woff2") || lp.endsWith(".woff")
+                                        || lp.endsWith(".png") || lp.endsWith(".jpg") || lp.endsWith(".svg") || lp.endsWith(".ico");
+                                if (!req.isForMainFrame() && !staticAsset) {
                                     return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden",
                                             java.util.Collections.<String, String>emptyMap(),
                                             new java.io.ByteArrayInputStream(new byte[0]));
@@ -413,7 +412,7 @@ public final class ChatHost {
         @android.webkit.JavascriptInterface
         public void setNavVisible(boolean visible) {
             Activity a = sActivity;
-            if (a instanceof ShellActivity) ((ShellActivity) a).setNavHidden(!visible);
+            if (a instanceof ShellActivity) ((ShellActivity) a).setNavFromWeb(visible);
         }
 
         @android.webkit.JavascriptInterface

@@ -3,7 +3,7 @@
 一个 AI 对话应用，分两层，**重心在 Android 版**：
 
 - **网页端**（`index.html` + `css/style.css` + `js/app.js`）：纯前端、零后端，直接部署在 GitHub Pages。它更像是 Android 版的**预览 / 通用版**——没有本机接口相关的全部能力，其它功能（对话、Waifu、生图/识图、Tavily 搜索、技能之外的设置、导入导出等）都能用。
-- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.60`（versionCode 60）。
+- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.61`（versionCode 61）。
 
 ---
 
@@ -157,10 +157,13 @@ Android APK（ShellActivity，底部三页）
   - 与消息流不冲突：流式期间只做代码块折叠装饰、不运行；运行只在点击按钮时发生；折叠只在 `decorateCodeBlocks` 里做幂等增强，不改 markdown 源文本。
   - 「清空缓存」：销毁当前预览 token、重建 iframe 从头加载（预览内容只在内存里、不落盘）；按钮短暂回显「已清空」。runtime 的内存版 `localStorage` 垫片有 3MB 上限，超限写入直接忽略。
   - 预览层级：`#html-preview` z-index 100000（高于 toast 的 99999），应用自己的 toast 不会盖进预览里。
-  - 预览页弹窗与跳转隔离：runtime 覆盖 `window.alert / confirm / prompt`（改为预览页内 toast，`confirm` 自动返回 `true`、`prompt` 返回默认值），覆盖 `window.open`，拦截链接点击与表单提交，并把 `window.AIChatNative` 置为不可用——预览页调不了原生桥，也跳不到宿主地址。`<meta http-equiv="refresh">` 与 `<base>` 在生成预览文档时就被剥掉；APK 的 `shouldInterceptRequest` 还会拒绝子框架加载 `aichat.local` 的 html 页面。万一预览文档还是被脚本导航走了（runtime 的 `ready` 没到），iframe `load` 后会自动还原成预览内容并提示「预览页禁止跳转，已自动还原」。
+  - 预览页弹窗与跳转隔离：runtime 覆盖 `window.alert / confirm / prompt`（改为预览页内 toast，`confirm` 自动返回 `true`、`prompt` 返回默认值），覆盖 `window.open`，拦截链接点击与表单提交，并把 `window.AIChatNative` 置为不可用——预览页调不了原生桥，也跳不到宿主地址。`<meta http-equiv="refresh">` 与 `<base>` 在生成预览文档时就被剥掉；APK 的 `shouldInterceptRequest` 对子框架只放行 js/css/vendor/图片字体等静态资源（页面本身一律 403），缺失资源也不再拿 index.html 顶替。看门狗：iframe 每次 `load` 后宿主都向预览 runtime 发 ping，700ms 内没收到 ready 回执就说明文档被脚本导航走了（网页版和 APK 都适用）→ 自动重新加载预览内容并提示「预览页禁止跳转，已自动还原」。
   - 预览层样式：回到 v1.0.59 的线性布局（`.hp-stage` 里 `.hp-bar` + `.hp-main`，工具栏带底部分隔线，不加圆角外壳）；不调系统全屏、不改系统状态栏/导航栏（APK 打开预览时只兜底 `nativeSetNav(false)` 隐藏原生底部导航，关闭后按当前页面状态同步）。窄屏（≤460px）自动隐藏「HTML 预览」标题，让 4 个按钮一行排下。
-  - 裸 HTML 消息保护：AI 没写代码围栏、直接吐整段 HTML（`<!doctype html` / `<html` / `<body`，或成片的 `<style>` / `<script>`）时自动包成 ```html 代码块；渲染后的消息还会过一遍 `sanitizeRenderedHtml`（去掉 script/style/iframe/form 等、所有 `on*` 属性、`javascript:` 链接、`position:fixed` 之类内联样式），不会污染宿主页面。waifu 模式的拆条规则保持原样（`||` 或空行分条；拆条时先把 ``` 围栏代码块整体占位，代码块里的空行不会把一条气泡拆碎）。
-  - 底部导航可见性：原生 `onResume / 切页 / 切主题重建 UI` 之后统一由网页的 `__aichatNavWanted()` 决定（只有消息列表页显示；对话页 / HTML 预览 / 设置面板一律隐藏），状态一致时不做动画也不重复推送 metrics（修复列表页导航消失、对话页导航漏出和动画卡顿）。
+  - 裸 HTML 消息保护：AI 没写代码围栏、直接吐整段 HTML（`<!doctype html` / `<html` / `<body`，或成片的 `<style>` / `<script>`）时自动包成 ```html 代码块；渲染后的消息还会过一遍 `sanitizeRenderedHtml`（去掉 script/style/iframe/form 等、所有 `on*` 属性、`javascript:` 链接、`position:fixed` 之类内联样式），不会污染宿主页面。waifu 模式拆条规则：按提示词约定用 `|||` 分隔（代码兼容 2 个及以上竖线），没拆出多条再按空行拆（≤5 段）。拆条前先把 ``` / ~~~ 围栏代码块（含未闭合的）、整段裸 HTML 文档、`<style>`/`<script>` 块整体占位——块里的空行和 `||` 不会把 HTML/代码拆碎，块外的前后文和 `|||` 仍照常分成多条气泡。
+  - 底部导航可见性：原生 `onResume / 切页 / 切主题重建 UI` 之后统一由网页的 `__aichatNavWanted()` 决定（只有消息列表页显示；对话页 / HTML 预览 / 设置面板一律隐藏），状态一致时不做动画也不重复推送 metrics（修复列表页导航消失、对话页导航漏出和动画卡顿）。网页最后一次的意图会缓存在原生侧（`webWantsNav`），切页/回前台先用缓存对齐再向网页确认，避免先闪一下再收回。
+  - APK 底部导航改为浮层：根布局改成 `FrameLayout`，底部导航叠在页面之上（不再占 WebView 的布局高度）——进入/退出对话页时 WebView 尺寸和页面大小完全不变（不再出现「进对话页整页/背景被撑大、回列表又缩回」）；`webMetrics()` 的第三项回传导航真实高度（`--app-nav-h`）给列表页留底部空白，控制面板与 DeepSeek 网页页各自补上底部内边距。
+  - 背景高度锁定：`#bg-layer` / `#bg-mask` / `#grain-overlay` 的高度用 `--bg-height` 锁在「键盘没弹起时」的最大视口高度（只增不减，旋转屏幕时重置）——弹起/收起键盘背景不再跟着缩放；`#app` 的子元素 `#chat-main` / `#sidebar` 改为 `height: 100%`（不再各自用 100dvh）；视口监听合并为一个处理函数并去重（值没变不写 CSS 变量、去掉 visualViewport scroll 监听），列表/对话切换后补量一次高度。
+  - 其它稳健性修补：读 IndexedDB 失败时禁止整表回写（不再可能用空表把全部对话清空）；localStorage 写满兜底只清理本应用键（`aichat*`）；mermaid 用 `securityLevel: 'strict'`；waifu 停止按钮能打断逐条播放；切到别的对话后剩余气泡直接落库、不再画到当前对话界面；消息搜索扫描整行所有气泡；忘写 `@@end@@` 的 `@@search@@` 半截标记也能识别/剥离。
   - 保存失败提示节流：页面在后台（`visibilitychange` → hidden）时保存失败不弹 toast，前台 10 秒内最多提示一次；失败时先清理 localStorage 里非本应用的键再重试一次。
 - 消息导航修复：普通模式「上一个 / 下一个」以用户消息为锚点——从页面底部点「上一个」现在先跳回**本轮我发出的那条**用户消息（以前会多跳一轮），已在它附近再点才继续往上；「下一个」对称。
 

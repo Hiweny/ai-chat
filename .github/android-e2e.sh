@@ -73,6 +73,11 @@ runjs() {
   adb shell am start -n com.hiweny.aichat/com.hiweny.dswebapi.ShellActivity --es jsb64 "$b64" >/dev/null
   sleep 3
 }
+# —— 尺寸探测：列表页 ↔ 对话页切换时视口/页面尺寸/导航高度（应保持不变；--app-nav-h 在列表页 > 0）——
+runjs 'var d=window.__AICHAT_DEBUG__;d.home();setTimeout(function(){var r=getComputedStyle(document.documentElement);d.log("size-list",{iw:innerWidth,ih:innerHeight,vvh:Math.round(visualViewport.height),sw:document.documentElement.scrollWidth,scale:visualViewport.scale,ah:r.getPropertyValue("--app-height").trim(),bgh:r.getPropertyValue("--bg-height").trim(),navh:r.getPropertyValue("--app-nav-h").trim()})},600)'
+sleep 1
+runjs 'var d=window.__AICHAT_DEBUG__;d.open(d.getActive());setTimeout(function(){var r=getComputedStyle(document.documentElement);d.log("size-chat",{iw:innerWidth,ih:innerHeight,vvh:Math.round(visualViewport.height),sw:document.documentElement.scrollWidth,scale:visualViewport.scale,ah:r.getPropertyValue("--app-height").trim(),bgh:r.getPropertyValue("--bg-height").trim(),navh:r.getPropertyValue("--app-nav-h").trim()})},900)'
+sleep 1
 adb shell cmd uimode night no || true
 sleep 2
 runjs 'window.__AICHAT_DEBUG__.setTheme("light");window.__AICHAT_DEBUG__.log("theme-light",window.__AICHAT_DEBUG__.themeInfo())'

@@ -104,8 +104,8 @@ public class HttpBridgeServer {
                 return;
             }
             router.handle(req, res);
-        } catch (Exception e) {
-            try { if (res != null) res.close(); } catch (Exception ignored) {}
+        } catch (Throwable e) {
+            try { if (res != null) res.close(); } catch (Throwable ignored) {}
         }
     }
 
@@ -136,6 +136,7 @@ public class HttpBridgeServer {
                 int size;
                 try { size = Integer.parseInt(sizeLine, 16); } catch (Exception e) { break; }
                 if (size == 0) { readLine(in); break; }
+                if (size < 0 || size > 8 * 1024 * 1024) break;   // 分块长度设上限，防畸形请求直接 new 出超大数组
                 byte[] buf = new byte[size];
                 int read = 0;
                 while (read < size) {
@@ -288,9 +289,10 @@ public class HttpBridgeServer {
 
         public void close() {
             if (closed) return;
+            // 必须先把 chunked 的终止块写出去（endChunked 会检查 closed，所以要在置 closed 之前调）
+            try { if (chunked && started) endChunked(); } catch (Throwable ignored) {}
             closed = true;
-            try { if (chunked && started) endChunked(); } catch (Exception ignored) {}
-            try { socket.close(); } catch (Exception ignored) {}
+            try { socket.close(); } catch (Throwable ignored) {}
         }
     }
 }

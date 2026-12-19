@@ -56,7 +56,7 @@ public class ShellActivity extends Activity {
     private static final int REQ_NOTIF = 1002;
 
     private Theme theme;
-    private LinearLayout rootView;
+    private FrameLayout rootView;
     private FrameLayout pageHost, msgPanel;
     private View bottomNav;
     private WebView msgWeb;
@@ -77,10 +77,12 @@ public class ShellActivity extends Activity {
     public static boolean isWebVisible() { return sWebVisible; }
     private final NavItem[] navs = new NavItem[3];
 
-    private int safeTop = 0, safeBottom = 0, navBarH = 0;
+    private int safeTop = 0, safeBottom = 0, navBarH = 0, navHStable = 0;
     private boolean assetsFallback = false;
     public static volatile boolean sForeground = false;
-    private boolean navHidden = false;
+    private volatile boolean navHidden = false;
+    /** 网页最后一次表达的「底部导航该不该显示」意图（切页/回前台先用它对齐，避免先闪一下再收回）。 */
+    private volatile boolean webWantsNav = true;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private long lastBack = 0;
@@ -89,7 +91,7 @@ public class ShellActivity extends Activity {
 
     private final Runnable statsTask = new Runnable() {
         @Override public void run() {
-            refreshStats();
+            if (currentTab == TAB_CTRL) refreshStats();
             handler.postDelayed(this, 2000L);
         }
     };
@@ -125,7 +127,7 @@ public class ShellActivity extends Activity {
     private final Runnable attachWebRunnable = new Runnable() {
         int tries = 0;
         @Override public void run() {
-            if (ChatHost.get() != null && msgPanel != null && ChatHost.get().getParent() == null) {
+            if (ChatHost.get() != null && msgPanel != null && ChatHost.get().getParent() != msgPanel) {
                 ChatHost.attachTo(msgPanel);
             }
             if (WebHost.get() != null) {
@@ -161,10 +163,9 @@ public class ShellActivity extends Activity {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        boolean nowDark = (newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        if (nowDark != theme.dark) {
-            theme = Theme.of(this);
+        Theme t2 = Theme.of(this);
+        if (t2.dark != theme.dark) {
+            theme = t2;
             WebHost.setDark(theme.dark);
             ChatHost.setDark(Theme.systemDark(this));
             applyBarIcons();
@@ -182,6 +183,12 @@ public class ShellActivity extends Activity {
         handleIntentExtras();
     }
 
+    /** 调试/自动化 extra（jsb64 / js / conv_id / send_text）只接受 adb shell 发起的调用，第三方 App 调不了。 */
+    private boolean fromShell() {
+        try { if (getLaunchedFromUid() == 2000) return true; } catch (Throwable ignored) { }
+        try { return "com.android.shell".equals(getLaunchedFromPackage()); } catch (Throwable ignored) { return false; }
+    }
+
     /** 支持从桌面快捷方式/intent 直接新建对话。 */
     private void handleIntentExtras() {
         Intent i = getIntent();
@@ -194,32 +201,40 @@ public class ShellActivity extends Activity {
             i.removeExtra("open_settings");
             ChatHost.runJsWhenReady("(function(){try{window.__aichatOpenSettings&&window.__aichatOpenSettings()}catch(e){}})()");
         }
+        final boolean dbg = fromShell();
         final String jsB64 = i.getStringExtra("jsb64");
-        if (jsB64 != null && !jsB64.isEmpty()) {
+        if (jsB64 != null) {
             i.removeExtra("jsb64");
-            try {
-                byte[] raw = android.util.Base64.decode(jsB64, android.util.Base64.NO_WRAP);
-                ChatHost.runJsWhenReady(new String(raw, "UTF-8"));
-            } catch (Throwable t) { Util.log("e2e js 解码失败: " + t.getMessage()); }
+            if (dbg && !jsB64.isEmpty()) {
+                try {
+                    byte[] raw = android.util.Base64.decode(jsB64, android.util.Base64.NO_WRAP);
+                    ChatHost.runJsWhenReady(new String(raw, "UTF-8"));
+                } catch (Throwable t) { Util.log("e2e js 解码失败: " + t.getMessage()); }
+            } else if (!dbg) { Util.log("忽略非 shell 来源的 jsb64"); }
         }
         final String e2eJs = i.getStringExtra("js");
-        if (e2eJs != null && !e2eJs.isEmpty()) {
+        if (e2eJs != null) {
             i.removeExtra("js");
-            ChatHost.runJsWhenReady(e2eJs);
+            if (dbg && !e2eJs.isEmpty()) ChatHost.runJsWhenReady(e2eJs);
+            else if (!dbg) Util.log("忽略非 shell 来源的 js");
         }
         final String convId = i.getStringExtra("conv_id");
-        if (convId != null && !convId.isEmpty()) {
+        if (convId != null) {
             i.removeExtra("conv_id");
-            switchTab(TAB_MSG);
-            ChatHost.runJsWhenReady("(function(){try{window.__aichatOpenConv&&window.__aichatOpenConv('" + convId.replace("'", "") + "')}catch(e){}})()");
+            if (dbg && !convId.isEmpty()) {
+                switchTab(TAB_MSG);
+                ChatHost.runJsWhenReady("(function(){try{window.__aichatOpenConv&&window.__aichatOpenConv(" + org.json.JSONObject.quote(convId) + ")}catch(e){}})()");
+            }
         }
         final String sendText = i.getStringExtra("send_text");
-        if (sendText != null && !sendText.isEmpty()) {
+        if (sendText != null) {
             i.removeExtra("send_text");
-            handler.postDelayed(() -> {
-                WebView w = ChatHost.get();
-                if (w != null) w.evaluateJavascript("(function(){try{window.__aichatSend&&window.__aichatSend(" + org.json.JSONObject.quote(sendText) + ")}catch(e){}})()", null);
-            }, 1800);
+            if (dbg && !sendText.isEmpty()) {
+                handler.postDelayed(() -> {
+                    WebView w = ChatHost.get();
+                    if (w != null) w.evaluateJavascript("(function(){try{window.__aichatSend&&window.__aichatSend(" + org.json.JSONObject.quote(sendText) + ")}catch(e){}})()", null);
+                }, 1800);
+            }
         }
         if (i.getBooleanExtra("focus_input", false)) {
             i.removeExtra("focus_input");
@@ -245,7 +260,7 @@ public class ShellActivity extends Activity {
         ChatHost.evalJs("(function(){try{window.__aichatResume&&window.__aichatResume()}catch(e){}})()");
         // 从网页/面板回来时导航可能被残留的隐藏状态盖住，这里兜底恢复
         if (currentTab != TAB_MSG) setNavHidden(false);
-        else syncNavFromWeb();
+        else { setNavHidden(!webWantsNav); syncNavFromWeb(); }
     }
 
     @Override
@@ -261,6 +276,7 @@ public class ShellActivity extends Activity {
         super.onDestroy();
         handler.removeCallbacksAndMessages(null);
         WebHost.setActivity(null);
+        WebHost.setFileChooser(null);
         WebHost.detachFromParent();
         ChatHost.setActivity(null);
         ChatHost.detachFromParent();
@@ -307,8 +323,9 @@ public class ShellActivity extends Activity {
     }
 
     private void buildUi() {
-        rootView = new LinearLayout(this);
-        rootView.setOrientation(LinearLayout.VERTICAL);
+        // 根布局改成 FrameLayout：底部导航做成「浮层」叠在页面之上，
+        // 显隐时不再改变 WebView 的宽高（以前是 LinearLayout 里的兄弟，导航隐藏会让 WebView 变高 → 整页/背景被缩放）
+        rootView = new FrameLayout(this);
         rootView.setBackgroundColor(theme.bg());
 
         pageHost = new FrameLayout(this);
@@ -357,10 +374,12 @@ public class ShellActivity extends Activity {
         webPanel.addView(webContainer, new LinearLayout.LayoutParams(-1, -1));
         pageHost.addView(webPanel, new FrameLayout.LayoutParams(-1, -1));
 
-        rootView.addView(pageHost, new LinearLayout.LayoutParams(-1, 0, 1f));
+        rootView.addView(pageHost, new FrameLayout.LayoutParams(-1, -1));
 
         bottomNav = buildBottomNav();
-        rootView.addView(bottomNav, new LinearLayout.LayoutParams(-1, -2));
+        FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(-1, -2);
+        navLp.gravity = Gravity.BOTTOM;
+        rootView.addView(bottomNav, navLp);
         // 重建 UI（主题切换等）时保持原来的隐藏状态，否则对话页里底部导航会「漏」出来
         if (navHidden) bottomNav.setVisibility(View.GONE);
 
@@ -368,7 +387,42 @@ public class ShellActivity extends Activity {
         applyWindowInsets();
         updateNavStyle();
         applyTabVisibility();
-        handler.post(() -> { navBarH = bottomNav.getHeight(); pushMetricsToWeb(); });
+        applyPanelInsets();
+        handler.post(() -> { measureNav(); applyPanelInsets(); pushMetricsToWeb(); });
+    }
+
+    /** 量一下底部导航的稳定高度（GONE 时量不到，保留上次量到的值）。 */
+    private void measureNav() {
+        if (bottomNav == null) return;
+        int h = bottomNav.getHeight();
+        if (h > 0) { navBarH = h; navHStable = h; }
+    }
+
+    /** 浮层导航当前占掉的底部高度（px）：隐藏或不可见时为 0。 */
+    private int navOverlayPx() {
+        if (navHidden || bottomNav == null || bottomNav.getVisibility() != View.VISIBLE) return 0;
+        int h = bottomNav.getHeight();
+        if (h <= 0) h = navHStable;
+        return h;
+    }
+
+    /** 浮层导航会盖住页面底部：控制面板 / DeepSeek 网页页在这里补上底部内边距（消息页由网页的 --app-nav-h 处理）。 */
+    private void applyPanelInsets() {
+        int nb = navOverlayPx();
+        if (webPanel != null && (webPanel.getPaddingTop() != safeTop || webPanel.getPaddingBottom() != nb)) {
+            webPanel.setPadding(0, safeTop, 0, nb);
+        }
+        if (controlScroll != null) {
+            controlScroll.setPadding(dp(14), safeTop + dp(12), dp(14), dp(16) + nb);
+            controlScroll.setClipToPadding(false);
+        }
+    }
+
+    /** 键盘抬升：只在消息页把根布局底边垫起来。切页时也要重算（insets 回调不会因为切页再触发）。 */
+    private void applyImePadding() {
+        if (rootView == null) return;
+        int imePad = (currentTab == TAB_MSG) ? Math.max(0, lastIme) : 0;
+        if (rootView.getPaddingBottom() != imePad) rootView.setPadding(0, 0, 0, imePad);
     }
 
     private void applyWindowInsets() {
@@ -390,20 +444,17 @@ public class ShellActivity extends Activity {
             lastTop = top; lastBottom = bottom; lastIme = ime;
             safeTop = top; safeBottom = bottom;
             // 键盘：只在消息页让窗口上抬（DeepSeek 页 resize 会闪，交给页面自己滚）
-            int imePad = (currentTab == TAB_MSG) ? Math.max(0, ime) : 0;
-            if (rootView != null && rootView.getPaddingBottom() != imePad) rootView.setPadding(0, 0, 0, imePad);
-            if (controlScroll != null) {
-                controlScroll.setPadding(dp(14), top + dp(12), dp(14), dp(16));
-                controlScroll.setClipToPadding(false);
-            }
-            if (bottomNav != null) bottomNav.setPadding(dp(8), 0, dp(8), bottom);
-            // 只设一次最终值：先带 bottom 再归零会让 WebView 尺寸在一次分发里变两回（缩放视口下页面会上下跳）
-            if (webPanel != null && (webPanel.getPaddingTop() != top || webPanel.getPaddingBottom() != 0)) {
-                webPanel.setPadding(0, top, 0, 0);
+            applyImePadding();
+            applyPanelInsets();
+            // 底部导航是浮层：它自己承担系统栏安全区；键盘弹起时不要再叠加（ime 已经含了系统栏）
+            if (bottomNav != null) {
+                int navBottom = ((currentTab == TAB_MSG) && ime > 0) ? 0 : bottom;
+                bottomNav.setPadding(dp(8), 0, dp(8), navBottom);
             }
             if (msgPanel != null) msgPanel.setPadding(0, 0, 0, 0);
             handler.post(() -> {
-                if (bottomNav != null) navBarH = bottomNav.getHeight();
+                measureNav();
+                applyPanelInsets();
                 pushMetricsToWeb();
             });
             return insets;
@@ -499,11 +550,13 @@ public class ShellActivity extends Activity {
             pollWebReady();
         }
         if (tab == TAB_CTRL) refreshStats();
+        applyImePadding();
         applyDeepSeekInsets();
         updateNavStyle();
-        // 离开消息页时把导航恢复显示，避免回来看到"没有导航"；回到消息页按网页当前状态同步
+        // 离开消息页时把导航恢复显示，避免回来看到"没有导航"；回到消息页先用网页上次的意图对齐，再向网页确认
         if (tab != TAB_MSG) setNavHidden(false);
-        else syncNavFromWeb();
+        else { setNavHidden(!webWantsNav); syncNavFromWeb(); }
+        applyPanelInsets();
         pushMetricsToWeb();
     }
 
@@ -533,16 +586,27 @@ public class ShellActivity extends Activity {
         });
     }
 
+    private int pollReadyTries = 0;
+    private final Runnable pollWebReadyTask = new Runnable() {
+        @Override public void run() {
+            if (webTip == null) return;
+            if (WebHost.isReady()) { webTip.setVisibility(View.GONE); return; }
+            if (pollReadyTries++ >= 20) return;      // 最多轮询 20 次（12 秒），不要留永不停止的链
+            handler.postDelayed(this, 600L);
+        }
+    };
+
     private void pollWebReady() {
-        if (webTip == null) return;
-        if (WebHost.isReady()) { webTip.setVisibility(View.GONE); return; }
-        handler.postDelayed(this::pollWebReady, 600L);
+        handler.removeCallbacks(pollWebReadyTask);
+        pollReadyTries = 0;
+        handler.post(pollWebReadyTask);
     }
 
     private void applyDeepSeekInsets() {
         if (webPanel == null) return;
-        if (webPanel.getPaddingTop() != safeTop || webPanel.getPaddingBottom() != 0) {
-            webPanel.setPadding(0, safeTop, 0, 0);
+        int nb = navOverlayPx();
+        if (webPanel.getPaddingTop() != safeTop || webPanel.getPaddingBottom() != nb) {
+            webPanel.setPadding(0, safeTop, 0, nb);
         }
     }
 
@@ -655,9 +719,14 @@ public class ShellActivity extends Activity {
 
     private void applyThemeToUi() {
         runOnUiThread(() -> {
+            final int scrollY = controlScroll != null ? controlScroll.getScrollY() : 0;
             theme = Theme.of(this);
             applyBarIcons();
             buildUi();
+            if (controlScroll != null && scrollY > 0) {
+                final ScrollView cs = controlScroll;
+                cs.post(() -> { try { cs.scrollTo(0, scrollY); } catch (Throwable ignored) {} });
+            }
             handler.post(attachWebRunnable);
             if (currentTab == TAB_WEB) WebHost.setDark(theme.dark);
             ChatHost.setDark(Theme.systemDark(this));   // 网页只吃「系统深浅」，自己再按 跟随系统/浅/深 解析
@@ -676,18 +745,25 @@ public class ShellActivity extends Activity {
         runOnUiThread(() -> {
             final View nav = bottomNav;
             if (navHidden == hide) {
-                // 状态一致但视图可能因为重建/动画被打断而残留，这里做一次自愈（不播放动画）
+                // 状态一致：把可能被动画打断/重建残留的视图状态修正回来（不播动画）
                 if (!hide && nav != null && nav.getVisibility() != View.VISIBLE) {
                     nav.setVisibility(View.VISIBLE);
                     nav.setAlpha(1f);
                     nav.setTranslationY(0f);
+                    applyPanelInsets();
+                    handler.post(() -> { measureNav(); applyPanelInsets(); ChatHost.pushMetrics(); });
+                } else if (hide && nav != null && nav.getVisibility() == View.VISIBLE) {
+                    nav.animate().cancel();
+                    nav.setTranslationY(0f);
+                    nav.setVisibility(View.GONE);
+                    applyPanelInsets();
                 }
                 return;
             }
             navHidden = hide;
             if (nav != null) {
                 nav.animate().cancel();
-                final int hgt = Math.max(nav.getHeight(), dp(56));
+                final int hgt = Math.max(nav.getHeight(), navHStable > 0 ? navHStable : dp(56));
                 if (hide) {
                     if (nav.getVisibility() != View.VISIBLE) {
                         nav.setTranslationY(0f);
@@ -719,9 +795,16 @@ public class ShellActivity extends Activity {
                     }
                 }
             }
-            if (webPanel != null) webPanel.setPadding(0, safeTop, 0, 0);
+            applyPanelInsets();
+            handler.post(() -> { measureNav(); applyPanelInsets(); ChatHost.pushMetrics(); });
             ChatHost.pushMetrics();
         });
+    }
+
+    /** 网页通过 AIChatNative.setNavVisible 请求显隐：同时记下网页意图，切页/回前台时先用它对齐。 */
+    public void setNavFromWeb(final boolean visible) {
+        webWantsNav = visible;
+        setNavHidden(!visible);
     }
 
     /** 让网页按当前页面状态（列表页/对话页/预览/设置面板）同步一次底部导航可见性。 */
@@ -733,9 +816,16 @@ public class ShellActivity extends Activity {
     public int[] webMetrics() {
         float dens = getResources().getDisplayMetrics().density;
         if (dens <= 0) dens = 1f;
-        // 底部导航现在占真实布局空间：列表页不用再留白；对话页（导航隐藏）才需要避开系统栏
+        // 底部导航是浮层（不再占 WebView 的布局高度）：
+        //   导航可见（列表页）→ --app-nav-h 给导航高度、--app-safe-bottom=0（#list-page 的 padding-bottom = nav-h）
+        //   导航隐藏（对话页）→ --app-nav-h=0、--app-safe-bottom = 系统手势条高度（输入区下内边距）
         int sbDp = navHidden ? Math.round(safeBottom / dens) : 0;
-        return new int[]{Math.round(safeTop / dens), sbDp, 0};
+        int navHdp = 0;
+        if (!navHidden) {
+            int h = Math.max(navBarH, navHStable);
+            navHdp = Math.round(h / dens);
+        }
+        return new int[]{Math.round(safeTop / dens), sbDp, navHdp};
     }
 
     public void toastPublic(String s) { toast(s); }
