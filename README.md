@@ -3,7 +3,7 @@
 一个 AI 对话应用，分两层，**重心在 Android 版**：
 
 - **网页端**（`index.html` + `css/style.css` + `js/app.js`）：纯前端、零后端，直接部署在 GitHub Pages。它更像是 Android 版的**预览 / 通用版**——没有本机接口相关的全部能力，其它功能（对话、Waifu、生图/识图、Tavily 搜索、技能之外的设置、导入导出等）都能用。
-- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.64`（versionCode 64）。
+- **Android APK**（`android/`，包名 `com.hiweny.aichat`）：壳里内置同一份网页前端，再加一个「本机网页 API」——把 DeepSeek 官网网页版包装成本地 OpenAI 兼容接口（`http://127.0.0.1:8787/v1`），让 AI Chat 用上 DeepSeek 官方网页模型、网页自带联网与深度思考、防撤回拦截等能力。当前版本 `1.0.65`（versionCode 65）。
 
 ---
 
