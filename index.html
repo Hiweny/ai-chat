@@ -9,7 +9,8 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <!-- 字体异步加载：不阻塞首屏（网络访问不了 googleapis 时页面也照常立刻出来，只是用系统字体） -->
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <script>
     // 首帧就定好深浅色，避免深色模式下先闪一下白屏
     (function () {
@@ -38,8 +39,65 @@
         } catch (e) { }
     })();
     </script>
-    <link rel="stylesheet" href="css/style.css?v=20261223a">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css" id="hljs-theme">
+    <script>
+    // 启动守护（ES5，不依赖任何外部资源）：
+    // 如果 8 秒后 app.js 还没完成初始化，就在屏幕上显示提示和错误信息，而不是一直白屏；
+    // 初始化成功后 app.js 会设置 window.__aichatBooted 并把这块提示移除。
+    (function () {
+        var errs = window.__aichatBootErrors = window.__aichatBootErrors || [];
+        function rec(m) {
+            try { m = String(m || '').slice(0, 300); if (m && errs.length < 6 && errs.indexOf(m) < 0) errs.push(m); } catch (e) { }
+        }
+        try {
+            window.addEventListener('error', function (e) {
+                try {
+                    if (e && e.message) rec(e.message + (e.filename ? ' @' + String(e.filename).split('/').pop() + ':' + (e.lineno || 0) : ''));
+                    else if (e && e.target && (e.target.src || e.target.href)) rec('资源加载失败：' + (e.target.src || e.target.href));
+                } catch (x) { }
+            }, true);
+            window.addEventListener('unhandledrejection', function (e) {
+                try { var r = e && e.reason; rec('Promise 异常：' + ((r && (r.message || r)) || 'unknown')); } catch (x) { }
+            });
+        } catch (e) { }
+        window.__aichatShowBootGuard = function () {
+            try {
+                if (window.__aichatBooted) return;
+                if (document.getElementById('boot-guard')) return;
+                var root = document.body || document.documentElement;
+                if (!root) return;
+                var box = document.createElement('div');
+                box.id = 'boot-guard';
+                box.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;background:#f4f6fb;display:flex;align-items:center;justify-content:center;padding:24px;font:14px/1.7 sans-serif;color:#1c2230;';
+                var d = document.createElement('div');
+                d.style.cssText = 'max-width:420px;width:100%;background:#fff;border:1px solid #dde3ee;border-radius:14px;padding:18px 16px;box-shadow:0 8px 30px rgba(30,50,90,.12);word-break:break-word;';
+                var h = document.createElement('div');
+                h.textContent = '页面没有正常启动';
+                h.style.cssText = 'font-size:16px;font-weight:700;margin-bottom:8px;';
+                var p = document.createElement('div');
+                p.textContent = '界面资源没有加载完成。常见原因：网络拦截了外部资源、WebView 内核过旧，或本地数据异常。请点下面的按钮重试；如果一直不行，把这段错误信息截图发给开发者。';
+                d.appendChild(h); d.appendChild(p);
+                if (errs.length) {
+                    var e2 = document.createElement('div');
+                    e2.style.cssText = 'margin-top:8px;padding:8px 10px;background:#f4f6fb;border-radius:8px;font-size:12px;color:#5a6478;white-space:pre-wrap;';
+                    e2.textContent = '错误信息：\n' + errs.join('\n');
+                    d.appendChild(e2);
+                }
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = '重新加载';
+                b.style.cssText = 'margin-top:12px;width:100%;padding:10px 12px;border:0;border-radius:10px;background:#3b6df0;color:#fff;font-size:14px;font-weight:600;';
+                b.onclick = function () { try { location.reload(); } catch (e) { } };
+                d.appendChild(b);
+                box.appendChild(d);
+                root.appendChild(box);
+            } catch (e) { }
+        };
+        setTimeout(function () { try { window.__aichatShowBootGuard(); } catch (e) { } }, 8000);
+    })();
+    </script>
+    <link rel="stylesheet" href="css/style.css?v=20261226a">
+    <!-- highlight.js 样式本地自带：原来从 cdnjs 加载，网络访问不了 CDN 时会阻塞首屏渲染（白屏） -->
+    <link rel="stylesheet" href="vendor/hljs/github.min.css" id="hljs-theme">
 </head>
 <body>
     <div id="bg-layer"></div>
@@ -692,8 +750,9 @@
 
     <div id="toast-container" class="toast-container"></div>
 
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
-    <script src="js/app.js?v=20261223a"></script>
+    <!-- 本地自带依赖：不再从 CDN 加载（CDN 被拦截时 init 会永远等不到 showdown → 页面按钮全部无响应） -->
+    <script src="vendor/hljs/highlight.min.js"></script>
+    <script src="vendor/showdown/showdown.min.js"></script>
+    <script src="js/app.js?v=20261226a"></script>
 </body>
 </html>

@@ -3286,10 +3286,12 @@ Example structure:
 
     /* ---------- 富文本增强：代码块头部 / 图片 / 数学公式 / mermaid ---------- */
     const CDN = 'https://cdn.jsdelivr.net/npm';
-    // APK 里用打包好的本地副本（离线可用、加载快），网页版走 CDN
+    // 统一用仓库里打包好的本地副本（APK 离线可用、加载快；网页版用相对路径，CDN 被拦时也能渲染公式/图表）
     const VENDOR_BASE = (function () {
-        try { if (location.hostname === 'aichat.local') return '/vendor'; } catch (e) { }
-        return null;
+        try {
+            if (location.hostname === 'aichat.local') return '/vendor';
+            return 'vendor';
+        } catch (e) { return null; }
     })();
     const V = {
         katexJs: VENDOR_BASE ? VENDOR_BASE + '/katex/katex.min.js' : CDN + '/katex@0.16.9/dist/katex.min.js',
@@ -9054,9 +9056,8 @@ ${chunkBlock}
         const link = $('#hljs-theme');
         if (!link) return;
         const isDark = isDarkNow();
-        const href = isDark
-            ? 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css'
-            : 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css';
+        // 本地 vendor 自带的主题（原来从 cdnjs 拉：被拦时深色代码块配色会丢）
+        const href = isDark ? 'vendor/hljs/github-dark.min.css' : 'vendor/hljs/github.min.css';
         if (link.getAttribute('href') !== href) link.setAttribute('href', href);   // 同值不重设，避免反复重建样式表
     }
 
@@ -9227,7 +9228,7 @@ ${chunkBlock}
 
         // 粘贴图片提示
         chatInput.addEventListener('paste', (e) => {
-            const items = e.clipboardData?.items;
+            const items = e.clipboardData && e.clipboardData.items;
             if (items) {
                 for (const item of items) {
                     if (item.type.startsWith('image/')) {
@@ -10016,17 +10017,24 @@ ${chunkBlock}
 
     // ========== 初始化 ==========
     async function init() {
-        if (typeof showdown === 'undefined') { setTimeout(init, 200); return; }
-
-        converter = new showdown.Converter({
-            tables: true,
-            simplifiedAutoLink: true,
-            strikethrough: true,
-            tasklists: true,
-            footnotes: true,
-            literalMidWordUnderscores: true,
-            openLinksInNewWindow: true,
-        });
+        // showdown 缺失时不要无限等待（旧版从 CDN 加载，网络被拦会永远卡住、整个页面不初始化）
+        if (typeof showdown === 'undefined') {
+            window.__aichatSdTries = (window.__aichatSdTries || 0) + 1;
+            if (window.__aichatSdTries < 25) { setTimeout(init, 200); return; }
+        }
+        if (typeof showdown !== 'undefined') {
+            try {
+                converter = new showdown.Converter({
+                    tables: true,
+                    simplifiedAutoLink: true,
+                    strikethrough: true,
+                    tasklists: true,
+                    footnotes: true,
+                    literalMidWordUnderscores: true,
+                    openLinksInNewWindow: true,
+                });
+            } catch (e) { console.warn('showdown 初始化失败，降级为纯文本渲染', e); }
+        }
 
         await loadAll();
         await initBackgroundFromPrefs();
@@ -10148,6 +10156,12 @@ ${chunkBlock}
         try { if (IS_APP && window.AIChatNative && window.AIChatNative.jsReady) window.AIChatNative.jsReady(); } catch (e) { }
         // 首次启动主动申请一次通知权限（已授权时系统不会重复打扰）
         try { if (IS_APP && window.AIChatNative && window.AIChatNative.requestNotifyPermission) window.AIChatNative.requestNotifyPermission(); } catch (e) { }
+        // 启动完成：告诉页面 head 里的启动守护（8 秒兜底提示）可以撤掉了
+        try {
+            window.__aichatBooted = true;
+            var _bg = document.getElementById('boot-guard');
+            if (_bg && _bg.parentNode) _bg.parentNode.removeChild(_bg);
+        } catch (e) { }
     }
 
     if (document.readyState === 'loading') {
