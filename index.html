@@ -7,10 +7,20 @@
     <meta name="description" content="优雅的AI智能对话体验">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#10022;</text></svg>">
 
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <!-- 字体异步加载：不阻塞首屏（网络访问不了 googleapis 时页面也照常立刻出来，只是用系统字体） -->
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <!-- 网页字体：只在网页版按需异步加载（不阻塞首屏，网络不通就用系统字体）；APK 内页面走 aichat.local，全部用系统字体、零外部请求 -->
+    <script>
+    (function () {
+        try {
+            if (location.hostname === 'aichat.local') return;
+            var l = document.createElement('link');
+            l.rel = 'stylesheet';
+            l.media = 'print';
+            l.href = 'https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap';
+            l.onload = function () { try { l.media = 'all'; } catch (e) { } };
+            document.head.appendChild(l);
+        } catch (e) { }
+    })();
+    </script>
     <script>
     // 首帧就定好深浅色，避免深色模式下先闪一下白屏
     (function () {
@@ -95,7 +105,7 @@
         setTimeout(function () { try { window.__aichatShowBootGuard(); } catch (e) { } }, 8000);
     })();
     </script>
-    <link rel="stylesheet" href="css/style.css?v=20261226a">
+    <link rel="stylesheet" href="css/style.css?v=20261226b">
     <!-- highlight.js 样式本地自带：原来从 cdnjs 加载，网络访问不了 CDN 时会阻塞首屏渲染（白屏） -->
     <link rel="stylesheet" href="vendor/hljs/github.min.css" id="hljs-theme">
 </head>
@@ -753,6 +763,6 @@
     <!-- 本地自带依赖：不再从 CDN 加载（CDN 被拦截时 init 会永远等不到 showdown → 页面按钮全部无响应） -->
     <script src="vendor/hljs/highlight.min.js"></script>
     <script src="vendor/showdown/showdown.min.js"></script>
-    <script src="js/app.js?v=20261226a"></script>
+    <script src="js/app.js?v=20261226b"></script>
 </body>
 </html>

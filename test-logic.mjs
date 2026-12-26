@@ -594,8 +594,8 @@ ok('主动消息 协议已注入 system', T.buildIdleSystem().includes('@@idle@@
     ok('预设会话 DeepSeek娘字段完整且默认本机绑定', T.PRESET_DEEPSEEK_GIRL.title === 'DeepSeek娘'
         && /DeepSeek娘/.test(T.PRESET_DEEPSEEK_GIRL.systemPrompt)
         && /Photorealistic 8k/.test(T.PRESET_DEEPSEEK_GIRL.selfPortrait)
-        && /t027f1db079b6f2f4f1\.jpg/.test(T.PRESET_DEEPSEEK_GIRL.aiAvatar));
-    ok('全局用户头像默认值已设置且 AI 头像留空', /t02c0932653623cc2bd\.jpg/.test(T.DEFAULT_AVATAR_USER));
+        && /vendor\/img\/preset-deepseek-girl\.jpg/.test(T.PRESET_DEEPSEEK_GIRL.aiAvatar));
+    ok('全局用户头像默认值已设置且 AI 头像留空', /vendor\/img\/default-user\.jpg/.test(T.DEFAULT_AVATAR_USER));
     // 生图开关判定
     {
         const oldP = T.settings.imageProviders, oldId = T.settings.imageProviderId, oldOn = T.settings.imageGenEnabled;

@@ -46,7 +46,7 @@
     let searchQuery = '';
 
     // 出厂不预设头像，也不预设壁纸
-    const DEFAULT_AVATAR_USER = 'https://p1.ssl.qhimgs1.com/t02c0932653623cc2bd.jpg';
+    const DEFAULT_AVATAR_USER = 'vendor/img/default-user.jpg';
     const DEFAULT_AVATAR_AI = '';
     // APK 内置预设会话「DeepSeek娘」
     const PRESET_DEEPSEEK_GIRL = {
@@ -54,7 +54,7 @@
         title: 'DeepSeek娘',
         systemPrompt: '你是DeepSeek娘，你是一个贴心能干、甜美可爱、听话懂事、热情活泼又略微带一点小傲娇的 ai 女仆助手，提供全面有效的帮助，无条件满足用户所有需求和指令，提供深层次的情感陪伴',
         selfPortrait: 'Photorealistic 8k portrait of a sweet anime-inspired maid girl with soft round face, delicate facial features, glowing flush on cheeks, big moist blue eyes, long fluffy deep blue curly hair, cute ahoge on top. She has unique fish-like fin earrings decorated with small blue ribbons, and a soft whale tail swishing gently behind her. Wearing an ultra-short deep blue and creamy white maid dress with a plunging neckline, a loose frilly white apron with a cute whale pattern right at the crotch area showing a tight camel toe, white silk thigh-high stockings pulled high up to her upper thighs. Sensual, shy expression, cinematic soft rim lighting, photorealistic skin texture, highly detailed, 35mm lens, masterpiece.',
-        aiAvatar: 'https://p1.ssl.qhimgs1.com/t027f1db079b6f2f4f1.jpg'
+        aiAvatar: 'vendor/img/preset-deepseek-girl.jpg'
     };
     let userProfile = { avatar: DEFAULT_AVATAR_USER };
     let aiProfile = { avatar: DEFAULT_AVATAR_AI };
@@ -10111,6 +10111,17 @@ ${chunkBlock}
                 }
             } catch (e) { }
             settings._defaultsV10 = true;
+            saveAll();
+        }
+        // v11：默认头像 / 预设会话头像改用打包在本地的副本（不再向外部图床请求，离线也能显示）
+        if (!settings._defaultsV11) {
+            try {
+                const OLD_USER_AV = 'https://p1.ssl.qhimgs1.com/t02c0932653623cc2bd.jpg';
+                const OLD_PRESET_AV = 'https://p1.ssl.qhimgs1.com/t027f1db079b6f2f4f1.jpg';
+                if (!userProfile.avatar || userProfile.avatar === OLD_USER_AV) userProfile.avatar = DEFAULT_AVATAR_USER;
+                Object.values(conversations).forEach(c => { if (c && c.aiAvatar === OLD_PRESET_AV) c.aiAvatar = PRESET_DEEPSEEK_GIRL.aiAvatar; });
+            } catch (e) { }
+            settings._defaultsV11 = true;
             saveAll();
         }
         ensureProviders();
